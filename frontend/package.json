@@ -1,0 +1,88 @@
+{
+  "name": "hq-work",
+  "private": true,
+  "version": "2.0.0",
+  "description": "HQ Work — Commercial Obsidian Node Workspace for Windows",
+  "author": "HQ Work",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "dev:web": "vite --mode web",
+    "build": "vite build",
+    "build:exe": "vite build && electron-builder --win nsis",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.242",
+    "@remotion/media-utils": "^4.0.242",
+    "@remotion/player": "^4.0.242",
+    "@supabase/supabase-js": "^2.45.4",
+    "framer-motion": "^11.18.2",
+    "lucide-react": "^0.460.0",
+    "remotion": "^4.0.242",
+    "wavesurfer.js": "^7.12.12",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.20",
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3",
+    "postcss": "^8.4.41",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.10",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.2",
+    "vite-plugin-electron": "^0.28.7"
+  },
+  "build": {
+    "appId": "com.hqwork.desktop",
+    "productName": "HQ Work",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!data/**",
+          "!storage/**",
+          "!generated_media/**",
+          "!**/__pycache__/**",
+          "!*.pyc"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "HQ Work"
+    }
+  }
+}

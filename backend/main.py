@@ -1,0 +1,114 @@
+import json
+from typing import Any, Dict, Set
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from core.auth import router as auth_router
+from modules.ai_workspace import router as ai_router
+from modules.launcher import router as launcher_router
+from modules.lyric_studio.config import STORAGE_DIR as LYRIC_STORAGE_DIR
+from modules.lyric_studio.router import router as lyric_router
+from modules.markets import router as markets_router
+from modules.media_downloader import media_service, router as media_router
+from modules.radar import radar_service, router as radar_router
+from modules.tiktok_warmer import router as warmer_router, warmer_service
+from modules.tracker import router as tracker_router, tracker_service
+from modules.uptime import router as uptime_router
+from modules.vault import clipboard_watcher, router as vault_router
+
+app = FastAPI(title="HQ Work Local Engine", version="2.3.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/media", StaticFiles(directory=str(LYRIC_STORAGE_DIR)), name="lyric-media")
+
+app.include_router(auth_router)
+app.include_router(tracker_router)
+app.include_router(radar_router)
+app.include_router(warmer_router)
+app.include_router(ai_router)
+app.include_router(markets_router)
+app.include_router(launcher_router)
+app.include_router(media_router)
+app.include_router(vault_router)
+app.include_router(uptime_router)
+app.include_router(lyric_router)
+
+
+class ConnectionManager:
+    def __init__(self) -> None:
+        self.active: Set[WebSocket] = set()
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.active.add(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self.active.discard(ws)
+
+    async def broadcast(self, message: Dict[str, Any]) -> None:
+        if not self.active:
+            return
+        payload = json.dumps(message, ensure_ascii=False)
+        dead = []
+        for ws in list(self.active):
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.active.discard(ws)
+
+
+ws_manager = ConnectionManager()
+
+
+@app.on_event("startup")
+async def on_startup() -> None:
+    tracker_service.set_broadcaster(ws_manager.broadcast)
+    radar_service.set_broadcaster(ws_manager.broadcast)
+    warmer_service.set_broadcaster(ws_manager.broadcast)
+    media_service.set_broadcaster(ws_manager.broadcast)
+    await tracker_service.start()
+    clipboard_watcher.start()
+
+
+@app.get("/api/health")
+async def health() -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "version": "2.4.0",
+        "engine": "hq-work-python",
+        "tracker_running": tracker_service.running,
+        "warmer_running": warmer_service.running,
+    }
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket) -> None:
+    await ws_manager.connect(ws)
+    try:
+        await ws.send_text(json.dumps({"type": "warmer:state", "data": warmer_service.get_state()}, ensure_ascii=False))
+        await ws.send_text(json.dumps({"type": "media:progress", "data": media_service.get_state()}, ensure_ascii=False))
+        while True:
+            data = await ws.receive_text()
+            if data == "ping":
+                await ws.send_text(json.dumps({"type": "pong"}))
+    except WebSocketDisconnect:
+        ws_manager.disconnect(ws)
+    except Exception:
+        ws_manager.disconnect(ws)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("main:app", host="127.0.0.1", port=8765, reload=False)

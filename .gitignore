@@ -1,0 +1,46 @@
+# Dependencies & virtualenvs
+node_modules/
+venv/
+.venv/
+env/
+
+# Build & distribution outputs
+dist/
+dist-web/
+dist-electron/
+release/
+
+# Local data, profiles, downloads & media caches
+data/
+**/data/
+tiktok_profile/
+**/tiktok_profile/
+downloads/
+**/downloads/
+storage/
+**/storage/
+generated_media/
+**/generated_media/
+
+# Environment variables & local configs
+.env
+.env.*
+!.env.example
+config.json
+**/config.json
+
+# Databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python & tooling caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.log
+*.tsbuildinfo

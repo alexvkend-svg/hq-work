@@ -1,0 +1,749 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
+import { Volume2, VolumeX, Snowflake, LogOut, Search, Check } from 'lucide-react'
+import {
+  MediaProgress,
+  NodeKind,
+  RadarOrder,
+  RadarSourceStatus,
+  UserProfile,
+  WarmerState,
+  WeeklyReview,
+  WorkspaceEdge,
+  WorkspaceNode,
+} from './types'
+import { apiRequest, connectEngineWS } from './services/api'
+import { sound } from './services/sound'
+import { AsciiEdgeEffect } from './components/AsciiEdgeEffect'
+import { AuthOnboarding, buildDefaultNodes } from './components/AuthOnboarding'
+import { NodeCanvas } from './components/NodeCanvas'
+import { CommandPalette } from './components/CommandPalette'
+import { GlassySidebar, SidebarAction } from './components/GlassySidebar'
+import { WeeklyReviewModal } from './components/WeeklyReviewModal'
+import { SettingsModal } from './components/SettingsModal'
+import { SnowOverlay } from './components/SnowOverlay'
+import { ToastBar, ToastItem } from './components/ToastBar'
+import { UpdateBanner } from './components/UpdateBanner'
+import { DEMO_SCENARIO, Scenario } from './modules/lyric_studio/types/scenario'
+
+const DEFAULT_WARMER: WarmerState = {
+  running: false,
+  cdp_connected: false,
+  connection_mode: '',
+  status_label: 'IDLE',
+  config: {
+    tiktok_target: 'BytedancePte.Ltd.TikTok_6yccndn6064se!App',
+    cdp_port: 9222,
+    min_like_interval: 5,
+    max_like_interval: 12,
+    enable_reposts: true,
+    enable_shares: true,
+    friend_whitelist: [],
+  },
+  stats: {
+    videos_watched: 0,
+    likes_sent: 0,
+    double_likes: 0,
+    reposts_sent: 0,
+    shares_friends: 0,
+    favorites_saved: 0,
+  },
+  logs: [],
+}
+
+const DEFAULT_MEDIA: MediaProgress = {
+  status: 'idle',
+  percent: 0,
+  speed: '',
+  filename: '',
+  error: '',
+  output_dir: '',
+}
+
+const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
+  root: { title: 'HQ WORK', subtitle: 'Command Center' },
+  branch: { title: 'Ветка', subtitle: 'Группа узлов' },
+  radar: { title: 'Радар заказов (СНГ)', subtitle: 'KZ · RU · BY · UA' },
+  warmer: { title: 'TikTok Warmer Pro', subtitle: 'Фоновый прогрев' },
+  lyric: { title: 'iOS Lyric Studio', subtitle: 'Liquid Glass · 60fps' },
+  'lyric-workspace': { title: 'Lyric Studio · Плеер', subtitle: '60fps · Sync 2.0' },
+  ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
+  markets: { title: 'Markets & Converter', subtitle: 'Fiat · Crypto Live' },
+  media: { title: 'Media Downloader', subtitle: 'TikTok No-WM · YT' },
+  vault: { title: 'Quick Vault & Clipboard', subtitle: 'Буфер + Сниппеты' },
+  launcher: { title: 'Workspace Launcher', subtitle: 'Сцены запуска ПК' },
+  focus: { title: 'Focus & Ambient', subtitle: 'Таймер + Шум' },
+  uptime: { title: 'Uptime Monitor', subtitle: 'Пинг хостов и ботов' },
+  project: { title: 'Проект', subtitle: 'Рабочий узел' },
+  note: { title: 'Заметка / Чеклист', subtitle: 'Быстрые задачи' },
+}
+
+const STARTER_BRANCHES = ['content', 'orders', 'tools']
+
+function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
+  // Remove deprecated nodes and stale closed lyric-workspace snapshots on startup
+  const filtered = (raw || []).filter(
+    (n) =>
+      n.kind !== 'sysmon' &&
+      n.kind !== 'tracker' &&
+      n.kind !== 'weekly' &&
+      n.kind !== 'lyric-workspace',
+  )
+  const hasLyric = filtered.some((n) => n.kind === 'lyric')
+  if (!filtered.length || !hasLyric) {
+    return buildDefaultNodes(STARTER_BRANCHES)
+  }
+  return filtered
+}
+
+function loadLocalSnapshot(userId: string): {
+  nodes?: WorkspaceNode[]
+  edges?: WorkspaceEdge[]
+  lyricScenario?: Scenario
+  ts?: number
+} | null {
+  try {
+    const raw = localStorage.getItem(`hq_workspace_v2_${userId}`)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export const App: React.FC = () => {
+  const [user, setUser] = useState<UserProfile | null>(null)
+  const [nodes, setNodes] = useState<WorkspaceNode[]>([])
+  const [edges, setEdges] = useState<WorkspaceEdge[]>([])
+  const [lyricScenario, setLyricScenario] = useState<Scenario>(DEMO_SCENARIO)
+  const [saveBadgeVisible, setSaveBadgeVisible] = useState(false)
+
+  const [engineOnline, setEngineOnline] = useState(false)
+  const [warmerState, setWarmerState] = useState<WarmerState>(DEFAULT_WARMER)
+  const [mediaProgress, setMediaProgress] = useState<MediaProgress>(DEFAULT_MEDIA)
+  const [radarOrders, setRadarOrders] = useState<RadarOrder[]>([])
+  const [radarSources, setRadarSources] = useState<RadarSourceStatus[]>([])
+
+  const [muted, setMuted] = useState(sound.isMuted())
+  const [snowEnabled, setSnowEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hq_snow') !== '0'
+    } catch {
+      return true
+    }
+  })
+
+  const [sidebarActive, setSidebarActive] = useState<SidebarAction>('canvas')
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [weeklyOpen, setWeeklyOpen] = useState(false)
+  const [weeklyData, setWeeklyData] = useState<WeeklyReview | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [lastLyricRender, setLastLyricRender] = useState<string | null>(null)
+  const [addCatalogOpen, setAddCatalogOpen] = useState(false)
+  const [toast, setToast] = useState<ToastItem | null>(null)
+  const [updateInfo, setUpdateInfo] = useState<{ count: number; summary: string } | null>(null)
+  const [updating, setUpdating] = useState(false)
+  const [updateStage, setUpdateStage] = useState('')
+
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const saveBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    const offAvail = window.hqElectron?.onUpdateAvailable?.((payload) => {
+      setUpdateInfo({ count: payload.count, summary: payload.summary })
+    })
+    const offProg = window.hqElectron?.onUpdateProgress?.((payload) => {
+      setUpdateStage(payload.stage)
+    })
+    return () => {
+      offAvail?.()
+      offProg?.()
+    }
+  }, [])
+
+  const handleApplyUpdate = async () => {
+    if (!window.hqElectron?.applyUpdate) return
+    setUpdating(true)
+    setUpdateStage('Скачивание изменений...')
+    try {
+      const res = await window.hqElectron.applyUpdate()
+      if (!res.ok) {
+        setUpdating(false)
+        setUpdateStage('')
+        showToast(res.error || 'Не удалось установить обновление', 4500)
+      }
+    } catch {
+      setUpdating(false)
+      setUpdateStage('')
+      showToast('Ошибка при обновлении HQ Work', 4500)
+    }
+  }
+
+  const lyricStudioBranchOpen = nodes.some((n) => n.kind === 'lyric-workspace')
+
+  const showToast = (text: string, duration = 2600) => {
+    const id = String(Date.now())
+    setToast({ id, text })
+    setTimeout(() => {
+      setToast((curr) => (curr?.id === id ? null : curr))
+    }, duration)
+  }
+
+  const hydrateUserWorkspace = (u: UserProfile) => {
+    const localSnap = loadLocalSnapshot(u.id)
+    const serverNodes = u.workspace?.nodes || []
+    const serverEdges = u.workspace?.edges || []
+    const serverScenario = (u.workspace as any)?.lyricScenario
+
+    const chosenNodes = localSnap?.nodes?.length ? localSnap.nodes : serverNodes
+    const chosenEdges = localSnap?.edges ? localSnap.edges : serverEdges
+    const chosenScenario = localSnap?.lyricScenario || serverScenario || DEMO_SCENARIO
+
+    setUser(u)
+    setNodes(sanitizeWorkspaceNodes(chosenNodes))
+    setEdges(chosenEdges)
+    setLyricScenario(chosenScenario)
+  }
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        apiRequest<WarmerState>('/api/warmer/state').then(setWarmerState).catch(() => {})
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [])
+
+  useEffect(() => {
+    const savedId = localStorage.getItem('hq_user_id')
+    if (savedId) {
+      apiRequest<{ ok: boolean; user: UserProfile }>(`/api/auth/user/${savedId}`)
+        .then((res) => hydrateUserWorkspace(res.user))
+        .catch(() => localStorage.removeItem('hq_user_id'))
+    }
+  }, [])
+
+  useEffect(() => {
+    const disconnect = connectEngineWS(
+      (msg) => {
+        if (msg.type === 'warmer:state') setWarmerState(msg.data)
+        if (msg.type === 'media:progress') {
+          setMediaProgress(msg.data)
+          if (msg.data.status === 'done' && msg.data.filename) {
+            showToast(`Скачано: ${msg.data.filename}`)
+          } else if (msg.data.status === 'error' && msg.data.error) {
+            showToast(msg.data.error, 3500)
+          }
+        }
+        if (msg.type === 'radar:update') {
+          setRadarOrders(msg.data.orders || [])
+          setRadarSources(msg.data.sources || [])
+        }
+      },
+      (connected) => setEngineOnline(connected),
+    )
+    return disconnect
+  }, [])
+
+  useEffect(() => {
+    if (!user || !engineOnline) return
+    const dismissedDate = localStorage.getItem('hq_weekly_dismissed')
+    const today = new Date().toISOString().slice(0, 10)
+
+    apiRequest<WeeklyReview>('/api/tracker/weekly-review')
+      .then((data) => {
+        setWeeklyData(data)
+        if (data.should_prompt && dismissedDate !== today) {
+          setToast({
+            id: 'weekly-prompt',
+            text: 'Вышли итоги недели. Посмотреть разбор?',
+            actionLabel: 'Открыть',
+            onAction: () => {
+              setWeeklyOpen(true)
+              setSidebarActive('weekly')
+            },
+            secondaryLabel: 'Позже',
+            onSecondary: () => localStorage.setItem('hq_weekly_dismissed', today),
+          })
+        }
+      })
+      .catch(() => {})
+  }, [user?.id, engineOnline])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+      if (e.key === 'Escape') {
+        setPaletteOpen(false)
+        setAddCatalogOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const persistWorkspace = (
+    nextNodes: WorkspaceNode[],
+    nextEdges: WorkspaceEdge[],
+    nextScenario: Scenario = lyricScenario,
+  ) => {
+    if (!user) return
+    const persistNodes = nextNodes.filter((n) => n.kind !== 'lyric-workspace')
+    try {
+      localStorage.setItem(
+        `hq_workspace_v2_${user.id}`,
+        JSON.stringify({ nodes: persistNodes, edges: nextEdges, lyricScenario: nextScenario, ts: Date.now() }),
+      )
+    } catch {
+      // ignore
+    }
+
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(() => {
+      apiRequest('/api/auth/workspace', {
+        method: 'POST',
+        body: JSON.stringify({
+          user_id: user.id,
+          onboarding_done: true,
+          workspace: {
+            ...user.workspace,
+            nodes: persistNodes,
+            edges: nextEdges,
+            lyricScenario: nextScenario,
+          },
+        }),
+      })
+        .then(() => {
+          setSaveBadgeVisible(true)
+          if (saveBadgeTimerRef.current) clearTimeout(saveBadgeTimerRef.current)
+          saveBadgeTimerRef.current = setTimeout(() => setSaveBadgeVisible(false), 1600)
+        })
+        .catch(() => {})
+    }, 300)
+  }
+
+  const handleNodesChange = (nextNodes: WorkspaceNode[]) => {
+    setNodes(nextNodes)
+    persistWorkspace(nextNodes, edges, lyricScenario)
+  }
+
+  const handleEdgesChange = (nextEdges: WorkspaceEdge[]) => {
+    setEdges(nextEdges)
+    persistWorkspace(nodes, nextEdges, lyricScenario)
+  }
+
+  const handleLyricScenarioChange = (nextScenario: Scenario) => {
+    setLyricScenario(nextScenario)
+    persistWorkspace(nodes, edges, nextScenario)
+  }
+
+  const handleDisconnectEdge = (sourceId: string, targetId: string) => {
+    const nextEdges = edges.filter(
+      (e) => !(e.source === sourceId && e.target === targetId),
+    )
+    const nextNodes = nodes.map((n) =>
+      n.id === targetId && n.parentId === sourceId ? { ...n, parentId: null } : n,
+    )
+    setNodes(nextNodes)
+    setEdges(nextEdges)
+    persistWorkspace(nextNodes, nextEdges, lyricScenario)
+    showToast('Связь разъединена')
+  }
+
+  // Open or close iOS Lyric Studio as a native child branch node on the canvas
+  const openLyricStudioBranch = () => {
+    const existing = nodes.find((n) => n.kind === 'lyric-workspace')
+    if (existing) return
+    const parent = nodes.find((n) => n.kind === 'lyric')
+    const px = parent ? parent.x : -180
+    const py = parent ? parent.y : 185
+    const branchNode: WorkspaceNode = {
+      id: `lyric-ws-${Date.now()}`,
+      parentId: parent ? parent.id : 'root',
+      kind: 'lyric-workspace',
+      title: 'iOS Lyric Studio · Рабочая ветка',
+      subtitle: '60fps · Lyric Sync 2.0',
+      x: Math.max(-180, Math.round(px)),
+      y: Math.round(py + 125),
+      width: 620,
+      height: 460,
+      expanded: true,
+    }
+    sound.playExpand()
+    setNodes([...nodes, branchNode])
+  }
+
+  const closeLyricStudioBranch = (nodeId?: string) => {
+    const nextNodes = nodes.filter((n) =>
+      nodeId ? n.id !== nodeId : n.kind !== 'lyric-workspace',
+    )
+    setNodes(nextNodes)
+    setSidebarActive('canvas')
+  }
+
+  const handleAddNodeAt = (kind: NodeKind, worldX: number, worldY: number) => {
+    if (kind === 'lyric-workspace') {
+      openLyricStudioBranch()
+      return
+    }
+    const meta = NODE_META[kind]
+    const newNode: WorkspaceNode = {
+      id: `${kind}-${Date.now()}`,
+      parentId: 'root',
+      kind,
+      title: meta.title,
+      subtitle: meta.subtitle,
+      x: Math.round(worldX),
+      y: Math.round(worldY),
+      expanded: true,
+      aiModelPreset: kind === 'ai' ? 'gemini' : undefined,
+      aiMessages: kind === 'ai' ? [] : undefined,
+      launcherItems: kind === 'launcher' ? [] : undefined,
+      uptimeUrls: kind === 'uptime' ? ['https://google.com'] : undefined,
+      checklist: kind === 'note' ? [{ id: '1', text: 'Первая задача', done: false }] : undefined,
+    }
+    handleNodesChange([...nodes, newNode])
+  }
+
+  const handleSendOrderToAI = (order: RadarOrder) => {
+    const existingAI = nodes.find((n) => n.kind === 'ai')
+    const radarNode = nodes.find((n) => n.kind === 'radar')
+
+    if (existingAI) {
+      const nextNodes = nodes.map((n) =>
+        n.id === existingAI.id ? { ...n, expanded: true, linkedOrder: order } : n,
+      )
+      const nextEdges =
+        radarNode && !edges.some((e) => e.source === radarNode.id && e.target === existingAI.id)
+          ? [...edges, { id: `edge-${Date.now()}`, source: radarNode.id, target: existingAI.id }]
+          : edges
+      setNodes(nextNodes)
+      setEdges(nextEdges)
+      persistWorkspace(nextNodes, nextEdges, lyricScenario)
+      showToast('Заказ передан в AI Workspace')
+      return
+    }
+
+    const aiNode: WorkspaceNode = {
+      id: `ai-${Date.now()}`,
+      parentId: radarNode ? radarNode.id : 'root',
+      kind: 'ai',
+      title: 'AI Отклик',
+      subtitle: order.source,
+      x: (radarNode?.x || 1030) + 390,
+      y: radarNode?.y || 120,
+      expanded: true,
+      aiModelPreset: 'gemini',
+      aiMessages: [],
+      linkedOrder: order,
+    }
+    handleNodesChange([...nodes, aiNode])
+    showToast('Создан AI-узел для отклика')
+  }
+
+  const handleBranchAIReply = (parentNode: WorkspaceNode, replyText: string) => {
+    sound.playExpand()
+    const childNode: WorkspaceNode = {
+      id: `ai-${Date.now()}`,
+      parentId: parentNode.id,
+      kind: 'ai',
+      title: 'AI Ветка',
+      subtitle: 'Продолжение контекста',
+      x: parentNode.x + 390,
+      y: parentNode.y + 40,
+      expanded: true,
+      aiModelPreset: parentNode.aiModelPreset || 'gemini',
+      aiMessages: [{ id: `ctx-${Date.now()}`, role: 'assistant', content: replyText }],
+    }
+    handleNodesChange([...nodes, childNode])
+  }
+
+  const handleSidebarSelect = (action: SidebarAction) => {
+    setSidebarActive(action)
+    if (action === 'canvas') {
+      setWeeklyOpen(false)
+      setSettingsOpen(false)
+      setAddCatalogOpen(false)
+    } else if (action === 'add') {
+      setAddCatalogOpen((v) => !v)
+    } else if (action === 'lyric') {
+      if (lyricStudioBranchOpen) closeLyricStudioBranch()
+      else openLyricStudioBranch()
+    } else if (action === 'weekly') {
+      setWeeklyOpen(true)
+    } else if (action === 'notes') {
+      const existingNote = nodes.find((n) => n.kind === 'note')
+      if (existingNote) {
+        handleNodesChange(
+          nodes.map((n) => (n.id === existingNote.id ? { ...n, expanded: true } : n)),
+        )
+      } else {
+        handleAddNodeAt('note', 420, 480)
+      }
+      setSidebarActive('canvas')
+    } else if (action === 'settings') {
+      setSettingsOpen(true)
+    }
+  }
+
+  const handleQuickAction = async (action: string) => {
+    if (action === 'act:weekly') setWeeklyOpen(true)
+    else if (action === 'act:settings') setSettingsOpen(true)
+    else if (action === 'act:add-ai') handleAddNodeAt('ai', 1030, 310)
+    else if (action === 'act:add-markets') handleAddNodeAt('markets', 1030, 440)
+    else if (action === 'act:add-launcher') handleAddNodeAt('launcher', 420, 40)
+    else if (action === 'act:add-note') handleAddNodeAt('note', 420, 480)
+    else if (action === 'act:warmer') {
+      const endpoint = warmerState.running ? '/api/warmer/stop' : '/api/warmer/start'
+      const next = await apiRequest<WarmerState>(endpoint, { method: 'POST' })
+      setWarmerState(next)
+    }
+  }
+
+  const toggleMute = () => {
+    const next = !muted
+    sound.setMuted(next)
+    setMuted(next)
+  }
+
+  const toggleSnow = () => {
+    sound.playClick()
+    const next = !snowEnabled
+    setSnowEnabled(next)
+    try {
+      localStorage.setItem('hq_snow', next ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleAuthComplete = (u: UserProfile) => {
+    localStorage.setItem('hq_user_id', u.id)
+    hydrateUserWorkspace(u)
+  }
+
+  if (!user) {
+    return <AuthOnboarding onComplete={handleAuthComplete} />
+  }
+
+  return (
+    <div className="w-full h-full flex flex-col bg-[#09090B] text-zinc-100 relative overflow-hidden">
+      <SnowOverlay enabled={snowEnabled} />
+
+      <header
+        data-snow-surface
+        className="relative h-9 shrink-0 border-b border-white/[0.08] bg-[#09090B] flex items-center justify-between px-4 pr-36 app-drag overflow-hidden z-40"
+      >
+        <AsciiEdgeEffect active={engineOnline} intensity={0.18} />
+
+        <div className="relative z-10 flex items-center gap-3 app-no-drag">
+          <span className="font-mono-num text-xs font-semibold tracking-wider text-zinc-100">
+            HQ WORK
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-mono-num text-zinc-400">
+            <span className={`w-1.5 h-1.5 rounded-full ${engineOnline ? 'bg-emerald-400/80' : 'bg-rose-400/80'}`} />
+            {engineOnline ? 'ENGINE LIVE' : 'OFFLINE'}
+          </span>
+          <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[#111114] border border-white/[0.08] text-zinc-400 uppercase">
+            {user.tier}
+          </span>
+          <AnimatePresence>
+            {saveBadgeVisible && (
+              <motion.span
+                initial={{ opacity: 0, y: -3 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="inline-flex items-center gap-1 text-[10px] font-mono-num text-emerald-400/90"
+              >
+                <Check className="w-3 h-3" />
+                Сохранено
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </div>
+
+        <div className="relative z-10 flex items-center gap-1.5 app-no-drag">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="h-6 px-2.5 rounded-md bg-[#111114] hover:bg-[#18181B] border border-white/[0.08] text-[11px] text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-2"
+          >
+            <Search className="w-3 h-3" />
+            <span>Команды</span>
+            <span className="font-mono-num text-[10px] text-zinc-500">Ctrl+K</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleSnow}
+            title={snowEnabled ? 'Выключить снег' : 'Включить снег'}
+            className={`h-6 w-6 rounded-md border flex items-center justify-center ${
+              snowEnabled
+                ? 'bg-zinc-200 text-zinc-950 border-white/25'
+                : 'bg-[#111114] text-zinc-500 border-white/[0.08] hover:text-zinc-200'
+            }`}
+          >
+            <Snowflake className="w-3 h-3" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleMute}
+            title={muted ? 'Включить звук' : 'Выключить звук'}
+            className="h-6 w-6 rounded-md bg-[#111114] hover:bg-[#18181B] border border-white/[0.08] flex items-center justify-center text-zinc-400 hover:text-zinc-200"
+          >
+            {muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              localStorage.removeItem('hq_user_id')
+              setUser(null)
+            }}
+            title="Сменить аккаунт"
+            className="h-6 px-2 rounded-md bg-[#111114] hover:bg-[#18181B] border border-white/[0.08] flex items-center gap-1.5 text-[11px] text-zinc-400 hover:text-zinc-200"
+          >
+            <span className="truncate max-w-[84px]">{user.full_name}</span>
+            <LogOut className="w-3 h-3" />
+          </button>
+        </div>
+      </header>
+
+      <GlassySidebar
+        activeItem={lyricStudioBranchOpen ? 'lyric' : sidebarActive}
+        onSelect={handleSidebarSelect}
+        hasWeeklyBadge={!!weeklyData?.should_prompt}
+      />
+
+      <AnimatePresence>
+        {addCatalogOpen && (
+          <motion.div
+            initial={{ opacity: 0, x: -8, scale: 0.96 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: -8, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.8 }}
+            onWheel={(e) => e.stopPropagation()}
+            className="fixed left-20 top-1/2 -translate-y-1/2 z-40 w-60 max-h-[75vh] overflow-y-auto rounded-2xl bg-[#111114]/92 backdrop-blur-2xl border border-white/[0.12] p-2 shadow-2xl space-y-1"
+          >
+            <div className="px-2.5 py-1 font-mono-num text-[10px] uppercase text-zinc-500">
+              Каталог узлов
+            </div>
+            {(
+              [
+                ['lyric', 'iOS Lyric Studio (Liquid Glass)', -230, 310],
+                ['ai', 'AI Workspace (Без ключей)', 1030, 310],
+                ['radar', 'Радар заказов (СНГ)', 1030, 120],
+                ['warmer', 'TikTok Warmer Pro', -230, 60],
+                ['media', 'Media Downloader', -230, 185],
+                ['markets', 'Markets & Converter', 1030, 440],
+                ['vault', 'Quick Vault & Clipboard', 420, 480],
+                ['launcher', 'Workspace Launcher', 420, 40],
+                ['focus', 'Focus & Ambient', 420, 560],
+                ['uptime', 'Uptime Monitor', 420, -40],
+                ['note', 'Заметка / Чеклист', 420, 420],
+              ] as [NodeKind, string, number, number][]
+            ).map(([kind, label, wx, wy]) => (
+              <motion.button
+                key={kind}
+                type="button"
+                whileHover={{ x: 2 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={() => {
+                  sound.playExpand()
+                  handleAddNodeAt(
+                    kind,
+                    wx + Math.round(Math.random() * 40),
+                    wy + Math.round(Math.random() * 40),
+                  )
+                  setAddCatalogOpen(false)
+                  setSidebarActive('canvas')
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-zinc-200 hover:bg-white/[0.08]"
+              >
+                {label}
+              </motion.button>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <main className="flex-1 min-h-0 relative">
+        <NodeCanvas
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={handleNodesChange}
+          onEdgesChange={handleEdgesChange}
+          onDisconnectEdge={handleDisconnectEdge}
+          warmerState={warmerState}
+          onWarmerUpdate={setWarmerState}
+          mediaProgress={mediaProgress}
+          onMediaProgressUpdate={setMediaProgress}
+          radarOrders={radarOrders}
+          radarSources={radarSources}
+          onRadarUpdate={(o, s) => {
+            setRadarOrders(o)
+            setRadarSources(s)
+          }}
+          onSendOrderToAI={handleSendOrderToAI}
+          onBranchAIReply={handleBranchAIReply}
+          onOpenLyricStudio={openLyricStudioBranch}
+          onCloseLyricWorkspace={closeLyricStudioBranch}
+          lyricScenario={lyricScenario}
+          onLyricScenarioChange={handleLyricScenarioChange}
+          onLyricRenderDone={(fname) => {
+            setLastLyricRender(fname)
+            showToast(`Рендер готов: ${fname}`)
+          }}
+          lastLyricRender={lastLyricRender}
+          onAddNodeAt={handleAddNodeAt}
+          onNotify={(txt) => showToast(txt)}
+        />
+      </main>
+
+      <WeeklyReviewModal
+        open={weeklyOpen}
+        onClose={() => {
+          setWeeklyOpen(false)
+          setSidebarActive('canvas')
+        }}
+        userName={user.full_name}
+        initialReview={weeklyData}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => {
+          setSettingsOpen(false)
+          setSidebarActive('canvas')
+        }}
+        onSavedToast={(msg) => showToast(msg)}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        nodes={nodes}
+        onSelectNode={(id) => {
+          handleNodesChange(nodes.map((n) => (n.id === id ? { ...n, expanded: true } : n)))
+        }}
+        onQuickAction={handleQuickAction}
+      />
+
+      <UpdateBanner
+        update={updateInfo}
+        updating={updating}
+        stage={updateStage}
+        onApply={handleApplyUpdate}
+        onDismiss={() => setUpdateInfo(null)}
+      />
+
+      <ToastBar toast={toast} onDismiss={() => setToast(null)} />
+    </div>
+  )
+}
+
+export default App
