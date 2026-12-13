@@ -81,7 +81,7 @@ export const SettingsBranchNodeCard: React.FC<SettingsBranchNodeCardProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto nowheel space-y-4 pr-1">
         <div className="space-y-2">
           <div className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-500">
-            AI Workspace (Без ключей: DuckDuckGo + Pollinations)
+            AI Workspace (Без ключей: Pollinations + g4f)
           </div>
           <div className="grid grid-cols-5 gap-1">
             {(['free', 'openrouter', 'gemini', 'openai', 'ollama'] as const).map((p) => (

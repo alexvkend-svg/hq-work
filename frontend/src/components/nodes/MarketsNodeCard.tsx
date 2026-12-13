@@ -54,7 +54,11 @@ export const MarketsNodeCard: React.FC<MarketsNodeCardProps> = ({ node, onDelete
   }
 
   return (
-    <div className="space-y-3 text-xs" onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="space-y-3 text-xs"
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+    >
       {/* Crypto Dot-Matrix Strip */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-[10px] font-mono-num text-zinc-500">

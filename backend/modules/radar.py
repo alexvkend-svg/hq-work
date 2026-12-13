@@ -246,10 +246,10 @@ class RadarService:
 
         async with httpx.AsyncClient(timeout=9.0, follow_redirects=True) as client:
             tasks = []
-            if "RU" in countries or "KZ" in countries or "BY" in countries:
+            if "RU" in countries:
                 tasks.append(_fetch_habr(client))
                 tasks.append(_fetch_fl_rss(client))
-            if "UA" in countries or "RU" in countries:
+            if "UA" in countries:
                 tasks.append(_fetch_freelancehunt(client))
 
             seen_ch = set()
@@ -283,7 +283,7 @@ class RadarService:
                 }
             )
             for item in res.get("items", []):
-                if item["country"] not in countries and item["country"] not in ("RU", "UA"):
+                if item["country"] not in countries:
                     continue
                 if self._matches_filters(item, filters):
                     matched.append(item)

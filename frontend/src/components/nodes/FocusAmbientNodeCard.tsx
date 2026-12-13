@@ -106,11 +106,30 @@ export const FocusAmbientNodeCard: React.FC<FocusAmbientNodeCardProps> = ({ node
     }
   }, [vol])
 
+  useEffect(() => {
+    return () => {
+      try {
+        sourceRef.current?.stop()
+      } catch {
+        // ignore
+      }
+      sourceRef.current = null
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {})
+      }
+      audioCtxRef.current = null
+    }
+  }, [])
+
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0')
   const ss = String(secondsLeft % 60).padStart(2, '0')
 
   return (
-    <div className="space-y-3 text-xs" onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="space-y-3 text-xs"
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+    >
       <div className="bg-[#09090B] border border-white/[0.08] rounded-xl p-3 flex items-center justify-between">
         <div className="font-dot-matrix text-3xl text-white">
           {mm}:{ss}

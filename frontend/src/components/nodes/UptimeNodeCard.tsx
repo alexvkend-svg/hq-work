@@ -51,7 +51,11 @@ export const UptimeNodeCard: React.FC<UptimeNodeCardProps> = ({ node, onChange, 
   }
 
   return (
-    <div className="space-y-2.5 text-xs" onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="flex flex-col gap-2.5 h-full min-h-0 text-xs"
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+    >
       <div className="flex items-center justify-between">
         <span className="font-mono-num text-[10px] text-zinc-500">
           {urls.length} хост(ов)
@@ -67,7 +71,7 @@ export const UptimeNodeCard: React.FC<UptimeNodeCardProps> = ({ node, onChange, 
         </button>
       </div>
 
-      <div className="space-y-1 max-h-36 overflow-y-auto">
+      <div className="space-y-1 flex-1 min-h-[96px] overflow-y-auto nowheel">
         {urls.map((u) => {
           const r = results.find((x) => x.url === u)
           return (

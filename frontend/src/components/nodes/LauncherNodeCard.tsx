@@ -47,7 +47,11 @@ export const LauncherNodeCard: React.FC<LauncherNodeCardProps> = ({
   }
 
   return (
-    <div className="space-y-2.5 text-xs" onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="flex flex-col gap-2.5 h-full min-h-0 text-xs"
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+    >
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono-num text-[10px] text-zinc-500">
           {items.length} объект(ов) в сцене
@@ -61,7 +65,7 @@ export const LauncherNodeCard: React.FC<LauncherNodeCardProps> = ({
       </div>
 
       {/* Items */}
-      <div className="space-y-1 max-h-36 overflow-y-auto">
+      <div className="space-y-1 flex-1 min-h-[96px] overflow-y-auto nowheel">
         {items.length === 0 ? (
           <div className="text-[11px] text-zinc-600 text-center py-3 border border-dashed border-white/[0.08] rounded-lg">
             Добавь .exe, .lnk или URL

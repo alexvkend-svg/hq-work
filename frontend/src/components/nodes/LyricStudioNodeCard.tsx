@@ -26,7 +26,11 @@ export const LyricStudioNodeCard: React.FC<LyricStudioNodeCardProps> = ({
   const latest = lastRenderName || health?.lastRender || null
 
   return (
-    <div className="space-y-2.5 text-xs" onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="space-y-2.5 text-xs"
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+    >
       <div className="bg-[#09090B] border border-white/[0.08] rounded-lg p-2.5 space-y-1.5">
         <div className="flex items-center justify-between font-mono-num text-[10px]">
           <span className="text-zinc-500">LIQUID GLASS ENGINE</span>
