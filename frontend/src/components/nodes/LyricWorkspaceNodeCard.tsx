@@ -234,7 +234,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
         artist: track.artist,
         lyrics: proc.words,
         durationMs: proc.durationMs,
-        watermark: scenario.theme.watermark || 'HQ Work',
+        watermark: scenario.theme.watermark || 'OBHOD Space',
       })
 
       const bpmVal = proc.bpm || directed.theme?.bpm || scenario.theme.bpm || 124

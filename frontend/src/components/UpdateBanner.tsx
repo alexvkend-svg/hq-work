@@ -31,7 +31,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             <div className="flex items-center gap-2">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
               <span className="text-xs font-semibold text-zinc-100">
-                {updating ? 'Обновление HQ Work' : 'Доступно обновление'}
+                {updating ? 'Обновление OBHOD Space' : 'Доступно обновление'}
               </span>
               {!updating && update && update.count > 1 && (
                 <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-300">

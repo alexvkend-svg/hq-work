@@ -77,7 +77,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                 <div className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-500">
                   SYSTEM CONFIGURATION
                 </div>
-                <h2 className="text-sm font-semibold text-zinc-100">Настройки HQ Work</h2>
+                <h2 className="text-sm font-semibold text-zinc-100">Настройки OBHOD Space</h2>
               </div>
               <button
                 type="button"

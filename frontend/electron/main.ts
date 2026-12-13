@@ -14,10 +14,17 @@ let quitting = false
 let lastBackendError = ''
 
 const getIcon = () => {
-  const ico = path.join(app.getAppPath(), 'build', 'icon.ico')
-  const png = path.join(app.getAppPath(), 'build', 'icon.png')
-  if (fs.existsSync(png)) return nativeImage.createFromPath(png)
-  if (fs.existsSync(ico)) return nativeImage.createFromPath(ico)
+  const candidates = [
+    path.join(__dirname, '../assets/icon.ico'),
+    path.join(__dirname, '../assets/icon.png'),
+    path.join(app.getAppPath(), 'assets', 'icon.ico'),
+    path.join(app.getAppPath(), 'assets', 'icon.png'),
+    path.join(app.getAppPath(), 'build', 'icon.png'),
+    path.join(app.getAppPath(), 'build', 'icon.ico'),
+  ]
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return nativeImage.createFromPath(p)
+  }
   return nativeImage.createEmpty()
 }
 
@@ -223,7 +230,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 680,
     backgroundColor: '#09090B',
-    title: 'HQ Work',
+    title: 'OBHOD Space',
     icon: getIcon(),
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
@@ -257,9 +264,9 @@ function createWindow() {
 
 function createTray() {
   tray = new Tray(getIcon())
-  tray.setToolTip('HQ Work')
+  tray.setToolTip('OBHOD Space')
   const menu = Menu.buildFromTemplate([
-    { label: 'Открыть HQ Work', click: () => win?.show() },
+    { label: 'Открыть OBHOD Space', click: () => win?.show() },
     { type: 'separator' },
     {
       label: 'Выход',

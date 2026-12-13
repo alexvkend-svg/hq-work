@@ -7,15 +7,17 @@ interface BootSplashProps {
   onReady: () => void
 }
 
+const MIN_SPLASH_MS = 3200
+
 const STAGES = [
-  { threshold: 32, label: 'Запуск локального ядра...' },
-  { threshold: 68, label: 'Проверка модулей...' },
-  { threshold: 100, label: 'Подготовка паутины...' },
+  { threshold: 35, label: 'Инициализация OBHOD Core...' },
+  { threshold: 72, label: 'Запуск локального ядра...' },
+  { threshold: 100, label: 'Сборка паутины...' },
 ]
 
 export const BootSplash: React.FC<BootSplashProps> = ({ onReady }) => {
   const [visible, setVisible] = useState(true)
-  const [progress, setProgress] = useState(14)
+  const [progress, setProgress] = useState(4)
   const [backendOk, setBackendOk] = useState(false)
 
   useEffect(() => {
@@ -31,13 +33,18 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onReady }) => {
 
     const progTimer = window.setInterval(() => {
       const elapsed = performance.now() - startMs
+      const timeFrac = Math.min(1, elapsed / MIN_SPLASH_MS)
       setProgress((prev) => {
-        if (backendOk || elapsed > 2800) {
-          return Math.min(100, prev + 16)
+        if (elapsed >= MIN_SPLASH_MS && backendOk) {
+          return 100
         }
-        return Math.min(82, prev + 6)
+        // Smooth progression over the guaranteed 3.2s window
+        const target = backendOk
+          ? Math.min(96, Math.round(timeFrac * 96))
+          : Math.min(82, Math.round(timeFrac * 82))
+        return Math.max(prev, target)
       })
-    }, 80)
+    }, 60)
 
     return () => {
       alive = false
@@ -50,14 +57,14 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onReady }) => {
     if (progress >= 100) {
       const t = window.setTimeout(() => {
         setVisible(false)
-        window.setTimeout(onReady, 380)
-      }, 160)
+        window.setTimeout(onReady, 400)
+      }, 140)
       return () => window.clearTimeout(t)
     }
   }, [progress, onReady])
 
   const statusText =
-    STAGES.find((s) => progress <= s.threshold)?.label || 'Подготовка паутины...'
+    STAGES.find((s) => progress <= s.threshold)?.label || 'Сборка паутины...'
 
   return (
     <AnimatePresence>
@@ -65,22 +72,27 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onReady }) => {
         <motion.div
           initial={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 1.03 }}
-          transition={{ duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
           className="fixed inset-0 z-[100] bg-[#09090B] flex flex-col items-center justify-center overflow-hidden select-none"
         >
-          <AsciiEdgeEffect active intensity={0.22} />
+          <AsciiEdgeEffect active intensity={0.24} />
 
           <motion.div
             initial={{ opacity: 0, scale: 0.94, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-            className="relative z-10 flex flex-col items-center gap-4 w-72"
+            className="relative z-10 flex flex-col items-center gap-5 w-80"
           >
-            <div className="flex items-center gap-2.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-zinc-100 shadow-[0_0_16px_rgba(255,255,255,0.4)]" />
-              <span className="text-xl font-semibold tracking-[0.22em] text-zinc-100">
-                HQ WORK
-              </span>
+            {/* Geometric O Monogram + OBHOD SPACE */}
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-[#111114] border border-white/[0.16] flex items-center justify-center shadow-[0_0_32px_rgba(255,255,255,0.06)]">
+                <div className="w-6 h-6 rounded-full border-[3.5px] border-zinc-200 flex items-center justify-center">
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-200" />
+                </div>
+              </div>
+              <div className="text-2xl font-semibold tracking-[0.26em] text-zinc-100">
+                OBHOD SPACE
+              </div>
             </div>
 
             <div className="w-full space-y-2">
@@ -97,8 +109,8 @@ export const BootSplash: React.FC<BootSplashProps> = ({ onReady }) => {
             </div>
           </motion.div>
 
-          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-10 font-mono-num text-[10.5px] tracking-[0.24em] text-zinc-500/80 uppercase">
-            by OBHOD team
+          <div className="absolute bottom-7 left-1/2 -translate-x-1/2 z-10 font-mono-num text-xs tracking-[0.28em] text-zinc-400 uppercase">
+            by OBHOD STUDIO
           </div>
         </motion.div>
       )}

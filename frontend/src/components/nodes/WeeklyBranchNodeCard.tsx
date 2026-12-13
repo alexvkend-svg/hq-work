@@ -41,7 +41,7 @@ export const WeeklyBranchNodeCard: React.FC<WeeklyBranchNodeCardProps> = ({
     >
       <div className="flex items-center justify-between gap-2 shrink-0">
         <div className="font-mono-num text-[10px] tracking-widest uppercase text-zinc-500">
-          HQ WORK // WEEKLY REVIEW · {userName}
+          OBHOD SPACE // WEEKLY REVIEW · {userName}
         </div>
         <button
           type="button"

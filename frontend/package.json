@@ -2,8 +2,8 @@
   "name": "hq-work",
   "private": true,
   "version": "2.0.0",
-  "description": "HQ Work — Commercial Obsidian Node Workspace for Windows",
-  "author": "HQ Work",
+  "description": "OBHOD Space — Commercial Obsidian Node Workspace by OBHOD STUDIO",
+  "author": "OBHOD STUDIO",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
@@ -40,14 +40,15 @@
     "vite-plugin-electron": "^0.28.7"
   },
   "build": {
-    "appId": "com.hqwork.desktop",
-    "productName": "HQ Work",
+    "appId": "com.obhodstudio.space",
+    "productName": "OBHOD Space",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**",
       "dist-electron/**",
+      "assets/**",
       "build/icon.png",
       "build/icon.ico",
       "package.json"
@@ -82,7 +83,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "HQ Work"
+      "shortcutName": "OBHOD Space"
     }
   }
 }

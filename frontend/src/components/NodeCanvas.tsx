@@ -1013,7 +1013,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                     )}
                     {(node.subtitle || isRoot) && (
                       <div className="font-mono-num text-[10px] text-zinc-500 truncate">
-                        {isRoot ? 'by OBHOD team' : node.subtitle}
+                        {isRoot ? 'by OBHOD STUDIO' : node.subtitle}
                       </div>
                     )}
                   </div>

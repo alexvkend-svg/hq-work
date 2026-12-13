@@ -63,14 +63,14 @@ const DEFAULT_MEDIA: MediaProgress = {
 }
 
 const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
-  root: { title: 'HQ WORK', subtitle: 'Command Center' },
+  root: { title: 'OBHOD SPACE', subtitle: 'by OBHOD STUDIO' },
   branch: { title: 'Ветка', subtitle: 'Группа узлов' },
   radar: { title: 'Радар заказов (СНГ)', subtitle: 'KZ · RU · BY · UA' },
   warmer: { title: 'TikTok Warmer Pro', subtitle: 'Фоновый прогрев' },
   lyric: { title: 'iOS Lyric Studio', subtitle: 'Liquid Glass · 60fps' },
   'lyric-workspace': { title: 'Lyric Studio · Плеер', subtitle: '60fps · Sync 2.0' },
   'weekly-branch': { title: 'Итоги недели', subtitle: 'Телеметрия · Пн–Вс' },
-  'settings-branch': { title: 'Настройки HQ Work', subtitle: 'AI · Телеметрия · GitHub' },
+  'settings-branch': { title: 'Настройки OBHOD Space', subtitle: 'AI · Телеметрия · GitHub' },
   ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
   markets: { title: 'Markets & Converter', subtitle: 'Fiat · Crypto Live' },
   media: { title: 'Media Downloader', subtitle: 'TikTok No-WM · YT' },
@@ -100,7 +100,7 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
   if (!filtered.length || !hasLyric) {
     return buildDefaultNodes(STARTER_BRANCHES)
   }
-  return filtered
+  return filtered.map((n) => (n.kind === 'root' ? { ...n, title: 'OBHOD SPACE', subtitle: 'by OBHOD STUDIO' } : n))
 }
 
 function loadLocalSnapshot(userId: string): {
@@ -256,7 +256,7 @@ export const App: React.FC = () => {
     } catch {
       setUpdating(false)
       setUpdateStage('')
-      showToast('Ошибка при обновлении HQ Work', 4500)
+      showToast('Ошибка при обновлении OBHOD Space', 4500)
     }
   }
 
@@ -608,7 +608,7 @@ export const App: React.FC = () => {
       id: `settings-branch-${Date.now()}`,
       parentId: root ? root.id : 'root',
       kind: 'settings-branch',
-      title: 'Настройки HQ Work',
+      title: 'Настройки OBHOD Space',
       subtitle: 'AI · Телеметрия · GitHub',
       x,
       y,
@@ -868,8 +868,11 @@ export const App: React.FC = () => {
         <AsciiEdgeEffect active={engineOnline} intensity={0.18} />
 
         <div className="relative z-10 flex items-center gap-3 app-no-drag">
+          <div className="w-4 h-4 rounded bg-[#111114] border border-white/20 flex items-center justify-center shrink-0">
+            <span className="w-2 h-2 rounded-full border-[1.5px] border-zinc-200" />
+          </div>
           <span className="font-mono-num text-xs font-semibold tracking-wider text-zinc-100">
-            HQ WORK
+            OBHOD SPACE
           </span>
           <span className="inline-flex items-center gap-1.5 text-[10px] font-mono-num text-zinc-400">
             <span className={`w-1.5 h-1.5 rounded-full ${engineOnline ? 'bg-emerald-400/80' : 'bg-rose-400/80'}`} />
@@ -1350,7 +1353,7 @@ export const App: React.FC = () => {
           >
             <div className="text-sm font-semibold text-zinc-100">Очистить паутину?</div>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Все дополнительные ветки и узлы будут удалены, останется только центральный хаб HQ WORK.
+              Все дополнительные ветки и узлы будут удалены, останется только центральный хаб OBHOD Space.
             </p>
             <div className="flex justify-end gap-2">
               <button

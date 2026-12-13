@@ -17,8 +17,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
       id: 'root',
       parentId: null,
       kind: 'root',
-      title: 'HQ WORK',
-      subtitle: 'Command Center',
+      title: 'OBHOD SPACE',
+      subtitle: 'by OBHOD STUDIO',
       x: 380,
       y: 175,
       expanded: false,
@@ -263,8 +263,8 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
 
   return (
     <div className="relative w-full h-full bg-[#09090B] flex items-center justify-center p-6">
-      <div className="fixed bottom-4 right-5 font-mono-num text-[10px] tracking-[0.22em] text-zinc-500/75 uppercase pointer-events-none select-none">
-        by OBHOD team
+      <div className="fixed bottom-4 right-5 font-mono-num text-[10px] tracking-[0.22em] text-zinc-500/80 uppercase pointer-events-none select-none">
+        by OBHOD STUDIO
       </div>
       <motion.div
         initial={{ opacity: 0, y: 12 }}
@@ -277,7 +277,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
           <div className="relative z-10">
             <div className="flex items-center justify-between gap-2">
               <div className="font-mono-num text-[10px] tracking-widest text-zinc-500 uppercase">
-                HQ WORK // COMMERCIAL EDITION
+                OBHOD SPACE // COMMERCIAL EDITION
               </div>
               <div className="inline-flex items-center gap-1.5 font-mono-num text-[9.5px] text-zinc-400">
                 <span

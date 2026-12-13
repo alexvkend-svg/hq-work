@@ -63,7 +63,7 @@ export const WeeklyReviewModal: React.FC<WeeklyReviewModalProps> = ({
               <AsciiEdgeEffect active intensity={0.22} />
               <div className="relative z-10">
                 <div className="font-mono-num text-[10px] tracking-widest uppercase text-zinc-500">
-                  HQ WORK // WEEKLY REVIEW
+                  OBHOD SPACE // WEEKLY REVIEW
                 </div>
                 <h2 className="text-lg font-semibold text-zinc-100 mt-0.5">
                   Итоги недели — {userName}
