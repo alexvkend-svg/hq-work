@@ -145,6 +145,39 @@ async function ensurePythonBackend() {
     await new Promise((r) => setTimeout(r, 500))
   }
 
+  // Auto-install missing Python dependencies once if ModuleNotFoundError occurred
+  const reqFile = path.join(backendDir, 'requirements.txt')
+  if (
+    exitedEarly &&
+    (stderrTail.includes('ModuleNotFoundError') || stderrTail.includes('No module named')) &&
+    fs.existsSync(reqFile)
+  ) {
+    try {
+      execSync(`"${cmd}" ${prefixArgs.join(' ')} -m pip install -r "${reqFile}"`, {
+        cwd: backendDir,
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 180000,
+      })
+      lastBackendError = ''
+      exitedEarly = false
+      stderrTail = ''
+      pyProc = spawn(cmd, [...prefixArgs, scriptPath], {
+        cwd: backendDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      })
+      for (let i = 0; i < 30; i++) {
+        const h = await checkBackendHealth()
+        if (h.alive) return
+        await new Promise((r) => setTimeout(r, 500))
+      }
+    } catch {
+      // fall through to error notification
+    }
+  }
+
   if (!exitedEarly && !lastBackendError) {
     const lines = stderrTail.trim().split(/\r?\n/).slice(-2).join(' | ')
     notifyBackendError(

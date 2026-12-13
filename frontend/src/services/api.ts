@@ -1,11 +1,46 @@
 const API_BASE = 'http://127.0.0.1:8765'
 const WS_BASE = 'ws://127.0.0.1:8765/ws'
 
+export async function checkBackendReady(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/health`)
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function waitForBackend(timeoutMs = 8000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await checkBackendReady()) return true
+    await new Promise((r) => setTimeout(r, 350))
+  }
+  return false
+}
+
 export async function apiRequest<T = any>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
-    ...options,
-  })
+  const doFetch = () =>
+    fetch(`${API_BASE}${path}`, {
+      headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+      ...options,
+    })
+
+  let res: Response
+  try {
+    res = await doFetch()
+  } catch {
+    const ready = await waitForBackend(6500)
+    if (!ready) {
+      throw new Error('Локальное ядро (127.0.0.1:8765) запускается или недоступно. Попробуйте через 1–2 сек.')
+    }
+    try {
+      res = await doFetch()
+    } catch {
+      throw new Error('Не удалось подключиться к локальному бэкенду (127.0.0.1:8765).')
+    }
+  }
+
   if (!res.ok) {
     let detail = `HTTP ${res.status}`
     try {

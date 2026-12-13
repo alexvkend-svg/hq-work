@@ -8,13 +8,18 @@ from typing import Any, Dict, List, Optional
 
 
 def get_data_dir() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base = Path(local_app_data) / "HQWork"
-    else:
-        base = Path(__file__).resolve().parent.parent / "data"
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    repo_data = Path(__file__).resolve().parent.parent / "data"
+    try:
+        os.makedirs(repo_data, exist_ok=True)
+        probe = repo_data / ".write_test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return repo_data
+    except Exception:
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        base = Path(local_app_data) / "HQWork" if local_app_data else repo_data
+        os.makedirs(base, exist_ok=True)
+        return base
 
 
 DB_PATH = get_data_dir() / "hq_work.db"

@@ -1,8 +1,8 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Check, KeyRound, ShieldCheck } from 'lucide-react'
 import { UserProfile, WorkspaceNode } from '../types'
-import { apiRequest } from '../services/api'
+import { apiRequest, checkBackendReady, waitForBackend } from '../services/api'
 import { AsciiEdgeEffect } from './AsciiEdgeEffect'
 import { MorphButton } from './MorphButton'
 
@@ -159,10 +159,33 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
 
   const [pendingUser, setPendingUser] = useState<UserProfile | null>(null)
   const [selectedModules, setSelectedModules] = useState<string[]>(['content', 'orders', 'tools'])
+  const [engineReady, setEngineReady] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    const poll = async () => {
+      const ok = await checkBackendReady()
+      if (active) setEngineReady(ok)
+    }
+    poll()
+    const timer = window.setInterval(poll, 800)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [])
 
   const handleAuth = async () => {
     setError('')
     try {
+      if (!engineReady) {
+        const ok = await waitForBackend(8000)
+        setEngineReady(ok)
+        if (!ok) {
+          setError('Локальное ядро ещё запускается (127.0.0.1:8765). Попробуйте через пару секунд.')
+          return
+        }
+      }
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register'
       const body =
         mode === 'login'
@@ -215,8 +238,18 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
         <div className="relative px-6 py-5 border-b border-white/[0.08] overflow-hidden">
           <AsciiEdgeEffect active intensity={0.24} />
           <div className="relative z-10">
-            <div className="font-mono-num text-[10px] tracking-widest text-zinc-500 uppercase">
-              HQ WORK // COMMERCIAL EDITION
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-mono-num text-[10px] tracking-widest text-zinc-500 uppercase">
+                HQ WORK // COMMERCIAL EDITION
+              </div>
+              <div className="inline-flex items-center gap-1.5 font-mono-num text-[9.5px] text-zinc-400">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    engineReady ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                  }`}
+                />
+                <span>{engineReady ? 'Ядро 8765 OK' : 'Подключение к ядру...'}</span>
+              </div>
             </div>
             <h1 className="text-lg font-semibold text-zinc-100 mt-1">
               {pendingUser

@@ -186,6 +186,17 @@ async def save_workspace(payload: WorkspaceSaveRequest) -> Dict[str, Any]:
     return {"ok": True, "user": _serialize_user(user)}
 
 
+@router.get("/me")
+async def get_me(user_id: Optional[str] = None) -> Dict[str, Any]:
+    if user_id:
+        user = db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
+    else:
+        user = db.fetchone("SELECT * FROM users ORDER BY created_at DESC LIMIT 1")
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"ok": True, "user": _serialize_user(user)}
+
+
 @router.get("/user/{user_id}")
 async def get_user(user_id: str) -> Dict[str, Any]:
     user = db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
