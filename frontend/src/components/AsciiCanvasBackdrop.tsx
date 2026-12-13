@@ -4,20 +4,16 @@ export type AsciiBackdropMode = 'mix' | 'space' | 'mountains' | 'city' | 'flow' 
 
 interface AsciiCanvasBackdropProps {
   mode: AsciiBackdropMode
-  panX: number
-  panY: number
 }
 
 // Strict character ramp (no '*') ordered by visual density
 const GLYPHS = ['.', ':', '-', '+', '=', '%', '#', '@'] as const
-const ALPHA_LEVELS = 12
-const COLOR_LUT: string[] = Array.from({ length: ALPHA_LEVELS }, (_, i) => {
-  const alpha = 0.08 + (i / (ALPHA_LEVELS - 1)) * 0.24 // 0.08 .. 0.32
-  return `rgba(228, 228, 231, ${alpha.toFixed(3)})`
-})
-
+const ALPHA_LEVELS = 6
 const SCENES = ['space', 'mountains', 'city', 'flow'] as const
 type SceneKind = (typeof SCENES)[number]
+
+const CELL_W = 12
+const CELL_H = 18
 
 function hash2D(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123
@@ -25,14 +21,12 @@ function hash2D(x: number, y: number): number {
 }
 
 function sampleSpace(nx: number, ny: number, t: number, aspect: number): number {
-  // Planet centered slightly right-of-center
   const cx = 0.56
   const cy = 0.48
   const dx = (nx - cx) * aspect
   const dy = ny - cy
   const dist = Math.hypot(dx, dy)
 
-  // Tilted ring coordinates
   const ang = -0.38
   const rx = dx * Math.cos(ang) - dy * Math.sin(ang)
   const ry = (dx * Math.sin(ang) + dy * Math.cos(ang)) * 3.1
@@ -41,9 +35,7 @@ function sampleSpace(nx: number, ny: number, t: number, aspect: number): number 
   const inRing = ringDist > 0.22 && ringDist < 0.41
   const ringBand = inRing ? Math.sin((ringDist - 0.22) * 42) * 0.5 + 0.5 : 0
 
-  // Planet body
   if (dist < 0.175) {
-    // Front ring occludes front half of planet
     if (inRing && ry > 0.02) {
       return 0.45 + ringBand * 0.42
     }
@@ -57,14 +49,12 @@ function sampleSpace(nx: number, ny: number, t: number, aspect: number): number 
     return Math.max(0.12, (0.38 + ringBand * 0.48) * edgeFade)
   }
 
-  // Orbital arcs
   const orbit1 = Math.abs(dist - 0.52)
   const orbit2 = Math.abs(dist - 0.72)
   let v = 0
   if (orbit1 < 0.008) v = Math.max(v, 0.28)
   if (orbit2 < 0.006) v = Math.max(v, 0.22)
 
-  // Starfield & soft nebula wave
   const star = hash2D(Math.floor(nx * 140), Math.floor(ny * 80))
   if (star > 0.986) {
     const twinkle = 0.5 + 0.5 * Math.sin(t * 2.2 + star * 90)
@@ -76,7 +66,6 @@ function sampleSpace(nx: number, ny: number, t: number, aspect: number): number 
 
 function sampleMountains(nx: number, ny: number, t: number): number {
   const drift = t * 0.06
-  // 3 mountain ridge layers
   const r1 = 0.46 + Math.sin((nx + drift * 0.2) * 4.2) * 0.09 + Math.cos((nx + drift * 0.2) * 9.5) * 0.035
   const r2 = 0.58 + Math.sin((nx + drift * 0.45) * 6.1 + 1.4) * 0.08 + Math.sin((nx + drift * 0.45) * 14) * 0.025
   const r3 = 0.72 + Math.cos((nx + drift * 0.7) * 8.3 + 2.7) * 0.06 + Math.sin((nx + drift * 0.7) * 19) * 0.02
@@ -94,7 +83,6 @@ function sampleMountains(nx: number, ny: number, t: number): number {
     return 0.2 + ridgeShade * 0.26
   }
 
-  // Drifting clouds / sky waves
   const cloud = Math.sin((nx - t * 0.03) * 7.5 + ny * 3.0) * Math.cos((nx - t * 0.02) * 3.5 - ny * 5.0)
   return cloud > 0.35 ? 0.16 + (cloud - 0.35) * 0.35 : 0.04
 }
@@ -103,12 +91,10 @@ function sampleCity(nx: number, ny: number, t: number): number {
   const col = Math.floor(nx * 36)
   const hSeed = hash2D(col, 17)
   const buildingTop = 0.34 + hSeed * 0.42
-  const inCol = (nx * 36) - col
+  const inCol = nx * 36 - col
 
   if (ny >= buildingTop && inCol > 0.1 && inCol < 0.9) {
-    // Roofline highlight
     if (ny - buildingTop < 0.018) return 0.72
-    // Windows grid
     const wx = Math.floor(inCol * 5)
     const wy = Math.floor((ny - buildingTop) * 42)
     const winSeed = hash2D(col * 11 + wx, wy * 7)
@@ -119,7 +105,6 @@ function sampleCity(nx: number, ny: number, t: number): number {
     return 0.18
   }
 
-  // Subtle night sky stars & horizon glow
   if (ny > 0.78) return 0.14 + Math.sin(nx * 24 + t * 0.7) * 0.06
   const star = hash2D(Math.floor(nx * 110), Math.floor(ny * 65))
   return star > 0.99 ? 0.42 : 0.04
@@ -146,33 +131,53 @@ function sampleScene(scene: SceneKind, nx: number, ny: number, t: number, aspect
   }
 }
 
-export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = ({
-  mode,
-  panX,
-  panY,
-}) => {
+function buildGlyphAtlas(dpr: number): HTMLCanvasElement {
+  const atlas = document.createElement('canvas')
+  atlas.width = Math.round(GLYPHS.length * CELL_W * dpr)
+  atlas.height = Math.round(ALPHA_LEVELS * CELL_H * dpr)
+  const actx = atlas.getContext('2d')
+  if (!actx) return atlas
+
+  actx.scale(dpr, dpr)
+  actx.font = '11px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace'
+  actx.textBaseline = 'top'
+
+  for (let a = 0; a < ALPHA_LEVELS; a++) {
+    // Subtle matte graphite-silver opacity (0.04 .. 0.16) so cards/nodes stay crisp
+    const alpha = 0.04 + (a / (ALPHA_LEVELS - 1)) * 0.12
+    actx.fillStyle = `rgba(228, 228, 231, ${alpha.toFixed(3)})`
+    for (let g = 0; g < GLYPHS.length; g++) {
+      actx.fillText(GLYPHS[g], g * CELL_W + 1, a * CELL_H + 2)
+    }
+  }
+  return atlas
+}
+
+export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.memo(({ mode }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const panRef = useRef({ x: panX, y: panY })
-  panRef.current = { x: panX, y: panY }
 
   useEffect(() => {
     if (mode === 'off') return
     const canvas = canvasRef.current
     if (!canvas) return
-    const ctx = canvas.getContext('2d')
+    const ctx = canvas.getContext('2d', { alpha: true })
     if (!ctx) return
 
     let raf = 0
     let lastFrame = 0
-    const FRAME_MS = 38 // ~26 FPS cap for low CPU usage
+    const FRAME_MS = 50 // ~20 FPS for ultra-smooth zero-lag pan & zoom
 
-    const CELL_W = 10
-    const CELL_H = 15
+    let dpr = Math.min(2, window.devicePixelRatio || 1)
     let W = window.innerWidth
     let H = window.innerHeight
+    let atlas = buildGlyphAtlas(dpr)
 
     const resize = () => {
-      const dpr = window.devicePixelRatio || 1
+      const nextDpr = Math.min(2, window.devicePixelRatio || 1)
+      if (nextDpr !== dpr) {
+        dpr = nextDpr
+        atlas = buildGlyphAtlas(dpr)
+      }
       W = window.innerWidth
       H = window.innerHeight
       canvas.width = Math.round(W * dpr)
@@ -190,6 +195,9 @@ export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = ({
     window.addEventListener('mousemove', onMouseMove, { passive: true })
 
     const startTime = performance.now()
+    const rSqLimit = 140 * 140
+    const srcW = Math.round(CELL_W * dpr)
+    const srcH = Math.round(CELL_H * dpr)
 
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick)
@@ -201,39 +209,30 @@ export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = ({
       const rows = Math.ceil(H / CELL_H)
       const aspect = W / Math.max(1, H)
 
-      // 0.15x camera parallax in normalized screen space
-      const pxShift = -(panRef.current.x * 0.15) / Math.max(1, W)
-      const pyShift = -(panRef.current.y * 0.15) / Math.max(1, H)
-
       let sceneA: SceneKind = mode === 'mix' ? 'space' : mode
       let sceneB: SceneKind = sceneA
       let blend = 0
 
       if (mode === 'mix') {
-        const cycle = t / 40 // 40s per scene
+        const cycle = t / 40
         const idxA = Math.floor(cycle) % SCENES.length
         const idxB = (idxA + 1) % SCENES.length
         const frac = cycle - Math.floor(cycle)
         sceneA = SCENES[idxA]
         sceneB = SCENES[idxB]
-        // Smooth 3-second cross-dissolve at end of each 40s slot
         if (frac > 0.925) {
           blend = (frac - 0.925) / 0.075
         }
       }
 
       ctx.clearRect(0, 0, W, H)
-      ctx.font = '11px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace'
-      ctx.textBaseline = 'top'
-
-      const rSqLimit = 140 * 140
 
       for (let r = 0; r < rows; r++) {
         const sy = r * CELL_H
-        const ny = ((r / rows + pyShift) % 1 + 1) % 1
+        const ny = r / rows
         for (let c = 0; c < cols; c++) {
           const sx = c * CELL_W
-          const nx = ((c / cols + pxShift) % 1 + 1) % 1
+          const nx = c / cols
 
           let density = sampleScene(sceneA, nx, ny, t, aspect)
           if (blend > 0) {
@@ -243,22 +242,30 @@ export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = ({
             density = density * (1 - localBlend) + dB * localBlend
           }
 
-          // Subtle cursor ripple & highlight within 140px
           const dx = sx - mouse.x
           const dy = sy - mouse.y
           const dSq = dx * dx + dy * dy
           if (dSq < rSqLimit) {
             const prox = 1 - Math.sqrt(dSq) / 140
-            const ripple = Math.sin(Math.sqrt(dSq) * 0.09 - t * 5.0) * 0.12 * prox
-            density = Math.min(1, density + prox * 0.34 + ripple)
+            const ripple = Math.sin(Math.sqrt(dSq) * 0.09 - t * 5.0) * 0.08 * prox
+            density = Math.min(1, density + prox * 0.16 + ripple)
           }
 
-          if (density < 0.06) continue
+          if (density < 0.12) continue
 
           const glyphIdx = Math.min(GLYPHS.length - 1, Math.floor(density * GLYPHS.length))
           const alphaIdx = Math.min(ALPHA_LEVELS - 1, Math.floor(density * ALPHA_LEVELS))
-          ctx.fillStyle = COLOR_LUT[alphaIdx]
-          ctx.fillText(GLYPHS[glyphIdx], sx, sy)
+          ctx.drawImage(
+            atlas,
+            glyphIdx * srcW,
+            alphaIdx * srcH,
+            srcW,
+            srcH,
+            sx,
+            sy,
+            CELL_W,
+            CELL_H,
+          )
         }
       }
     }
@@ -280,4 +287,4 @@ export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = ({
       aria-hidden="true"
     />
   )
-}
+})

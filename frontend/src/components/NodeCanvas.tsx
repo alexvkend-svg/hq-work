@@ -543,7 +543,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           : undefined
       }
     >
-      <AsciiCanvasBackdrop mode={asciiMode} panX={pan.x} panY={pan.y} />
+      <AsciiCanvasBackdrop mode={asciiMode} />
       <div
         className="absolute z-10 top-0 left-0 origin-top-left"
         style={{
