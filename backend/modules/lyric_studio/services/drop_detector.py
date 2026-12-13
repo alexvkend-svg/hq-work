@@ -142,3 +142,26 @@ def analyze_drop(
     }
     cache_path.write_text(json.dumps(result), encoding="utf-8")
     return drop_start, drop_end, total_ms, curve
+
+
+def compute_bpm_and_beats(clip_path: str) -> Tuple[int, List[int]]:
+    """
+    Stage 4 Beat Grid Extractor:
+    Computes real BPM and strong beat timestamps (in ms relative to clip start 0)
+    via librosa.beat.beat_track, falling back to regular 120 BPM grid if unavailable.
+    """
+    try:
+        import librosa  # type: ignore
+
+        y, sr = librosa.load(clip_path, sr=22050, mono=True)
+        tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
+        if hasattr(tempo, "__len__"):
+            tempo_val = float(tempo[0]) if len(tempo) > 0 else 120.0
+        else:
+            tempo_val = float(tempo)
+        bpm = max(60, min(200, int(round(tempo_val)))) if tempo_val > 0 else 120
+        beat_times = librosa.frames_to_time(beat_frames, sr=sr)
+        beats_ms = [max(0, int(round(float(t) * 1000))) for t in beat_times]
+        return bpm, beats_ms
+    except Exception:
+        return 120, [i * 500 for i in range(0, 48)]

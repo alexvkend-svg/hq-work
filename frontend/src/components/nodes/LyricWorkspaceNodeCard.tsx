@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Player, PlayerRef } from '@remotion/player'
 import {
@@ -6,6 +6,7 @@ import {
   Film,
   Loader2,
   Monitor,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Smartphone,
@@ -13,83 +14,89 @@ import {
   Wand2,
   X,
 } from 'lucide-react'
-import { AspectRatio, Scenario } from '../../modules/lyric_studio/types/scenario'
-import {
-  api,
-  HealthInfo,
-  RenderStatus,
-  SearchTrackItem,
-  TrackLoadedResponse,
-} from '../../modules/lyric_studio/api'
-import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
+import { api, RenderStatus, SearchTrackItem, TrackLoadedResponse } from '../../modules/lyric_studio/api'
 import { ScenarioEditor } from '../../modules/lyric_studio/components/ScenarioEditor'
-import { WaveformTrimmer } from '../../modules/lyric_studio/components/WaveformTrimmer'
+import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
+import { AspectRatio, Scenario } from '../../modules/lyric_studio/types/scenario'
 import { WorkspaceNode } from '../../types'
 import { sound } from '../../services/sound'
+
+const SPRING = { type: 'spring' as const, stiffness: 380, damping: 30, mass: 0.8 }
+
+type EditorTab = 'lyrics' | 'widgets' | 'pushes' | 'design'
 
 interface LyricWorkspaceNodeCardProps {
   node: WorkspaceNode
   scenario: Scenario
   onScenarioChange: (next: Scenario) => void
+  onRenderDone: (filename: string) => void
   onCloseBranch: (nodeId: string) => void
-  onRenderDone?: (filename: string) => void
-}
-
-const SPRING = { type: 'spring' as const, stiffness: 380, damping: 30, mass: 0.8 }
-
-function fmtClock(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000))
-  const m = Math.floor(s / 60)
-  return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 }
 
 function killAllMediaElements() {
-  document.querySelectorAll('audio, video').forEach((el) => {
-    try {
+  try {
+    document.querySelectorAll('audio, video').forEach((el) => {
       const m = el as HTMLMediaElement
       m.pause()
       m.currentTime = 0
-      m.src = ''
       m.removeAttribute('src')
       m.load()
-    } catch {
-      // ignore
-    }
-  })
+    })
+  } catch {
+    // ignore
+  }
+}
+
+function fmtSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
 }
 
 export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
   node,
   scenario,
   onScenarioChange,
-  onCloseBranch,
   onRenderDone,
+  onCloseBranch,
 }) => {
   const playerRef = useRef<PlayerRef | null>(null)
-
-  const [showSettings, setShowSettings] = useState(false)
-  const [health, setHealth] = useState<HealthInfo | null>(null)
-  const [loadedTrack, setLoadedTrack] = useState<TrackLoadedResponse | null>(null)
-
   const [platform, setPlatform] = useState<'ytmusic' | 'soundcloud' | 'url'>('ytmusic')
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
   const [results, setResults] = useState<SearchTrackItem[]>([])
+  const [loadedTrack, setLoadedTrack] = useState<TrackLoadedResponse | null>(null)
   const [pipelineBusy, setPipelineBusy] = useState(false)
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [pipelineProgress, setPipelineProgress] = useState<{
+    step: number
+    totalSteps: number
+    percent: number
+    label: string
+  } | null>(null)
+  const [statusMsg, setStatusMsg] = useState('Готов к работе · Lyric Sync 3.0')
+  const [errorMsg, setErrorMsg] = useState('')
+  const [showSettings, setShowSettings] = useState(false)
+  const [activeTab, setActiveTab] = useState<EditorTab>('lyrics')
+  const [editableLyrics, setEditableLyrics] = useState(() =>
+    scenario.lyrics
+      .reduce<string[][]>((acc, w) => {
+        if (!acc[w.lineIndex]) acc[w.lineIndex] = []
+        acc[w.lineIndex].push(w.word)
+        return acc
+      }, [])
+      .map((line) => line.join(' '))
+      .join('\n'),
+  )
   const [renderJob, setRenderJob] = useState<RenderStatus | null>(null)
 
-  // Guarantee zero ghost audio on unmount
-  useEffect(() => {
-    api
-      .health()
-      .then((h) => {
-        setHealth(h)
-        setErrorMsg(null)
-      })
-      .catch(() => setErrorMsg('Бэкенд HQ Work недоступен на http://127.0.0.1:8765'))
+  const fps = scenario.fps || 30
+  const durationInFrames = Math.max(90, Math.round(((scenario.durationMs || 22000) / 1000) * fps))
+  const isVertical = scenario.aspectRatio === '9:16'
+  const syncOffsetMs = scenario.theme.syncOffsetMs ?? 80
 
+  // Stop & detach any audio/video on unmount so ghost audio can never leak
+  useEffect(() => {
     return () => {
       try {
         playerRef.current?.pause()
@@ -100,21 +107,26 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
     }
   }, [])
 
+  // Poll render status
   useEffect(() => {
-    if (!renderJob || (renderJob.status !== 'queued' && renderJob.status !== 'rendering')) return
-    const timer = window.setInterval(async () => {
-      try {
-        const next = await api.renderStatus(renderJob.jobId)
-        setRenderJob(next)
-        if (next.status === 'done' && next.outputUrl && onRenderDone) {
-          onRenderDone(next.outputUrl.split('/').pop() || 'render.mp4')
-        }
-      } catch {
-        // ignore
-      }
-    }, 900)
+    if (!renderJob || renderJob.status === 'done' || renderJob.status === 'error') return
+    const timer = window.setInterval(() => {
+      api
+        .renderStatus(renderJob.jobId)
+        .then((next) => {
+          setRenderJob(next)
+          if (next.status === 'done') {
+            sound.playSuccess()
+            const name = next.outputUrl ? next.outputUrl.split('/').pop() || 'render.mp4' : 'render.mp4'
+            onRenderDone(name)
+          } else if (next.status === 'error') {
+            setErrorMsg(next.error || 'Ошибка рендера')
+          }
+        })
+        .catch(() => {})
+    }, 1000)
     return () => window.clearInterval(timer)
-  }, [renderJob, onRenderDone])
+  }, [renderJob?.jobId, renderJob?.status])
 
   const handleCloseSafe = () => {
     try {
@@ -123,88 +135,27 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
       // ignore
     }
     killAllMediaElements()
-    sound.playClick()
     onCloseBranch(node.id)
-  }
-
-  const runFullPipelineForTrack = async (
-    track: TrackLoadedResponse,
-    opts?: { startMs?: number; endMs?: number; useDemucs?: boolean; customLyrics?: string },
-  ) => {
-    setLoadedTrack(track)
-    setResults([])
-    setPipelineBusy(true)
-    setErrorMsg(null)
-    const startMs = opts?.startMs ?? track.suggestedDropStartMs
-    const endMs = opts?.endMs ?? track.suggestedDropEndMs
-
-    try {
-      setStatusMsg(`1/2 Нарезка (${fmtClock(startMs)}–${fmtClock(endMs)}) + Lyric Sync 2.0...`)
-      const clip = await api.processClip({
-        trackId: track.trackId,
-        startMs,
-        endMs,
-        useDemucs: opts?.useDemucs ?? false,
-        customLyrics: opts?.customLyrics || undefined,
-      })
-
-      setStatusMsg(`2/2 Сборка сценария (${clip.words.length} слов, ${clip.alignmentMethod})...`)
-      const directed = await api.generateDirector({
-        trackId: track.trackId,
-        title: track.title,
-        artist: track.artist,
-        lyrics: clip.words,
-        durationMs: clip.durationMs,
-        provider: 'local',
-        watermark: scenario.theme.watermark,
-      })
-
-      onScenarioChange({
-        ...scenario,
-        durationMs: clip.durationMs,
-        theme: {
-          ...directed.theme,
-          syncOffsetMs: scenario.theme.syncOffsetMs ?? 80,
-        },
-        track: {
-          id: track.trackId,
-          title: track.title,
-          artist: track.artist,
-          coverUrl: track.coverUrl,
-          audioUrl: clip.clipAudioUrl,
-          fullAudioUrl: track.fullAudioUrl,
-          durationMs: clip.durationMs,
-          fullDurationMs: track.durationMs,
-          clipStartMs: clip.clipStartMs,
-          clipEndMs: clip.clipEndMs,
-        },
-        lyrics: directed.lyrics,
-        widgets: directed.widgets,
-        pushes: directed.pushes,
-        promoSlot: directed.promoSlot,
-      })
-      sound.playSuccess()
-      setStatusMsg(
-        `Готово: «${track.title}» (${fmtClock(clip.clipStartMs)} — ${fmtClock(clip.clipEndMs)} из ${fmtClock(track.durationMs)})`,
-      )
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Ошибка обработки трека')
-      setStatusMsg(null)
-    } finally {
-      setPipelineBusy(false)
-    }
   }
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
     const q = query.trim()
     if (!q) return
-    setErrorMsg(null)
+    setErrorMsg('')
     setSearching(true)
     try {
-      const items = await api.searchTracks(q, platform)
-      setResults(items)
-      if (items.length === 0) setErrorMsg('Ничего не найдено — попробуй другой запрос или URL')
+      if (platform === 'url' || /^https?:\/\//i.test(q)) {
+        setResults([])
+        setStatusMsg('Загрузка трека по URL...')
+        const track = await api.downloadTrack({ url: q })
+        setLoadedTrack(track)
+        await runFullPipelineForTrack(track)
+      } else {
+        const items = await api.searchTracks(q, platform)
+        setResults(items)
+        if (!items.length) setStatusMsg('Треки не найдены')
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка поиска')
     } finally {
@@ -213,17 +164,19 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
   }
 
   const handleSelectTrack = async (item: SearchTrackItem) => {
+    setResults([])
+    setErrorMsg('')
     setPipelineBusy(true)
-    setErrorMsg(null)
-    setStatusMsg(`Скачивание «${item.title}» и анализ дропа...`)
+    setStatusMsg(`Скачивание: ${item.title}...`)
     try {
-      const loaded = await api.downloadTrack({
+      const track = await api.downloadTrack({
         url: item.webpageUrl,
         title: item.title,
         artist: item.artist,
         thumbnail: item.thumbnail,
       })
-      await runFullPipelineForTrack(loaded)
+      setLoadedTrack(track)
+      await runFullPipelineForTrack(track)
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка загрузки трека')
       setPipelineBusy(false)
@@ -232,22 +185,106 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
 
   const handleLocalUpload = async (file: File | null) => {
     if (!file) return
+    setErrorMsg('')
     setPipelineBusy(true)
-    setErrorMsg(null)
-    setStatusMsg(`Импорт «${file.name}» · анализ энергии и дропа...`)
+    setPipelineProgress({ step: 1, totalSteps: 4, percent: 8, label: 'Загрузка файла...' })
+    setStatusMsg(`Импорт ${file.name}...`)
     try {
-      const loaded = await api.uploadTrack(file)
-      await runFullPipelineForTrack(loaded)
+      const track = await api.uploadTrack(file)
+      setLoadedTrack(track)
+      await runFullPipelineForTrack(track)
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка импорта файла')
       setPipelineBusy(false)
     }
   }
 
-  const handleStartRender = async () => {
-    setErrorMsg(null)
-    sound.playClick()
+  const runFullPipelineForTrack = async (track: TrackLoadedResponse, customLyricsText?: string) => {
+    setPipelineBusy(true)
+    setErrorMsg('')
+    const clipStart = track.suggestedDropStartMs || 0
+    const clipEnd = Math.min(
+      track.durationMs,
+      Math.max(clipStart + 16000, track.suggestedDropEndMs || clipStart + 22000),
+    )
+
     try {
+      setPipelineProgress({ step: 1, totalSteps: 4, percent: 15, label: '1/4 Очистка текста...' })
+      const proc = await api.processClipAsync(
+        {
+          trackId: track.trackId,
+          startMs: clipStart,
+          endMs: clipEnd,
+          useDemucs: false,
+          customLyrics: customLyricsText,
+        },
+        (prog) => {
+          setPipelineProgress(prog)
+          setStatusMsg(prog.label)
+        },
+      )
+
+      if (proc.plainLyrics) {
+        setEditableLyrics(proc.plainLyrics)
+      }
+
+      const directed = await api.generateDirector({
+        trackId: track.trackId,
+        title: track.title,
+        artist: track.artist,
+        lyrics: proc.words,
+        durationMs: proc.durationMs,
+        watermark: scenario.theme.watermark || 'HQ Work',
+      })
+
+      const bpmVal = proc.bpm || directed.theme?.bpm || scenario.theme.bpm || 124
+      onScenarioChange({
+        ...scenario,
+        track: {
+          ...scenario.track,
+          id: track.trackId,
+          title: track.title,
+          artist: track.artist,
+          coverUrl: track.coverUrl || scenario.track.coverUrl,
+          audioUrl: proc.clipAudioUrl,
+          fullAudioUrl: track.fullAudioUrl,
+          durationMs: proc.durationMs,
+          fullDurationMs: track.durationMs,
+          clipStartMs: clipStart,
+          clipEndMs: clipEnd,
+        },
+        durationMs: proc.durationMs,
+        theme: { ...directed.theme, bpm: bpmVal, syncOffsetMs },
+        lyrics: directed.lyrics.length ? directed.lyrics : proc.words,
+        widgets: directed.widgets,
+        pushes: directed.pushes,
+        promoSlot: directed.promoSlot,
+      })
+
+      sound.playSuccess()
+      setPipelineProgress({ step: 4, totalSteps: 4, percent: 100, label: '4/4 Сборка сцен и битов — готово' })
+      setStatusMsg(
+        `Готово: ${track.title} · ${bpmVal} BPM · ${proc.alignmentMethod} (${fmtSec(clipStart / 1000)}–${fmtSec(clipEnd / 1000)})`,
+      )
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Ошибка обработки клипа')
+    } finally {
+      setPipelineBusy(false)
+    }
+  }
+
+  const handleRebuildScenario = async () => {
+    if (!loadedTrack) {
+      setStatusMsg('Сначала загрузите или выберите трек')
+      return
+    }
+    await runFullPipelineForTrack(loadedTrack, editableLyrics.trim() || undefined)
+  }
+
+  const handleStartRender = async () => {
+    setErrorMsg('')
+    try {
+      sound.playClick()
       const job = await api.startRender(scenario, scenario.aspectRatio, 20)
       setRenderJob(job)
     } catch (err) {
@@ -255,14 +292,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
     }
   }
 
-  const isVertical = scenario.aspectRatio === '9:16'
-  const fps = scenario.fps || 60
-  const durationInFrames = useMemo(
-    () => Math.max(60, Math.round((Math.max(3000, scenario.durationMs) / 1000) * fps)),
-    [scenario.durationMs, fps],
-  )
-  const isRendering = renderJob?.status === 'queued' || renderJob?.status === 'rendering'
-  const syncOffsetMs = scenario.theme.syncOffsetMs ?? 80
+  const isRendering = renderJob && (renderJob.status === 'queued' || renderJob.status === 'rendering')
 
   return (
     <div
@@ -271,36 +301,37 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      {/* Compact Search / Import / Aspect Toolbar */}
-      <div className="flex flex-wrap items-center gap-1.5 relative shrink-0">
-        <form onSubmit={handleSearch} className="flex-1 min-w-[240px] flex items-center gap-1">
+      {/* Top Toolbar: Source · Search · Найти · MP3/WAV · 9:16/16:9 · Close (×) */}
+      <div className="flex flex-wrap items-center gap-1.5 relative shrink-0 pb-2 border-b border-white/[0.07]">
+        <form onSubmit={handleSearch} className="flex-1 min-w-[260px] flex items-center gap-1.5">
           <select
             value={platform}
             onChange={(e) => setPlatform(e.target.value as 'ytmusic' | 'soundcloud' | 'url')}
-            className="h-7 rounded-lg bg-[#09090B] border border-white/10 px-1.5 text-[10.5px] text-zinc-300 focus:outline-none"
+            className="h-7 rounded-lg bg-[#09090B] border border-white/10 px-2 text-[10.5px] text-zinc-200 focus:outline-none"
           >
-            <option value="ytmusic">YT</option>
-            <option value="soundcloud">SC</option>
+            <option value="ytmusic">YouTube</option>
+            <option value="soundcloud">SoundCloud</option>
             <option value="url">URL</option>
           </select>
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Трек, артист или lmusic.kz / .mp3..."
+            placeholder="Название трека, артист или ссылка (lmusic.kz / mp3)..."
             className="flex-1 h-7 rounded-lg bg-[#09090B] border border-white/10 px-2.5 text-[11px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25"
           />
           <button
             type="submit"
             disabled={searching || pipelineBusy}
-            className="h-7 px-2.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-45"
+            className="h-7 px-3 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-45"
           >
             {searching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Search className="w-3 h-3" />}
+            <span>Найти</span>
           </button>
         </form>
 
         <label className="h-7 px-2.5 rounded-lg bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-[11px] text-zinc-200 inline-flex items-center gap-1 cursor-pointer">
           {pipelineBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-          <span>MP3</span>
+          <span>MP3/WAV</span>
           <input
             type="file"
             accept=".mp3,.wav,.m4a,.flac,.ogg,audio/*"
@@ -317,7 +348,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
                 key={ratio}
                 type="button"
                 onClick={() => onScenarioChange({ ...scenario, aspectRatio: ratio })}
-                className={`px-2 py-0.5 rounded text-[10px] font-medium inline-flex items-center gap-1 transition-colors ${
+                className={`px-2 py-0.5 rounded text-[10px] font-medium inline-flex items-center gap-1 ${
                   active ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -328,6 +359,17 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
           })}
         </div>
 
+        <button
+          type="button"
+          data-testid="lyric-studio-close"
+          onClick={handleCloseSafe}
+          title="Закрыть студию"
+          className="h-7 w-7 rounded-lg bg-[#18181B] hover:bg-rose-500/25 border border-white/10 flex items-center justify-center text-zinc-400 hover:text-white"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Search Results Dropdown */}
         <AnimatePresence>
           {results.length > 0 && (
             <motion.div
@@ -335,10 +377,10 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
               transition={SPRING}
-              className="absolute left-0 right-0 top-8 z-30 rounded-xl bg-[#111114]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 max-h-52 overflow-y-auto space-y-1"
+              className="absolute left-0 right-0 top-9 z-30 rounded-xl bg-[#111114]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 max-h-52 overflow-y-auto space-y-1"
             >
               <div className="flex items-center justify-between px-2 py-0.5 text-[9.5px] font-mono-num text-zinc-500">
-                <span>РЕЗУЛЬТАТЫ</span>
+                <span>РЕЗУЛЬТАТЫ ПОИСКА</span>
                 <button type="button" onClick={() => setResults([])} className="hover:text-zinc-200">
                   Закрыть
                 </button>
@@ -348,19 +390,15 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectTrack(item)}
-                  className="w-full flex items-center gap-2 p-1.5 rounded-lg hover:bg-white/[0.08] text-left"
+                  className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-white/[0.06] flex items-center justify-between gap-2"
                 >
-                  {item.thumbnail ? (
-                    <img src={item.thumbnail} alt="" className="w-8 h-8 rounded object-cover shrink-0" />
-                  ) : (
-                    <div className="w-8 h-8 rounded bg-white/10 flex items-center justify-center text-xs shrink-0">
-                      ♪
-                    </div>
-                  )}
-                  <div className="flex-1 min-w-0">
+                  <div className="min-w-0">
                     <div className="text-[11px] font-medium text-zinc-100 truncate">{item.title}</div>
-                    <div className="text-[10px] text-zinc-400 truncate">{item.artist}</div>
+                    <div className="text-[10px] text-zinc-500 truncate">{item.artist}</div>
                   </div>
+                  <span className="font-mono-num text-[10px] text-zinc-400 shrink-0">
+                    {item.durationSec ? fmtSec(item.durationSec) : ''}
+                  </span>
                 </button>
               ))}
             </motion.div>
@@ -368,70 +406,102 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
         </AnimatePresence>
       </div>
 
-      {/* Status / Error */}
-      {(statusMsg || errorMsg) && (
-        <div
-          className={`px-2.5 py-1 rounded-lg text-[10.5px] border shrink-0 ${
-            errorMsg
-              ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
-              : 'bg-[#09090B] border-white/10 text-zinc-300'
-          }`}
-        >
-          {errorMsg || statusMsg}
-        </div>
-      )}
-
-      {/* Adaptive Center Preview + Optional Slide-Out Settings */}
-      <div className="flex-1 min-h-[240px] flex gap-2.5 overflow-hidden">
-        <div className="flex-1 min-w-0 bg-[#09090B] border border-white/[0.07] rounded-xl p-2 flex items-center justify-center overflow-hidden">
-          <div
-            style={{
-              height: isVertical ? '100%' : 'auto',
-              width: isVertical ? 'auto' : '100%',
-              maxHeight: '100%',
-              maxWidth: '100%',
-              aspectRatio: isVertical ? '9 / 16' : '16 / 9',
-              borderRadius: 12,
-              overflow: 'hidden',
-            }}
-          >
-            <Player
-              ref={playerRef}
-              component={LyricDashboard}
-              inputProps={scenario}
-              durationInFrames={durationInFrames}
-              compositionWidth={isVertical ? 1080 : 1920}
-              compositionHeight={isVertical ? 1920 : 1080}
-              fps={fps}
-              controls
-              loop
-              style={{ width: '100%', height: '100%' }}
-            />
+      {/* Main 2-Column Body (Sketch Layout: Left Workspace + Right Vertical Player & Render) */}
+      <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
+        {/* LEFT COLUMN: Pipeline Status, Hidden/Expandable Tabs, Bottom Actions */}
+        <div className="flex-1 min-w-0 flex flex-col gap-2 min-h-0">
+          {/* Status + 4-Stage Progress Bar */}
+          <div className="rounded-xl bg-[#09090B] border border-white/[0.08] px-3 py-2 shrink-0 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`font-mono-num text-[10.5px] truncate ${
+                  errorMsg ? 'text-rose-300' : 'text-zinc-200'
+                }`}
+              >
+                {errorMsg || statusMsg}
+              </span>
+              {pipelineProgress && (
+                <span className="font-mono-num text-[10px] text-zinc-400 shrink-0">
+                  {pipelineProgress.percent}%
+                </span>
+              )}
+            </div>
+            {(pipelineBusy || pipelineProgress) && (
+              <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  style={{ width: `${pipelineProgress?.percent ?? 12}%` }}
+                  className="h-full bg-zinc-100 rounded-full transition-all duration-300"
+                />
+              </div>
+            )}
           </div>
-        </div>
 
-        <AnimatePresence initial={false}>
-          {showSettings && (
-            <motion.div
-              initial={{ width: 0, opacity: 0 }}
-              animate={{ width: 320, opacity: 1 }}
-              exit={{ width: 0, opacity: 0 }}
-              transition={SPRING}
-              className="shrink-0 overflow-hidden"
-            >
-              <div className="w-[320px] h-full flex flex-col gap-2 overflow-y-auto pr-0.5">
-                <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2.5 space-y-1.5 shrink-0">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-zinc-300 font-medium">Сдвиг текста (мс)</span>
-                    <span className="font-mono-num text-zinc-100">
-                      {syncOffsetMs >= 0 ? `+${syncOffsetMs}ms` : `${syncOffsetMs}ms`}
-                    </span>
+          {/* Collapsible Settings & Tabs Header (always clickable to expand) */}
+          <div className="flex flex-wrap items-center gap-1 shrink-0">
+            {(
+              [
+                { id: 'lyrics', label: 'Текст и тайминги' },
+                { id: 'widgets', label: 'Виджеты' },
+                { id: 'pushes', label: 'Пуши' },
+                { id: 'design', label: 'Реклама / Дизайн' },
+              ] as const
+            ).map((t) => {
+              const active = showSettings && activeTab === t.id
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    if (showSettings && activeTab === t.id) {
+                      setShowSettings(false)
+                    } else {
+                      setActiveTab(t.id)
+                      setShowSettings(true)
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[10.5px] border ${
+                    active
+                      ? 'bg-zinc-100 text-zinc-950 border-white/20 font-medium'
+                      : 'bg-[#09090B] text-zinc-400 border-white/[0.08] hover:text-zinc-200'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              )
+            })}
+          </div>
+
+          {/* Expandable Tab Content Area */}
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+            {!showSettings ? (
+              <div className="h-full min-h-[140px] rounded-xl border border-dashed border-white/[0.08] bg-[#09090B]/60 p-4 flex flex-col justify-between">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-zinc-200">
+                    {scenario.track.title} — {scenario.track.artist}
                   </div>
+                  <div className="font-mono-num text-[10px] text-zinc-500">
+                    {scenario.theme.bpm || 124} BPM · {scenario.lyrics.length} слов · Упреждение{' '}
+                    {syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs} мс · Отрывок{' '}
+                    {fmtSec((scenario.track.clipStartMs ?? 65000) / 1000)} /{' '}
+                    {fmtSec((scenario.track.fullDurationMs ?? 220000) / 1000)}
+                  </div>
+                </div>
+                <div className="text-[10.5px] text-zinc-500 leading-relaxed">
+                  Нажмите на любую вкладку выше или кнопку «Настройки» снизу, чтобы отредактировать
+                  очищенный текст, подкрутить тайминги, виджеты, пуши или рекламный блок.
+                </div>
+              </div>
+            ) : activeTab === 'lyrics' ? (
+              <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-num text-[10px] text-zinc-400">
+                    Сдвиг текста (мс): {syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs} мс
+                  </span>
                   <input
                     type="range"
                     min={-500}
                     max={500}
-                    step={20}
+                    step={10}
                     value={syncOffsetMs}
                     onChange={(e) =>
                       onScenarioChange({
@@ -439,92 +509,129 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
                         theme: { ...scenario.theme, syncOffsetMs: Number(e.target.value) },
                       })
                     }
-                    className="w-full accent-zinc-100"
+                    className="w-36 accent-zinc-100"
                   />
                 </div>
-
-                {loadedTrack && (
-                  <WaveformTrimmer
-                    track={loadedTrack}
-                    demucsAvailable={Boolean(health?.demucsAvailable)}
-                    processing={pipelineBusy}
-                    onProcessClip={(opts) => runFullPipelineForTrack(loadedTrack, opts)}
-                  />
-                )}
-                <ScenarioEditor scenario={scenario} onChange={onScenarioChange} />
+                <textarea
+                  value={editableLyrics}
+                  onChange={(e) => setEditableLyrics(e.target.value)}
+                  rows={5}
+                  placeholder="Очищенный текст песни (можно поправить и нажать «Пересинхронизировать»)..."
+                  className="w-full rounded-lg bg-[#111114] border border-white/10 p-2 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/25 resize-y"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-num text-[9.5px] text-zinc-500">
+                    Слов в таймлайне: {scenario.lyrics.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pipelineBusy || !loadedTrack}
+                    onClick={() =>
+                      loadedTrack &&
+                      runFullPipelineForTrack(loadedTrack, editableLyrics.trim() || undefined)
+                    }
+                    className="h-7 px-3 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-[10.5px] font-medium inline-flex items-center gap-1 disabled:opacity-45"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Пересинхронизировать</span>
+                  </button>
+                </div>
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+            ) : (
+              <ScenarioEditor
+                scenario={scenario}
+                onChange={onScenarioChange}
+                controlledTab={activeTab}
+                hideTabBar
+              />
+            )}
+          </div>
 
-      {/* Bottom Controls */}
-      <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.07] shrink-0">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="lyric-studio-settings-btn"
-            onClick={() => {
-              sound.playClick()
-              setShowSettings((v) => !v)
-            }}
-            className={`h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 border ${
-              showSettings
-                ? 'bg-zinc-100 text-zinc-950 border-white/20'
-                : 'bg-[#18181B] text-zinc-200 border-white/10 hover:bg-zinc-800'
-            }`}
-          >
-            <SlidersHorizontal className="w-3 h-3" />
-            <span>Настройки</span>
-          </button>
+          {/* Bottom Left Controls: Настройки + Пересобрать сценарий */}
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.07] shrink-0">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="lyric-studio-settings-btn"
+                onClick={() => {
+                  sound.playClick()
+                  setShowSettings((v) => !v)
+                }}
+                className={`h-7 px-3 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 border ${
+                  showSettings
+                    ? 'bg-zinc-100 text-zinc-950 border-white/20'
+                    : 'bg-[#18181B] text-zinc-200 border-white/10 hover:bg-zinc-800'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>Настройки</span>
+              </button>
 
-          {loadedTrack && (
-            <button
-              type="button"
-              disabled={pipelineBusy}
-              onClick={() => runFullPipelineForTrack(loadedTrack)}
-              className="h-7 px-2.5 rounded-full bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-[11px] text-zinc-300 inline-flex items-center gap-1"
-            >
-              <Wand2 className="w-3 h-3" />
-              <span>Sync</span>
-            </button>
-          )}
+              <button
+                type="button"
+                disabled={pipelineBusy}
+                onClick={handleRebuildScenario}
+                className="h-7 px-3 rounded-full bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-[11px] text-zinc-300 inline-flex items-center gap-1.5 disabled:opacity-45"
+              >
+                <Wand2 className="w-3 h-3" />
+                <span>Пересобрать сценарий</span>
+              </button>
+            </div>
 
-          {renderJob && (
-            <span className="font-mono-num text-[10px] text-zinc-400">
-              {renderJob.progress.toFixed(0)}%
-              {renderJob.status === 'done' && renderJob.outputUrl && (
-                <a
-                  href={renderJob.outputUrl}
-                  download
-                  className="ml-1.5 inline-flex items-center gap-1 text-emerald-300 underline"
-                >
-                  <Download className="w-2.5 h-2.5" /> MP4
-                </a>
-              )}
-            </span>
-          )}
+            {renderJob && (
+              <span className="font-mono-num text-[10px] text-zinc-400">
+                {renderJob.progress.toFixed(0)}%
+                {renderJob.status === 'done' && renderJob.outputUrl && (
+                  <a
+                    href={renderJob.outputUrl}
+                    download
+                    className="ml-1.5 inline-flex items-center gap-1 text-emerald-300 underline"
+                  >
+                    <Download className="w-2.5 h-2.5" /> MP4
+                  </a>
+                )}
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        {/* RIGHT COLUMN: Compact Preview Player + Рендер MP4 button underneath */}
+        <div className="w-[260px] shrink-0 flex flex-col gap-2 min-h-0">
+          <div className="flex-1 min-h-0 bg-[#09090B] border border-white/[0.08] rounded-xl p-2 flex items-center justify-center overflow-hidden">
+            <div
+              style={{
+                height: isVertical ? '100%' : 'auto',
+                width: isVertical ? 'auto' : '100%',
+                maxHeight: '100%',
+                maxWidth: '100%',
+                aspectRatio: isVertical ? '9 / 16' : '16 / 9',
+                borderRadius: 12,
+                overflow: 'hidden',
+              }}
+            >
+              <Player
+                ref={playerRef}
+                component={LyricDashboard}
+                inputProps={scenario}
+                durationInFrames={durationInFrames}
+                compositionWidth={isVertical ? 1080 : 1920}
+                compositionHeight={isVertical ? 1920 : 1080}
+                fps={fps}
+                controls
+                loop
+                style={{ width: '100%', height: '100%' }}
+              />
+            </div>
+          </div>
+
           <button
             type="button"
             disabled={isRendering}
             onClick={handleStartRender}
-            className="h-7 px-3 rounded-full bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-45"
+            className="h-8 w-full rounded-full bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 shrink-0"
           >
-            {isRendering ? <Loader2 className="w-3 h-3 animate-spin" /> : <Film className="w-3 h-3" />}
-            <span>{isRendering ? `${renderJob.progress.toFixed(0)}%` : 'Рендер MP4'}</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="lyric-studio-close"
-            onClick={handleCloseSafe}
-            className="h-7 px-2.5 rounded-full bg-[#18181B] hover:bg-rose-500/25 border border-white/10 text-[11px] text-zinc-300 hover:text-white inline-flex items-center gap-1"
-          >
-            <X className="w-3 h-3" />
-            <span>Закрыть</span>
+            {isRendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+            <span>{isRendering ? `Рендер ${renderJob.progress.toFixed(0)}%` : 'Рендер MP4'}</span>
           </button>
         </div>
       </div>

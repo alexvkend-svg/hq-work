@@ -11,6 +11,7 @@ let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let pyProc: ChildProcess | null = null
 let quitting = false
+let lastBackendError = ''
 
 const getIcon = () => {
   const ico = path.join(app.getAppPath(), 'build', 'icon.ico')
@@ -22,7 +23,7 @@ const getIcon = () => {
 
 function checkBackendHealth(): Promise<{ alive: boolean; version?: string }> {
   return new Promise((resolve) => {
-    const req = http.get('http://127.0.0.1:8765/api/health', (res) => {
+    const req = http.get('http://127.0.0.1:8765/health', (res) => {
       let body = ''
       res.on('data', (chunk) => (body += chunk))
       res.on('end', () => {
@@ -35,7 +36,7 @@ function checkBackendHealth(): Promise<{ alive: boolean; version?: string }> {
       })
     })
     req.on('error', () => resolve({ alive: false }))
-    req.setTimeout(900, () => {
+    req.setTimeout(800, () => {
       req.destroy()
       resolve({ alive: false })
     })
@@ -54,27 +55,104 @@ function killStalePort8765() {
   }
 }
 
+function resolvePythonCommand(backendDir: string): { cmd: string; prefixArgs: string[] } {
+  const rootDir = path.dirname(backendDir)
+  const venvCandidates = [
+    path.join(rootDir, 'venv', 'Scripts', 'python.exe'),
+    path.join(rootDir, '.venv', 'Scripts', 'python.exe'),
+    path.join(backendDir, 'venv', 'Scripts', 'python.exe'),
+    path.join(backendDir, '.venv', 'Scripts', 'python.exe'),
+  ]
+  for (const cand of venvCandidates) {
+    if (fs.existsSync(cand)) return { cmd: cand, prefixArgs: [] }
+  }
+  if (process.platform === 'win32') {
+    for (const exe of ['python', 'py']) {
+      try {
+        execSync(`${exe} --version`, { windowsHide: true, stdio: 'ignore', timeout: 2500 })
+        return { cmd: exe, prefixArgs: exe === 'py' ? ['-3'] : [] }
+      } catch {
+        // try next
+      }
+    }
+  }
+  return { cmd: 'python', prefixArgs: [] }
+}
+
+function notifyBackendError(msg: string) {
+  lastBackendError = msg
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('backend:error', msg)
+  }
+}
+
 async function ensurePythonBackend() {
+  lastBackendError = ''
   const health = await checkBackendHealth()
   if (health.alive && health.version === EXPECTED_ENGINE_VERSION) return
 
   if (health.alive && health.version !== EXPECTED_ENGINE_VERSION) {
     killStalePort8765()
     await new Promise((r) => setTimeout(r, 400))
+  } else {
+    killStalePort8765()
   }
 
   const candidates = [
     path.resolve(app.getAppPath(), '..', 'backend', 'main.py'),
+    path.resolve(process.cwd(), '..', 'backend', 'main.py'),
+    path.resolve(process.cwd(), 'backend', 'main.py'),
     path.resolve(process.resourcesPath || '', 'backend', 'main.py'),
   ]
   const scriptPath = candidates.find((p) => fs.existsSync(p))
-  if (!scriptPath) return
+  if (!scriptPath) {
+    notifyBackendError('Не найден backend/main.py для запуска локального движка.')
+    return
+  }
 
-  pyProc = spawn('python', [scriptPath], {
-    cwd: path.dirname(scriptPath),
-    stdio: 'ignore',
+  const backendDir = path.dirname(scriptPath)
+  const { cmd, prefixArgs } = resolvePythonCommand(backendDir)
+  let stderrTail = ''
+  let exitedEarly = false
+
+  pyProc = spawn(cmd, [...prefixArgs, scriptPath], {
+    cwd: backendDir,
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
   })
+
+  pyProc.stderr?.on('data', (chunk) => {
+    stderrTail = (stderrTail + chunk.toString()).slice(-1500)
+  })
+  pyProc.on('error', (err) => {
+    exitedEarly = true
+    notifyBackendError(`Ошибка запуска Python (${cmd}): ${err.message}`)
+  })
+  pyProc.on('exit', (code) => {
+    if (!quitting && code !== 0 && code !== null) {
+      exitedEarly = true
+      const lines = stderrTail.trim().split(/\r?\n/).slice(-3).join(' | ')
+      notifyBackendError(`Python-бэкенд завершился (код ${code}): ${lines || 'неизвестная ошибка'}`)
+    }
+  })
+
+  // Poll http://127.0.0.1:8765/health every 500ms up to 15s until 200 OK
+  for (let i = 0; i < 30; i++) {
+    if (exitedEarly) break
+    const h = await checkBackendHealth()
+    if (h.alive) return
+    await new Promise((r) => setTimeout(r, 500))
+  }
+
+  if (!exitedEarly && !lastBackendError) {
+    const lines = stderrTail.trim().split(/\r?\n/).slice(-2).join(' | ')
+    notifyBackendError(
+      lines
+        ? `Бэкенд 127.0.0.1:8765 не ответил: ${lines}`
+        : 'Бэкенд 127.0.0.1:8765 не ответил за 15 сек.',
+    )
+  }
 }
 
 function terminateBackend() {
@@ -183,6 +261,8 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   terminateBackend()
 })
+
+ipcMain.handle('backend:last-error', () => lastBackendError)
 
 ipcMain.handle('shell:open', (_e, url: string) => {
   if (url && (url.startsWith('http://') || url.startsWith('https://'))) {

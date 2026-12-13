@@ -12,6 +12,46 @@ from modules.lyric_studio.services.audio_service import get_track_dir
 
 LRC_LINE_RE = re.compile(r"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]\s*(.*)")
 
+SECTION_TAG_RE = re.compile(
+    r"^\[(?:куплет|припев|бридж|интро|аутро|преприпев|постприпев|интерлюдия|аут|verse|chorus|bridge|intro|outro|pre-chorus|post-chorus|hook|refrain|текст\s+песни)[^\]]*\]$",
+    re.IGNORECASE,
+)
+GARBAGE_LINE_RE = re.compile(
+    r"(?:contributors?|translations?|you might also like|see .* live|get tickets as low as|embed$|текст\s+песни\s*«?)",
+    re.IGNORECASE,
+)
+
+
+def sanitize_lyrics(raw: str) -> str:
+    """
+    Stage 1 Lyrics Sanitizer:
+    Removes Genius/web header junk (Contributors, Translations, Lyrics, [Текст песни...]),
+    trailing Embed / You might also like noise, and [Куплет]/[Chorus] structural tags.
+    """
+    if not raw:
+        return ""
+
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    # Drop everything before "Lyrics[" or "Текст песни" header if present
+    text = re.sub(r"^.*?Lyrics\s*(?:\[[^\]]*\])?", "", text, count=1, flags=re.IGNORECASE | re.DOTALL) if re.search(r"Contributors|Translations", text[:400], re.IGNORECASE) else text
+    text = re.sub(r"\d*Embed\s*$", "", text, flags=re.IGNORECASE)
+
+    cleaned: List[str] = []
+    for line in text.splitlines():
+        ln = line.strip()
+        if not ln:
+            continue
+        # Remove inline [Куплет 1] / [Chorus] tags
+        ln = re.sub(r"\[[^\]]{1,40}\]", "", ln).strip()
+        if not ln:
+            continue
+        if SECTION_TAG_RE.match(ln) or GARBAGE_LINE_RE.search(ln):
+            continue
+        if ln.lower() in {"lyrics", "english", "русский"}:
+            continue
+        cleaned.append(ln)
+    return "\n".join(cleaned)
+
 
 def parse_lrc(synced_lyrics: str) -> List[Dict[str, Any]]:
     lines: List[Dict[str, Any]] = []
@@ -53,7 +93,7 @@ def _fetch_lrclib(artist: str, title: str) -> Optional[Dict[str, Any]]:
                     return {
                         "source": "lrclib",
                         "syncedLines": parse_lrc(data.get("syncedLyrics") or ""),
-                        "plainText": data.get("plainLyrics") or "",
+                        "plainText": sanitize_lyrics(data.get("plainLyrics") or ""),
                     }
 
             # 2) Search fallback
@@ -70,7 +110,7 @@ def _fetch_lrclib(artist: str, title: str) -> Optional[Dict[str, Any]]:
                         return {
                             "source": "lrclib",
                             "syncedLines": parse_lrc(item.get("syncedLyrics") or ""),
-                            "plainText": item.get("plainLyrics") or "",
+                            "plainText": sanitize_lyrics(item.get("plainLyrics") or ""),
                         }
     except Exception:
         return None
@@ -134,20 +174,14 @@ def _fetch_genius(artist: str, title: str) -> Optional[Dict[str, Any]]:
                     br.replace_with("\n")
                 text = c.get_text(separator="")
                 parts.append(text)
-            plain = "\n".join(parts).strip()
-            # Clean section headers like [Chorus], [Verse 1]
-            cleaned_lines = [
-                ln.strip()
-                for ln in plain.splitlines()
-                if ln.strip() and not re.match(r"^\[.*\]$", ln.strip())
-            ]
-            if not cleaned_lines:
+            plain = sanitize_lyrics("\n".join(parts).strip())
+            if not plain:
                 return None
 
             return {
                 "source": "genius",
                 "syncedLines": [],
-                "plainText": "\n".join(cleaned_lines),
+                "plainText": plain,
             }
     except Exception:
         return None
@@ -161,7 +195,10 @@ def fetch_lyrics_cascade(track_id: str, artist: str, title: str) -> Dict[str, An
     track_dir = get_track_dir(track_id)
     cache_path = track_dir / "lyrics.json"
     if cache_path.exists():
-        return json.loads(cache_path.read_text(encoding="utf-8"))
+        cached_data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if cached_data.get("plainText"):
+            cached_data["plainText"] = sanitize_lyrics(cached_data["plainText"])
+        return cached_data
 
     res = _fetch_lrclib(artist, title)
     if not res:

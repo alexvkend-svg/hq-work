@@ -27,4 +27,10 @@ contextBridge.exposeInMainWorld('hqElectron', {
     ipcRenderer.on('update:progress', listener)
     return () => ipcRenderer.removeListener('update:progress', listener)
   },
+  onBackendError: (cb: (message: string) => void) => {
+    const listener = (_e: unknown, message: string) => cb(message)
+    ipcRenderer.on('backend:error', listener)
+    return () => ipcRenderer.removeListener('backend:error', listener)
+  },
+  getBackendError: () => ipcRenderer.invoke('backend:last-error'),
 })

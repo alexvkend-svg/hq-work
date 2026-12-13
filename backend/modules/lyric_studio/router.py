@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import shutil
+import threading
+import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -38,11 +40,13 @@ from modules.lyric_studio.services.audio_service import (
     slice_audio_clip,
 )
 from modules.lyric_studio.services.director_service import direct_scenario
-from modules.lyric_studio.services.drop_detector import analyze_drop
-from modules.lyric_studio.services.lyrics_service import fetch_lyrics_cascade
+from modules.lyric_studio.services.drop_detector import analyze_drop, compute_bpm_and_beats
+from modules.lyric_studio.services.lyrics_service import fetch_lyrics_cascade, sanitize_lyrics
 from modules.lyric_studio.services.render_service import get_render_status, start_render_job
 
 router = APIRouter(prefix="/api/lyric", tags=["lyric-studio"])
+
+_CLIP_JOBS: Dict[str, Dict[str, Any]] = {}
 
 
 @router.get("/health")
@@ -153,38 +157,112 @@ async def api_upload_background(file: UploadFile = File(...)) -> Dict[str, str]:
         raise HTTPException(status_code=500, detail=f"Background upload failed: {exc}")
 
 
+def _run_process_clip_sync(
+    req: ProcessClipRequest,
+    progress_cb: Optional[Any] = None,
+) -> Dict[str, Any]:
+    meta = get_track_meta(req.trackId)
+    clip_path, clip_url = slice_audio_clip(req.trackId, req.startMs, req.endMs)
+    if progress_cb:
+        progress_cb(1, "1/4 Очистка текста...", 15)
+    lyrics_data = fetch_lyrics_cascade(req.trackId, meta["artist"], meta["title"])
+    if req.customLyrics:
+        plain_text = sanitize_lyrics(req.customLyrics)
+    else:
+        plain_text = sanitize_lyrics(lyrics_data.get("plainText", ""))
+
+    words, align_method, demucs_used = align_clip_lyrics(
+        track_id=req.trackId,
+        clip_path=clip_path,
+        start_ms=req.startMs,
+        end_ms=req.endMs,
+        lyrics_data=lyrics_data,
+        use_demucs=req.useDemucs,
+        custom_lyrics=req.customLyrics,
+        language=req.language,
+        progress_cb=progress_cb,
+    )
+
+    if progress_cb:
+        progress_cb(4, "4/4 Сборка сцен и битов...", 92)
+    bpm, beat_times_ms = compute_bpm_and_beats(str(clip_path))
+
+    return {
+        "trackId": req.trackId,
+        "clipAudioUrl": clip_url,
+        "clipStartMs": req.startMs,
+        "clipEndMs": req.endMs,
+        "durationMs": max(3000, req.endMs - req.startMs),
+        "lyricsSource": lyrics_data.get("source", "unknown"),
+        "alignmentMethod": align_method,
+        "demucsUsed": demucs_used,
+        "plainLyrics": plain_text,
+        "bpm": bpm,
+        "beatTimesMs": beat_times_ms,
+        "words": [w.model_dump() for w in words],
+    }
+
+
 @router.post("/clips/process")
 def api_process_clip(req: ProcessClipRequest) -> Dict[str, Any]:
     try:
-        meta = get_track_meta(req.trackId)
-        clip_path, clip_url = slice_audio_clip(req.trackId, req.startMs, req.endMs)
-        lyrics_data = fetch_lyrics_cascade(req.trackId, meta["artist"], meta["title"])
-        words, align_method, demucs_used = align_clip_lyrics(
-            track_id=req.trackId,
-            clip_path=clip_path,
-            start_ms=req.startMs,
-            end_ms=req.endMs,
-            lyrics_data=lyrics_data,
-            use_demucs=req.useDemucs,
-            custom_lyrics=req.customLyrics,
-            language=req.language,
-        )
-        return {
-            "trackId": req.trackId,
-            "clipAudioUrl": clip_url,
-            "clipStartMs": req.startMs,
-            "clipEndMs": req.endMs,
-            "durationMs": max(3000, req.endMs - req.startMs),
-            "lyricsSource": lyrics_data.get("source", "unknown"),
-            "alignmentMethod": align_method,
-            "demucsUsed": demucs_used,
-            "plainLyrics": lyrics_data.get("plainText", ""),
-            "words": [w.model_dump() for w in words],
-        }
+        return _run_process_clip_sync(req)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Clip processing failed: {exc}")
+
+
+@router.post("/clips/process-async")
+def api_process_clip_async(req: ProcessClipRequest) -> Dict[str, Any]:
+    job_id = uuid.uuid4().hex[:12]
+    _CLIP_JOBS[job_id] = {
+        "jobId": job_id,
+        "status": "running",
+        "step": 1,
+        "totalSteps": 4,
+        "percent": 10,
+        "label": "1/4 Очистка текста...",
+        "result": None,
+        "error": None,
+    }
+
+    def _worker() -> None:
+        def _on_prog(step: int, label: str, percent: int) -> None:
+            _CLIP_JOBS[job_id].update(
+                {"step": step, "totalSteps": 4, "percent": percent, "label": label}
+            )
+
+        try:
+            res = _run_process_clip_sync(req, progress_cb=_on_prog)
+            _CLIP_JOBS[job_id].update(
+                {
+                    "status": "done",
+                    "step": 4,
+                    "percent": 100,
+                    "label": "Готово",
+                    "result": res,
+                }
+            )
+        except Exception as exc:
+            _CLIP_JOBS[job_id].update(
+                {
+                    "status": "error",
+                    "label": f"Ошибка: {exc}",
+                    "error": str(exc),
+                }
+            )
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return _CLIP_JOBS[job_id]
+
+
+@router.get("/clips/job/{job_id}")
+def api_clip_job_status(job_id: str) -> Dict[str, Any]:
+    job = _CLIP_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Clip processing job not found")
+    return job
 
 
 @router.post("/director/generate")

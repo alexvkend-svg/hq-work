@@ -154,9 +154,16 @@ export const App: React.FC = () => {
     const offProg = window.hqElectron?.onUpdateProgress?.((payload) => {
       setUpdateStage(payload.stage)
     })
+    const offBackendErr = window.hqElectron?.onBackendError?.((msg) => {
+      if (msg) showToast(msg, 6500)
+    })
+    window.hqElectron?.getBackendError?.().then((msg) => {
+      if (msg) showToast(msg, 6500)
+    })
     return () => {
       offAvail?.()
       offProg?.()
+      offBackendErr?.()
     }
   }, [])
 
@@ -367,9 +374,9 @@ export const App: React.FC = () => {
       title: 'iOS Lyric Studio · Рабочая ветка',
       subtitle: '60fps · Lyric Sync 2.0',
       x: Math.max(-180, Math.round(px)),
-      y: Math.round(py + 125),
-      width: 620,
-      height: 460,
+      y: Math.round(py + 115),
+      width: 880,
+      height: 520,
       expanded: true,
     }
     sound.playExpand()

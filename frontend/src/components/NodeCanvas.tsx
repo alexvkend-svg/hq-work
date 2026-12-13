@@ -119,14 +119,14 @@ const DEFAULT_WIDTH = (node: WorkspaceNode) => {
   if (node.width) return node.width
   if (node.kind === 'root') return 210
   if (node.kind === 'branch') return 200
-  if (node.kind === 'lyric-workspace') return 620
+  if (node.kind === 'lyric-workspace') return 880
   return node.expanded ? 344 : 232
 }
 
 const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.height) return node.height
   if (node.kind === 'root') return 68
-  if (node.kind === 'lyric-workspace') return 460
+  if (node.kind === 'lyric-workspace') return 520
   return 52
 }
 
@@ -632,7 +632,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           const isWarmerActive =
             node.kind === 'warmer' && warmerState.running && warmerState.cdp_connected
           const cardWidth = DEFAULT_WIDTH(node)
-          const cardHeight = node.expanded && node.height ? node.height : isLyricWorkspace ? (node.height || 460) : undefined
+          const cardHeight = node.expanded && node.height ? node.height : isLyricWorkspace ? (node.height || 520) : undefined
           const showAscii = isRoot || hoveredId === node.id
 
           return (

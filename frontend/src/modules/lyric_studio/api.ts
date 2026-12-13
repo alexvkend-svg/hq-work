@@ -147,6 +147,58 @@ export const api = {
     return { ...res, clipAudioUrl: resolveLyricMediaUrl(res.clipAudioUrl) }
   },
 
+  processClipAsync: async (
+    payload: {
+      trackId: string
+      startMs: number
+      endMs: number
+      useDemucs: boolean
+      customLyrics?: string
+      language?: string
+    },
+    onProgress?: (prog: { step: number; totalSteps: number; percent: number; label: string }) => void,
+  ): Promise<ClipProcessResponse & { bpm?: number; beatTimesMs?: number[] }> => {
+    const start = await req<{
+      jobId: string
+      status: string
+      step: number
+      totalSteps: number
+      percent: number
+      label: string
+      result?: ClipProcessResponse & { bpm?: number; beatTimesMs?: number[] }
+      error?: string
+    }>('/api/lyric/clips/process-async', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+
+    onProgress?.({
+      step: start.step,
+      totalSteps: start.totalSteps,
+      percent: start.percent,
+      label: start.label,
+    })
+
+    for (let i = 0; i < 180; i++) {
+      await new Promise((r) => setTimeout(r, 600))
+      const job = await req<typeof start>(`/api/lyric/clips/job/${start.jobId}`)
+      onProgress?.({
+        step: job.step,
+        totalSteps: job.totalSteps,
+        percent: job.percent,
+        label: job.label,
+      })
+      if (job.status === 'done' && job.result) {
+        return { ...job.result, clipAudioUrl: resolveLyricMediaUrl(job.result.clipAudioUrl) }
+      }
+      if (job.status === 'error') {
+        throw new Error(job.error || 'Clip processing failed')
+      }
+    }
+    throw new Error('Таймаут обработки трека')
+  },
+
   generateDirector: (payload: {
     trackId: string
     title: string

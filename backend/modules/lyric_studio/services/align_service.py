@@ -3,15 +3,18 @@
 import gc
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
+import wave
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from modules.lyric_studio.config import FFMPEG_BIN, WHISPER_COMPUTE_TYPE, WHISPER_DEVICE, WHISPER_MODEL
 from modules.lyric_studio.schemas import LyricWord
 from modules.lyric_studio.services.audio_service import get_track_dir
+from modules.lyric_studio.services.lyrics_service import sanitize_lyrics
 
 WHISPER_HALLUCINATION_PATTERNS = [
     r"подписыва\w*.*лайк",
@@ -73,8 +76,8 @@ def _filter_hallucination_words(words: List[LyricWord], clip_dur_ms: int) -> Lis
 
 def _preprocess_vocals_ffmpeg(src_audio: Path, out_wav: Path) -> Path:
     """
-    Isolate vocal band & suppress sub-bass/kick via FFmpeg before alignment:
-    center-channel mono + highpass 200Hz + lowpass 3500Hz + afftdn denoiser.
+    Stage 2 Vocal Isolation via FFmpeg:
+    center-channel mono + highpass 180Hz (cut 808/kick) + lowpass 4000Hz + afftdn denoiser + loudnorm.
     """
     cmd = [
         FFMPEG_BIN,
@@ -85,7 +88,7 @@ def _preprocess_vocals_ffmpeg(src_audio: Path, out_wav: Path) -> Path:
         "-i",
         str(src_audio),
         "-af",
-        "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=200,lowpass=f=3500,afftdn",
+        "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=180,lowpass=f=4000,afftdn,loudnorm",
         "-ar",
         "16000",
         "-ac",
@@ -96,6 +99,68 @@ def _preprocess_vocals_ffmpeg(src_audio: Path, out_wav: Path) -> Path:
     if res.returncode == 0 and out_wav.exists() and out_wav.stat().st_size > 1000:
         return out_wav
     return src_audio
+
+
+def _snap_words_to_vocal_onsets(
+    words: List[LyricWord],
+    vocal_wav: Path,
+    clip_dur_ms: int,
+) -> List[LyricWord]:
+    """
+    Stage 3 Pass 2 — RMS Onset Snapping (10ms resolution):
+    If a word's startMs lands in silence before vocal energy begins,
+    snap startMs to the actual vocal onset minus 40ms for crisp visual sync.
+    """
+    if not words or not vocal_wav.exists() or vocal_wav.suffix.lower() != ".wav":
+        return words
+    try:
+        import numpy as np  # type: ignore
+
+        with wave.open(str(vocal_wav), "rb") as wf:
+            sr = wf.getframerate()
+            n_ch = wf.getnchannels()
+            raw = wf.readframes(wf.getnframes())
+        if not raw or sr <= 0:
+            return words
+        pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+        if n_ch > 1:
+            pcm = pcm.reshape(-1, n_ch).mean(axis=1)
+
+        hop = max(1, int(sr * 0.01))  # 10ms frames
+        n_frames = len(pcm) // hop
+        if n_frames < 5:
+            return words
+        frames = pcm[: n_frames * hop].reshape(n_frames, hop)
+        rms = np.sqrt(np.mean(frames * frames, axis=1))
+        noise_floor = float(np.percentile(rms, 20))
+        peak_ref = float(np.percentile(rms, 85))
+        thresh = max(noise_floor * 1.8, peak_ref * 0.22, 120.0)
+
+        snapped: List[LyricWord] = []
+        for w in words:
+            s_idx = max(0, min(n_frames - 1, int(w.startMs // 10)))
+            max_scan_ms = min(w.endMs - 80, w.startMs + 420)
+            e_idx = max(s_idx, min(n_frames - 1, int(max_scan_ms // 10)))
+            new_start = w.startMs
+            if rms[s_idx] < thresh and e_idx > s_idx:
+                for idx in range(s_idx, e_idx + 1):
+                    if rms[idx] >= thresh:
+                        new_start = max(0, min(w.endMs - 80, idx * 10 - 40))
+                        break
+            snapped.append(
+                LyricWord(
+                    word=w.word,
+                    startMs=new_start,
+                    endMs=max(new_start + 80, min(clip_dur_ms, w.endMs)),
+                    lineIndex=w.lineIndex,
+                    highlight=w.highlight,
+                    color=w.color,
+                    stretch=w.stretch,
+                )
+            )
+        return snapped
+    except Exception:
+        return words
 
 
 def _extract_lrc_lines_for_clip(
@@ -372,16 +437,18 @@ def align_clip_lyrics(
     use_demucs: bool = False,
     custom_lyrics: Optional[str] = None,
     language: Optional[str] = None,
+    progress_cb: Optional[Callable[[int, str, int], None]] = None,
 ) -> Tuple[List[LyricWord], str, bool]:
     """
-    Lyric Sync Engine 2.0:
-    1) Vocal isolation (Demucs if requested, otherwise FFmpeg bandpass + afftdn).
-    2) stable-ts Forced Alignment when lyrics exist, or stable-ts regrouped transcribe.
-    3) Strict zero-relative clamping & hallucination filter.
+    Lyric Sync Engine 3.0 (Deep Multi-Stage Pipeline):
+    1) Sanitize lyrics text (clean Genius/web headers & tags).
+    2) Isolate clean vocals (Demucs if available/enabled, else multi-stage FFmpeg bandpass + afftdn + loudnorm).
+    3) Two-pass alignment: stable-ts Forced Alignment / VAD + 10ms RMS Onset Snapping (-40ms visual lead).
     """
     track_dir = get_track_dir(track_id)
-    custom_hash = hashlib.sha256((custom_lyrics or "").encode("utf-8")).hexdigest()[:8]
-    cache_key = f"align_v2_{start_ms}_{end_ms}_{int(use_demucs)}_{language or 'auto'}_{custom_hash}.json"
+    clean_custom = sanitize_lyrics(custom_lyrics or "")
+    custom_hash = hashlib.sha256(clean_custom.encode("utf-8")).hexdigest()[:8]
+    cache_key = f"align_v3_{start_ms}_{end_ms}_{int(use_demucs)}_{language or 'auto'}_{custom_hash}.json"
     cache_path = track_dir / cache_key
 
     if cache_path.exists():
@@ -389,22 +456,28 @@ def align_clip_lyrics(
         words = [LyricWord(**w) for w in cached["words"]]
         return words, cached.get("method", "cache"), bool(cached.get("demucsUsed", False))
 
+    if progress_cb:
+        progress_cb(2, "2/4 Изоляция вокала от бита...", 38)
+
     target_audio = clip_path
     demucs_used = False
-    if use_demucs:
+    if use_demucs or shutil.which("demucs") is not None:
         target_audio, demucs_used = _maybe_separate_vocals_demucs(clip_path, track_dir)
 
     vocal_wav_temp = track_dir / f"vocal_tmp_{start_ms}_{end_ms}.wav"
     vocal_audio = _preprocess_vocals_ffmpeg(target_audio, vocal_wav_temp)
 
+    if progress_cb:
+        progress_cb(3, "3/4 Точная подгонка слов по голосу...", 68)
+
     synced_lines = lyrics_data.get("syncedLines") or []
     clip_lrc_lines = _extract_lrc_lines_for_clip(synced_lines, start_ms, end_ms)
 
-    align_lyrics_text = (custom_lyrics or "").strip()
+    align_lyrics_text = clean_custom.strip()
     if not align_lyrics_text and clip_lrc_lines:
-        align_lyrics_text = "\n".join(ln["text"] for ln in clip_lrc_lines)
+        align_lyrics_text = "\n".join(sanitize_lyrics(ln["text"]) for ln in clip_lrc_lines if sanitize_lyrics(ln["text"]))
     elif not align_lyrics_text:
-        align_lyrics_text = (lyrics_data.get("plainText") or "").strip()
+        align_lyrics_text = sanitize_lyrics(lyrics_data.get("plainText") or "").strip()
 
     clip_dur = max(3000, end_ms - start_ms)
     words: List[LyricWord] = []
@@ -430,11 +503,14 @@ def align_clip_lyrics(
                 method = "faster-whisper"
             except Exception:
                 words = []
+
+        words = _filter_hallucination_words(words, clip_dur)
+        if words:
+            words = _snap_words_to_vocal_onsets(words, vocal_audio, clip_dur)
+            method = f"{method}+onset"
     finally:
         if vocal_wav_temp.exists():
             vocal_wav_temp.unlink(missing_ok=True)
-
-    words = _filter_hallucination_words(words, clip_dur)
 
     if not words and clip_lrc_lines:
         words = _filter_hallucination_words(_interpolate_words_from_lines(clip_lrc_lines), clip_dur)

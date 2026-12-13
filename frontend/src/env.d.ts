@@ -28,6 +28,8 @@ interface HqElectronBridge {
   pushUpdate?: () => Promise<UpdateActionResult>
   onUpdateAvailable?: (cb: (payload: UpdateAvailablePayload) => void) => () => void
   onUpdateProgress?: (cb: (payload: UpdateProgressPayload) => void) => () => void
+  onBackendError?: (cb: (message: string) => void) => () => void
+  getBackendError?: () => Promise<string>
 }
 
 interface Window {

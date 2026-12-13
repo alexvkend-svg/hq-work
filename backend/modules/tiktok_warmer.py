@@ -6,7 +6,9 @@ import json
 import os
 import random
 import subprocess
+import sys
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple
 
@@ -37,6 +39,24 @@ class WarmerConfig(BaseModel):
     enable_reposts: bool = True
     enable_shares: bool = True
     friend_whitelist: List[str] = []
+
+
+def _find_system_browser() -> Optional[Tuple[str, str]]:
+    """Locate installed Google Chrome or Microsoft Edge executable on Windows."""
+    if os.name != "nt":
+        return None
+    local_app = os.getenv("LOCALAPPDATA", "")
+    candidates = [
+        ("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        ("Chrome", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        ("Chrome", str(Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe") if local_app else ""),
+        ("Edge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        ("Edge", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    for label, p in candidates:
+        if p and Path(p).exists():
+            return p, label
+    return None
 
 
 def _find_tiktok_hwnds() -> Tuple[Optional[int], Optional[int]]:
@@ -297,95 +317,118 @@ class TikTokWarmerService:
                 continue
         return False
 
-    async def _run_cdp_loop(self) -> None:
-        from playwright.async_api import async_playwright
+    async def _run_playwright_page_loop(self, page: Any, mode_label: str) -> None:
+        await self._log("Ожидание загрузки ленты /foryou...")
+        if "tiktok.com" not in (page.url or "").lower():
+            await page.goto("https://www.tiktok.com/foryou", wait_until="domcontentloaded", timeout=45000)
 
-        async with async_playwright() as pw:
-            browser = await pw.chromium.connect_over_cdp(f"http://127.0.0.1:{self.config.cdp_port}")
-            contexts = browser.contexts
-            page = None
-            for ctx in contexts:
-                for p in ctx.pages:
-                    if "tiktok.com" in (p.url or "").lower():
-                        page = p
-                        break
-            if not page and contexts and contexts[0].pages:
-                page = contexts[0].pages[0]
-            if not page:
-                raise RuntimeError("CDP подключён, но страница TikTok не найдена")
+        # Wait for <video> element in DOM (if login screen is shown, wait up to 180s for user sign-in)
+        login_logged = False
+        video_ready = False
+        for _ in range(180):
+            if not self.running or page.is_closed():
+                return
+            has_video = await page.evaluate("() => Boolean(document.querySelector('video'))")
+            if has_video:
+                video_ready = True
+                break
+            if not login_logged:
+                is_login = await page.evaluate(
+                    "() => /login|signup/i.test(location.href) || Boolean(document.querySelector('[data-e2e=\"login-button\"], [id*=\"login\" i]'))"
+                )
+                if is_login:
+                    await self._log(
+                        "Войди в аккаунт TikTok в открывшемся окне — сессия сохранится, прогрев начнётся автоматически.",
+                        "warn",
+                    )
+                    login_logged = True
+            await asyncio.sleep(1.0)
 
-            self.connected = True
-            self.connection_mode = "CDP"
-            self.status_label = "ACTIVE"
-            await self._log("Подключено к окну TikTok [CDP]", "ok")
+        if not video_ready:
+            await self._log("Видеоплеер TikTok не найден в DOM (проверь вход или сеть).", "error")
+            return
 
-            while self.running and not page.is_closed():
-                dur, mode = self._pick_watch_duration()
-                await asyncio.sleep(dur)
-                if not self.running or page.is_closed():
-                    break
+        self.connected = True
+        self.connection_mode = mode_label
+        self.status_label = "ACTIVE"
+        await self._log(f"Подключено к TikTok [{mode_label}] — прогрев запущен", "ok")
+        await self._emit()
 
-                self._inc_stat("videos_watched", 1)
-                self._videos_since_like += 1
-                self._videos_since_binge += 1
-                self._videos_since_repost += 1
-                self._videos_since_share += 1
-                await self._log(f"[CDP] Видео #{self.get_stats()['videos_watched']} ({mode}, {dur}s)")
+        while self.running and not page.is_closed():
+            dur, mode = self._pick_watch_duration()
+            await asyncio.sleep(dur)
+            if not self.running or page.is_closed():
+                break
 
-                liked_now = False
-                if self._last_was_liked and random.random() < 0.04:
-                    if await self._cdp_click(page, ["[data-e2e='like-icon']", "button[aria-label*='Like' i]"]):
-                        self._inc_stat("likes_sent", 1)
-                        self._inc_stat("double_likes", 1)
-                        liked_now = True
-                        await self._log("[CDP] Дубль-лайк", "ok")
-                elif self._videos_since_like >= self._next_like_target:
-                    if await self._cdp_click(page, ["[data-e2e='like-icon']", "button[aria-label*='Like' i]"]):
-                        self._inc_stat("likes_sent", 1)
-                        liked_now = True
-                        await self._log("[CDP] Лайк", "ok")
-                    self._videos_since_like = 0
-                    lo = max(1, self.config.min_like_interval)
-                    hi = max(lo, self.config.max_like_interval)
-                    self._next_like_target = random.randint(lo, hi)
+            self._inc_stat("videos_watched", 1)
+            self._videos_since_like += 1
+            self._videos_since_binge += 1
+            self._videos_since_repost += 1
+            self._videos_since_share += 1
+            await self._log(f"[{mode_label}] Видео #{self.get_stats()['videos_watched']} ({mode}, {dur}s)")
 
-                self._last_was_liked = liked_now
+            liked_now = False
+            if self._last_was_liked and random.random() < 0.04:
+                if await self._cdp_click(page, ["[data-e2e='like-icon']", "button[aria-label*='Like' i]", "button[aria-label*='Нравится' i]"]):
+                    self._inc_stat("likes_sent", 1)
+                    self._inc_stat("double_likes", 1)
+                    liked_now = True
+                    await self._log(f"[{mode_label}] Дубль-лайк", "ok")
+            elif self._videos_since_like >= self._next_like_target:
+                if await self._cdp_click(page, ["[data-e2e='like-icon']", "button[aria-label*='Like' i]", "button[aria-label*='Нравится' i]"]):
+                    self._inc_stat("likes_sent", 1)
+                    liked_now = True
+                    await self._log(f"[{mode_label}] Лайк", "ok")
+                self._videos_since_like = 0
+                lo = max(1, self.config.min_like_interval)
+                hi = max(lo, self.config.max_like_interval)
+                self._next_like_target = random.randint(lo, hi)
 
-                reposted_now = False
-                if liked_now and self.config.enable_reposts and self._videos_since_repost >= self._next_repost_target:
-                    if await self._cdp_click(page, ["[data-e2e='share-icon']", "button[aria-label*='Share' i]"]):
-                        await asyncio.sleep(0.7)
-                        if await self._cdp_click(page, ["text=/Repost|Репост/i"]):
-                            self._inc_stat("reposts_sent", 1)
-                            reposted_now = True
-                            await self._log("[CDP] Репост", "ok")
-                    self._videos_since_repost = 0
-                    self._next_repost_target = random.randint(20, 35)
+            self._last_was_liked = liked_now
 
-                if liked_now and not reposted_now and self.config.enable_shares and self._videos_since_share >= self._next_share_target:
-                    sc = self._pick_share_scenario()
-                    if sc in (3, 4):
-                        if await self._cdp_click(page, ["[data-e2e='favorite-icon']", "[data-e2e='undefined-icon']"]):
-                            self._inc_stat("favorites_saved", 1)
-                            await self._log("[CDP] В Избранное", "ok")
-                    self._videos_since_share = 0
-                    self._next_share_target = random.randint(20, 40)
+            reposted_now = False
+            if liked_now and self.config.enable_reposts and self._videos_since_repost >= self._next_repost_target:
+                if await self._cdp_click(page, ["[data-e2e='share-icon']", "button[aria-label*='Share' i]", "button[aria-label*='Поделиться' i]"]):
+                    await asyncio.sleep(0.7)
+                    if await self._cdp_click(page, ["text=/Repost|Репост/i"]):
+                        self._inc_stat("reposts_sent", 1)
+                        reposted_now = True
+                        await self._log(f"[{mode_label}] Репост", "ok")
+                self._videos_since_repost = 0
+                self._next_repost_target = random.randint(20, 35)
 
-                if self._videos_since_binge >= self._next_binge_target:
-                    pause_s = round(random.uniform(15.0, 45.0), 1)
-                    await self._log(f"[CDP] Пауза залипания {pause_s}s")
-                    await asyncio.sleep(pause_s)
-                    self._videos_since_binge = 0
-                    self._next_binge_target = random.randint(15, 25)
+            if liked_now and not reposted_now and self.config.enable_shares and self._videos_since_share >= self._next_share_target:
+                sc = self._pick_share_scenario()
+                if sc in (3, 4):
+                    if await self._cdp_click(page, ["[data-e2e='favorite-icon']", "[data-e2e='undefined-icon']"]):
+                        self._inc_stat("favorites_saved", 1)
+                        await self._log(f"[{mode_label}] В Избранное", "ok")
+                self._videos_since_share = 0
+                self._next_share_target = random.randint(20, 40)
 
+            if self._videos_since_binge >= self._next_binge_target:
+                pause_s = round(random.uniform(15.0, 45.0), 1)
+                await self._log(f"[{mode_label}] Пауза залипания {pause_s}s")
+                await asyncio.sleep(pause_s)
+                self._videos_since_binge = 0
+                self._next_binge_target = random.randint(15, 25)
+
+            before_src = await page.evaluate("() => document.querySelector('video')?.currentSrc || ''")
+            if random.random() < 0.55:
+                await page.keyboard.press("ArrowDown")
+            else:
+                await page.mouse.wheel(0, 620)
+            await asyncio.sleep(0.55)
+            after_src = await page.evaluate("() => document.querySelector('video')?.currentSrc || ''")
+            if before_src and after_src == before_src:
                 await page.evaluate(
                     """() => {
                         const btn = document.querySelector('[data-e2e="arrow-right"], button[aria-label*="next" i]');
-                        if (btn) { btn.click(); return; }
-                        document.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown', code:'ArrowDown', keyCode:40, bubbles:true}));
+                        if (btn) btn.click();
+                        else window.scrollBy(0, window.innerHeight);
                     }"""
                 )
-                await self._emit()
+            await self._emit()
 
     async def _run_win32_hwnd_loop(self, top_hwnd: int, target_hwnd: int) -> None:
         """Direct background Win32 PostMessageW into installed TikTok HWND (zero OS mouse capture)."""
@@ -440,39 +483,95 @@ class TikTokWarmerService:
             await self._emit()
 
     async def _run_warmer(self) -> None:
+        profile_dir = Path(__file__).resolve().parents[1] / "data" / "tiktok_profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        launch_args = [
+            "--app=https://www.tiktok.com/foryou",
+            "--disable-blink-features=AutomationControlled",
+            "--window-size=1100,820",
+        ]
+
         try:
-            top_hwnd, target_hwnd = await asyncio.to_thread(_find_tiktok_hwnds)
-            if not top_hwnd:
-                await self._log("Запуск установленного приложения TikTok...")
-                await asyncio.to_thread(self._launch_installed_tiktok)
-                for _ in range(18):
-                    if not self.running:
-                        return
-                    await asyncio.sleep(1.0)
-                    if await self._is_cdp_ready():
-                        break
-                    top_hwnd, target_hwnd = await asyncio.to_thread(_find_tiktok_hwnds)
-                    if top_hwnd:
-                        await asyncio.sleep(1.5)
-                        break
+            await self._log("Поиск браузера...")
+            from playwright.async_api import async_playwright
 
-            # Stage 1: Try CDP inside installed TikTok first
-            if await self._is_cdp_ready():
-                await self._run_cdp_loop()
-                return
+            browser_found = _find_system_browser()
+            async with async_playwright() as pw:
+                ctx = None
+                mode_label = "Chromium"
 
-            # Stage 2: Direct background Win32 HWND messaging to installed TikTok window
-            top_hwnd, target_hwnd = await asyncio.to_thread(_find_tiktok_hwnds)
-            if top_hwnd and target_hwnd:
-                await self._run_win32_hwnd_loop(top_hwnd, target_hwnd)
-                return
+                # Tier 1: Installed Google Chrome / Microsoft Edge in --app mode
+                if browser_found:
+                    exe_path, browser_name = browser_found
+                    await self._log(f"Запуск окна TikTok ({browser_name})...")
+                    try:
+                        ctx = await asyncio.wait_for(
+                            pw.chromium.launch_persistent_context(
+                                user_data_dir=str(profile_dir),
+                                executable_path=exe_path,
+                                headless=False,
+                                args=launch_args,
+                                viewport=None,
+                            ),
+                            timeout=12.0,
+                        )
+                        mode_label = browser_name
+                    except Exception as exc1:
+                        await self._log(f"{browser_name} не запустился ({exc1}), пробуем встроенный Chromium...", "warn")
 
-            await self._log("Окно установленного TikTok не найдено. Открой TikTok и нажми Старт.", "error")
+                # Tier 2: Playwright bundled Chromium (auto-install binary if missing)
+                if ctx is None:
+                    await self._log("Запуск окна TikTok (Playwright Chromium)...")
+                    try:
+                        ctx = await pw.chromium.launch_persistent_context(
+                            user_data_dir=str(profile_dir),
+                            headless=False,
+                            args=launch_args,
+                            viewport=None,
+                        )
+                        mode_label = "Chromium"
+                    except Exception as exc2:
+                        if "executable doesn't exist" in str(exc2).lower() or "browser" in str(exc2).lower():
+                            await self._log("Установка встроенного Chromium (Playwright)...", "warn")
+                            proc = await asyncio.create_subprocess_exec(
+                                sys.executable,
+                                "-m",
+                                "playwright",
+                                "install",
+                                "chromium",
+                                stdout=asyncio.subprocess.PIPE,
+                                stderr=asyncio.subprocess.PIPE,
+                            )
+                            await proc.wait()
+                            ctx = await pw.chromium.launch_persistent_context(
+                                user_data_dir=str(profile_dir),
+                                headless=False,
+                                args=launch_args,
+                                viewport=None,
+                            )
+                            mode_label = "Chromium"
+                        else:
+                            raise exc2
+
+                try:
+                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                    await self._run_playwright_page_loop(page, mode_label)
+                finally:
+                    try:
+                        await ctx.close()
+                    except Exception:
+                        pass
 
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            await self._log(f"Ошибка Warmer: {str(exc)[:110]}", "error")
+            # Tier 3: System browser fallback + explicit error log
+            await self._log(f"Playwright не смог открыть окно: {exc}", "error")
+            try:
+                webbrowser.open("https://www.tiktok.com/foryou")
+                await self._log("Открыт https://www.tiktok.com/foryou в системном браузере (резерв).", "warn")
+            except Exception as wb_exc:
+                await self._log(f"Ошибка открытия браузера: {wb_exc}", "error")
         finally:
             self.running = False
             self.connected = False

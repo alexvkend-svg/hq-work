@@ -81,6 +81,7 @@ async def on_startup() -> None:
     clipboard_watcher.start()
 
 
+@app.get("/health")
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
     return {

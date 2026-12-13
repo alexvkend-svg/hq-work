@@ -6,12 +6,20 @@ import { api } from '../api';
 interface ScenarioEditorProps {
   scenario: Scenario;
   onChange: (next: Scenario) => void;
+  controlledTab?: TabKey;
+  hideTabBar?: boolean;
 }
 
 type TabKey = 'lyrics' | 'widgets' | 'pushes' | 'design' | 'json';
 
-export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({ scenario, onChange }) => {
-  const [tab, setTab] = useState<TabKey>('widgets');
+export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({
+  scenario,
+  onChange,
+  controlledTab,
+  hideTabBar = false,
+}) => {
+  const [internalTab, setTab] = useState<TabKey>(controlledTab || 'widgets');
+  const tab = controlledTab || internalTab;
   const [rawJson, setRawJson] = useState('');
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [uploadingBg, setUploadingBg] = useState(false);
@@ -67,23 +75,25 @@ export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({ scenario, onChan
   return (
     <div className="rounded-2xl border border-white/10 bg-[#111114]/90 flex flex-col min-h-0 flex-1 overflow-hidden">
       {/* Tab Header */}
-      <div className="flex items-center gap-1 border-b border-white/10 p-2 overflow-x-auto">
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            onClick={() => setTab(t.key)}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition ${
-              tab === t.key
-                ? 'bg-zinc-100/20 text-zinc-100 border border-white/25'
-                : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
-            }`}
-          >
-            {t.icon}
-            <span>{t.label}</span>
-          </button>
-        ))}
-      </div>
+      {!hideTabBar && (
+        <div className="flex items-center gap-1 border-b border-white/10 p-2 overflow-x-auto">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setTab(t.key)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition ${
+                tab === t.key
+                  ? 'bg-zinc-100/20 text-zinc-100 border border-white/25'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
+              }`}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Tab Body */}
       <div className="p-3.5 overflow-y-auto flex-1 space-y-3">
