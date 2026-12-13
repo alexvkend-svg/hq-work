@@ -21,11 +21,11 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
     <AnimatePresence>
       {(update || updating) && (
         <motion.div
-          initial={{ opacity: 0, y: 24, scale: 0.96 }}
+          initial={{ opacity: 0, y: -16, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 20, scale: 0.96 }}
+          exit={{ opacity: 0, y: -12, scale: 0.96 }}
           transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.8 }}
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-md w-[92vw] rounded-2xl bg-[#111114]/90 backdrop-blur-2xl border border-white/[0.14] shadow-[0_24px_60px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.16)] px-4 py-3 flex items-center justify-between gap-3"
+          className="fixed top-12 right-4 z-50 max-w-sm w-[90vw] rounded-2xl bg-[#111114]/92 backdrop-blur-2xl border border-white/[0.14] shadow-[0_24px_60px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.16)] px-3.5 py-2.5 flex items-center justify-between gap-3"
         >
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">

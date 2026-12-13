@@ -216,10 +216,10 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
         </div>
       )}
 
-      {/* Staggered Orders Feed */}
+      {/* Staggered Orders Feed (4 visible items, wheel-scrollable) */}
       <div
         onWheel={(e) => e.stopPropagation()}
-        className="flex-1 min-h-[140px] overflow-y-auto space-y-1.5 pr-1"
+        className="nowheel max-h-[296px] overflow-y-auto space-y-1.5 pr-1"
       >
         {orders.length === 0 ? (
           <div className="text-[11px] text-zinc-600 text-center py-4 border border-dashed border-white/[0.07] rounded-lg">

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Volume2, VolumeX, Snowflake, LogOut, Search, Check } from 'lucide-react'
+import { Volume2, VolumeX, Snowflake, LogOut, Search, Check, SlidersHorizontal, Sparkles, Wind } from 'lucide-react'
 import {
   MediaProgress,
   NodeKind,
@@ -22,6 +22,7 @@ import { GlassySidebar, SidebarAction } from './components/GlassySidebar'
 import { WeeklyReviewModal } from './components/WeeklyReviewModal'
 import { SettingsModal } from './components/SettingsModal'
 import { SnowOverlay } from './components/SnowOverlay'
+import { AsciiBackdropMode } from './components/AsciiCanvasBackdrop'
 import { ToastBar, ToastItem } from './components/ToastBar'
 import { UpdateBanner } from './components/UpdateBanner'
 import { DEMO_SCENARIO, Scenario } from './modules/lyric_studio/types/scenario'
@@ -131,6 +132,50 @@ export const App: React.FC = () => {
       return true
     }
   })
+
+  const [visualSettings, setVisualSettings] = useState<{
+    snowIntensity: number
+    snowMaxPile: number
+    snowSpeed: number
+    asciiMode: AsciiBackdropMode
+  }>(() => {
+    try {
+      const raw = localStorage.getItem('hq_work_visual_settings_v1')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        return {
+          snowIntensity: typeof parsed.snowIntensity === 'number' ? parsed.snowIntensity : 60,
+          snowMaxPile: typeof parsed.snowMaxPile === 'number' ? parsed.snowMaxPile : 6,
+          snowSpeed: typeof parsed.snowSpeed === 'number' ? parsed.snowSpeed : 1.0,
+          asciiMode: parsed.asciiMode || 'mix',
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { snowIntensity: 60, snowMaxPile: 6, snowSpeed: 1.0, asciiMode: 'mix' }
+  })
+  const [snowShakeToken, setSnowShakeToken] = useState(0)
+  const [visualPopoverOpen, setVisualPopoverOpen] = useState(false)
+
+  const updateVisualSettings = (
+    patch: Partial<{
+      snowIntensity: number
+      snowMaxPile: number
+      snowSpeed: number
+      asciiMode: AsciiBackdropMode
+    }>,
+  ) => {
+    setVisualSettings((prev) => {
+      const next = { ...prev, ...patch }
+      try {
+        localStorage.setItem('hq_work_visual_settings_v1', JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
 
   const [sidebarActive, setSidebarActive] = useState<SidebarAction>('canvas')
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -538,12 +583,18 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#09090B] text-zinc-100 relative overflow-hidden">
-      <SnowOverlay enabled={snowEnabled} />
+    <div className="w-full h-full flex flex-col bg-[#09090B] text-zinc-100 relative overflow-hidden select-none">
+      <SnowOverlay
+        enabled={snowEnabled}
+        intensity={visualSettings.snowIntensity}
+        maxPile={visualSettings.snowMaxPile}
+        speed={visualSettings.snowSpeed}
+        shakeToken={snowShakeToken}
+      />
 
       <header
         data-snow-surface
-        className="relative h-9 shrink-0 border-b border-white/[0.08] bg-[#09090B] flex items-center justify-between px-4 pr-36 app-drag overflow-hidden z-40"
+        className="relative h-9 shrink-0 border-b border-white/[0.08] bg-[#09090B] flex items-center justify-between px-4 pr-36 app-drag overflow-hidden z-40 select-none"
       >
         <AsciiEdgeEffect active={engineOnline} intensity={0.18} />
 
@@ -584,18 +635,32 @@ export const App: React.FC = () => {
             <span className="font-mono-num text-[10px] text-zinc-500">Ctrl+K</span>
           </button>
 
-          <button
-            type="button"
-            onClick={toggleSnow}
-            title={snowEnabled ? 'Выключить снег' : 'Включить снег'}
-            className={`h-6 w-6 rounded-md border flex items-center justify-center ${
-              snowEnabled
-                ? 'bg-zinc-200 text-zinc-950 border-white/25'
-                : 'bg-[#111114] text-zinc-500 border-white/[0.08] hover:text-zinc-200'
-            }`}
-          >
-            <Snowflake className="w-3 h-3" />
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={toggleSnow}
+              title={snowEnabled ? 'Выключить снег' : 'Включить снег'}
+              className={`h-6 w-6 rounded-l-md border flex items-center justify-center ${
+                snowEnabled
+                  ? 'bg-zinc-200 text-zinc-950 border-white/25'
+                  : 'bg-[#111114] text-zinc-500 border-white/[0.08] hover:text-zinc-200'
+              }`}
+            >
+              <Snowflake className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisualPopoverOpen((v) => !v)}
+              title="Настройки снега и ASCII-фона"
+              className={`h-6 px-1.5 rounded-r-md border flex items-center gap-1 text-[10px] font-mono-num ${
+                visualPopoverOpen
+                  ? 'bg-zinc-200 text-zinc-950 border-white/25'
+                  : 'bg-[#111114] text-zinc-400 border-white/[0.08] hover:text-zinc-200'
+              }`}
+            >
+              <SlidersHorizontal className="w-2.5 h-2.5" />
+            </button>
+          </div>
 
           <button
             type="button"
@@ -620,6 +685,136 @@ export const App: React.FC = () => {
           </button>
         </div>
       </header>
+
+      <AnimatePresence>
+        {visualPopoverOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.8 }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="fixed top-11 right-4 z-50 w-72 rounded-2xl bg-[#111114]/92 backdrop-blur-2xl border border-white/[0.12] shadow-[0_24px_60px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.14)] p-3.5 space-y-3 text-xs select-none"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
+                Настройки снега и фона
+              </span>
+              <button
+                type="button"
+                onClick={toggleSnow}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-mono-num border ${
+                  snowEnabled
+                    ? 'bg-zinc-100 text-zinc-950 border-white/25 font-medium'
+                    : 'bg-[#18181B] text-zinc-400 border-white/10'
+                }`}
+              >
+                {snowEnabled ? 'Снег: ВКЛ' : 'Снег: ВЫКЛ'}
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-300">
+                  <span>Интенсивность снегопада</span>
+                  <span className="font-mono-num text-zinc-400">{visualSettings.snowIntensity}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={100}
+                  step={5}
+                  value={visualSettings.snowIntensity}
+                  onChange={(e) => updateVisualSettings({ snowIntensity: Number(e.target.value) })}
+                  className="w-full accent-zinc-200 h-1.5 bg-[#18181B] rounded-lg cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-300">
+                  <span>Макс. высота сугробов</span>
+                  <span className="font-mono-num text-zinc-400">{visualSettings.snowMaxPile}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={18}
+                  step={1}
+                  value={visualSettings.snowMaxPile}
+                  onChange={(e) => updateVisualSettings({ snowMaxPile: Number(e.target.value) })}
+                  className="w-full accent-zinc-200 h-1.5 bg-[#18181B] rounded-lg cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-300">
+                  <span>Скорость и ветер</span>
+                  <span className="font-mono-num text-zinc-400">{visualSettings.snowSpeed.toFixed(1)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.0}
+                  step={0.1}
+                  value={visualSettings.snowSpeed}
+                  onChange={(e) => updateVisualSettings({ snowSpeed: Number(e.target.value) })}
+                  className="w-full accent-zinc-200 h-1.5 bg-[#18181B] rounded-lg cursor-pointer"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sound.playClick()
+                  setSnowShakeToken((n) => n + 1)
+                }}
+                className="w-full py-1.5 rounded-lg bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-[11px] text-zinc-200 inline-flex items-center justify-center gap-1.5"
+              >
+                <Wind className="w-3 h-3" />
+                Стряхнуть весь снег
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+              <div className="flex items-center gap-1.5 font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
+                <Sparkles className="w-3 h-3" />
+                <span>Живой ASCII-фон</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['mix', 'Микс'],
+                    ['space', 'Космос'],
+                    ['mountains', 'Горы'],
+                    ['city', 'Мегаполис'],
+                    ['flow', 'Поток'],
+                    ['off', 'Выкл'],
+                  ] as [AsciiBackdropMode, string][]
+                ).map(([mId, mLabel]) => {
+                  const active = visualSettings.asciiMode === mId
+                  return (
+                    <button
+                      key={mId}
+                      type="button"
+                      onClick={() => {
+                        sound.playClick()
+                        updateVisualSettings({ asciiMode: mId })
+                      }}
+                      className={`py-1 px-1.5 rounded-lg text-[10px] font-medium border transition-colors ${
+                        active
+                          ? 'bg-zinc-100 text-zinc-950 border-white/25'
+                          : 'bg-[#09090B] text-zinc-400 border-white/[0.07] hover:text-zinc-200'
+                      }`}
+                    >
+                      {mLabel}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div
         className="fixed left-4 top-1/2 -translate-y-1/2 z-40 flex items-center gap-2"
@@ -722,6 +917,7 @@ export const App: React.FC = () => {
           lastLyricRender={lastLyricRender}
           onAddNodeAt={handleAddNodeAt}
           onNotify={(txt) => showToast(txt)}
+          asciiMode={visualSettings.asciiMode}
         />
       </main>
 

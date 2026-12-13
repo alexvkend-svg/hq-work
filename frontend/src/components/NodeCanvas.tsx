@@ -29,6 +29,7 @@ import {
 } from '../types'
 import { Scenario } from '../modules/lyric_studio/types/scenario'
 import { AsciiEdgeEffect } from './AsciiEdgeEffect'
+import { AsciiBackdropMode, AsciiCanvasBackdrop } from './AsciiCanvasBackdrop'
 import { RadarNodeCard } from './nodes/RadarNodeCard'
 import { WarmerNodeCard } from './nodes/WarmerNodeCard'
 import { LyricStudioNodeCard } from './nodes/LyricStudioNodeCard'
@@ -84,6 +85,7 @@ interface NodeCanvasProps {
   lastLyricRender?: string | null
   onAddNodeAt: (kind: NodeKind, worldX: number, worldY: number) => void
   onNotify: (text: string) => void
+  asciiMode?: AsciiBackdropMode
 }
 
 const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
@@ -206,6 +208,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   lastLyricRender,
   onAddNodeAt,
   onNotify,
+  asciiMode = 'mix',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [pan, setPan] = useState({ x: 265, y: 120 })
@@ -530,14 +533,19 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
       className={`relative w-full h-full overflow-hidden bg-[#09090B] select-none ${
         isPanning ? 'cursor-grabbing' : 'cursor-grab'
       }`}
-      style={{
-        backgroundImage: 'radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px)',
-        backgroundSize: `${28 * zoom}px ${28 * zoom}px`,
-        backgroundPosition: `${pan.x}px ${pan.y}px`,
-      }}
+      style={
+        asciiMode === 'off'
+          ? {
+              backgroundImage: 'radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px)',
+              backgroundSize: `${28 * zoom}px ${28 * zoom}px`,
+              backgroundPosition: `${pan.x}px ${pan.y}px`,
+            }
+          : undefined
+      }
     >
+      <AsciiCanvasBackdrop mode={asciiMode} panX={pan.x} panY={pan.y} />
       <div
-        className="absolute top-0 left-0 origin-top-left"
+        className="absolute z-10 top-0 left-0 origin-top-left"
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
         }}
