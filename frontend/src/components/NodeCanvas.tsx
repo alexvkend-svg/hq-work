@@ -226,6 +226,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   } | null>(null)
 
   const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const [focusedId, setFocusedId] = useState<string | null>(null)
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [selectedEdge, setSelectedEdge] = useState<{ id: string; source: string; target: string } | null>(null)
 
@@ -246,6 +247,31 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     source: string
     target: string
   } | null>(null)
+
+  const resetInteractions = () => {
+    setIsPanning(false)
+    setDraggingId(null)
+    setResizing(null)
+    setConnecting(null)
+  }
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) resetInteractions()
+    }
+    window.addEventListener('pointerup', resetInteractions)
+    window.addEventListener('pointercancel', resetInteractions)
+    window.addEventListener('blur', resetInteractions)
+    document.addEventListener('visibilitychange', onVisibility)
+    document.documentElement.addEventListener('mouseleave', resetInteractions)
+    return () => {
+      window.removeEventListener('pointerup', resetInteractions)
+      window.removeEventListener('pointercancel', resetInteractions)
+      window.removeEventListener('blur', resetInteractions)
+      document.removeEventListener('visibilitychange', onVisibility)
+      document.documentElement.removeEventListener('mouseleave', resetInteractions)
+    }
+  }, [])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -342,6 +368,10 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   }
 
   const handleCanvasPointerMove = (e: React.PointerEvent) => {
+    if ((isPanning || draggingId || resizing || connecting) && (e.buttons & 1) === 0) {
+      resetInteractions()
+      return
+    }
     if (resizing) {
       const dx = (e.clientX - resizing.sx) / zoom
       const dy = (e.clientY - resizing.sy) / zoom
@@ -351,11 +381,11 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
       const nextW =
         resizing.edge === 'e' || resizing.edge === 'se'
           ? Math.max(minW, Math.round(resizing.ow + dx))
-          : target.width
+          : (target.width ?? resizing.ow)
       const nextH =
         resizing.edge === 's' || resizing.edge === 'se'
           ? Math.max(minH, Math.round(resizing.oh + dy))
-          : target.height
+          : (target.height ?? (target.expanded ? resizing.oh : undefined))
 
       onNodesChange(
         nodes.map((n) =>
@@ -634,6 +664,16 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           const cardWidth = DEFAULT_WIDTH(node)
           const cardHeight = node.expanded && node.height ? node.height : isLyricWorkspace ? (node.height || 520) : undefined
           const showAscii = isRoot || hoveredId === node.id
+          const nodeZIndex =
+            draggingId === node.id || resizing?.id === node.id
+              ? 40
+              : focusedId === node.id
+              ? 30
+              : hoveredId === node.id
+              ? 20
+              : active
+              ? 10
+              : 1
 
           return (
             <div
@@ -650,6 +690,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 top: node.y,
                 width: cardWidth,
                 height: cardHeight,
+                zIndex: nodeZIndex,
                 ...(isWarmerActive
                   ? {
                       borderColor: 'rgba(16, 185, 129, 0.55)',
@@ -661,6 +702,8 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
               onPointerDown={(e) => {
                 e.stopPropagation()
+                setFocusedId(node.id)
+                if (e.button !== 0) return
                 setDraggingId(node.id)
                 dragStartRef.current = {
                   mouseX: e.clientX,
@@ -670,12 +713,12 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   moved: false,
                 }
               }}
-              className={`group/node absolute rounded-xl border flex flex-col ${
+              className={`group/node absolute rounded-xl border flex flex-col bg-[#111114] ${
                 isWarmerActive
-                  ? 'bg-[#111114]'
+                  ? 'border-emerald-500/55'
                   : active
-                  ? 'bg-[#111114] border-white/[0.16]'
-                  : 'bg-[#111114]/95 border-white/[0.08] hover:border-white/[0.14]'
+                  ? 'border-white/[0.16]'
+                  : 'border-white/[0.08] hover:border-white/[0.14]'
               }`}
             >
               {/* 4-Side Connection Handles */}
@@ -855,6 +898,8 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   <div
                     onPointerDown={(e) => {
                       e.stopPropagation()
+                      setFocusedId(node.id)
+                      if (e.button !== 0) return
                       const sz = nodeSizes[node.id]
                       setResizing({
                         id: node.id,
@@ -865,13 +910,15 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                         oh: sz?.h || DEFAULT_HEIGHT(node),
                       })
                     }}
-                    className="absolute right-0 top-2 bottom-3 w-1.5 cursor-ew-resize z-20"
+                    className="absolute -right-1 top-2 bottom-3 w-2.5 cursor-ew-resize z-20"
                   />
                   { (node.expanded || isLyricWorkspace) && (
                     <>
                       <div
                         onPointerDown={(e) => {
                           e.stopPropagation()
+                          setFocusedId(node.id)
+                          if (e.button !== 0) return
                           const sz = nodeSizes[node.id]
                           setResizing({
                             id: node.id,
@@ -882,11 +929,13 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                             oh: sz?.h || DEFAULT_HEIGHT(node),
                           })
                         }}
-                        className="absolute bottom-0 left-2 right-3 h-1.5 cursor-ns-resize z-20"
+                        className="absolute -bottom-1 left-2 right-3 h-2.5 cursor-ns-resize z-20"
                       />
                       <div
                         onPointerDown={(e) => {
                           e.stopPropagation()
+                          setFocusedId(node.id)
+                          if (e.button !== 0) return
                           const sz = nodeSizes[node.id]
                           setResizing({
                             id: node.id,
@@ -897,8 +946,10 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                             oh: sz?.h || DEFAULT_HEIGHT(node),
                           })
                         }}
-                        className="absolute right-0 bottom-0 w-3.5 h-3.5 cursor-nwse-resize z-30"
-                      />
+                        className="absolute -right-1 -bottom-1 w-4 h-4 cursor-nwse-resize z-30 flex items-end justify-end p-1 opacity-0 group-hover/node:opacity-100 transition-opacity"
+                      >
+                        <span className="w-2 h-2 border-r-[1.5px] border-b-[1.5px] border-white/40 rounded-br-[2px]" />
+                      </div>
                     </>
                   )}
                 </>

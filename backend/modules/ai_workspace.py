@@ -60,20 +60,37 @@ class AIChatRequest(BaseModel):
     api_key: Optional[str] = None
 
 
-POLLINATIONS_MODEL_MAP = {
-    "gemini": "gemini",
-    "gpt4o": "openai",
-    "gpt-4o": "openai",
-    "deepseek": "deepseek",
-    "claude": "claude-hybridspace",
-}
-
-G4F_MODEL_MAP = {
-    "gemini": "gemini-2.0-flash",
-    "gpt4o": "gpt-4o",
-    "gpt-4o": "gpt-4o",
-    "deepseek": "deepseek-chat",
-    "claude": "claude-3.5-sonnet",
+PRESET_ROUTES = {
+    "gemini": [
+        ("g4f", "DuckDuckGo", "tinfoil/gemma4-31b"),
+        ("pollinations", "openai-fast", "openai-fast"),
+        ("g4f", "DuckDuckGo", "gpt-5.4-mini"),
+        ("g4f", "LLM7", "default"),
+    ],
+    "gpt4o": [
+        ("g4f", "DuckDuckGo", "gpt-5.4-mini"),
+        ("pollinations", "openai-fast", "openai-fast"),
+        ("g4f", "DuckDuckGo", "mistral-small-2603"),
+        ("g4f", "LLM7", "default"),
+    ],
+    "gpt-4o": [
+        ("g4f", "DuckDuckGo", "gpt-5.4-mini"),
+        ("pollinations", "openai-fast", "openai-fast"),
+        ("g4f", "DuckDuckGo", "mistral-small-2603"),
+        ("g4f", "LLM7", "default"),
+    ],
+    "deepseek": [
+        ("g4f", "DuckDuckGo", "tinfoil/gpt-oss-120b"),
+        ("g4f", "DuckDuckGo", "mistral-small-2603"),
+        ("pollinations", "openai-fast", "openai-fast"),
+        ("g4f", "LLM7", "default"),
+    ],
+    "claude": [
+        ("g4f", "DuckDuckGo", "claude-haiku-5-5"),
+        ("g4f", "DuckDuckGo", "claude-sonnet-5-5"),
+        ("pollinations", "openai-fast", "openai-fast"),
+        ("g4f", "LLM7", "default"),
+    ],
 }
 
 
@@ -97,11 +114,11 @@ def get_ai_config() -> Dict[str, Any]:
 
 
 async def _call_pollinations_openai(msgs: List[Dict[str, str]], model_name: str) -> str:
-    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         r = await client.post(
             "https://text.pollinations.ai/openai",
             headers={"Content-Type": "application/json", "User-Agent": "HQWork/2.4"},
-            json={"model": model_name, "messages": msgs, "seed": 42},
+            json={"model": model_name, "messages": msgs},
         )
         r.raise_for_status()
         data = r.json()
@@ -215,31 +232,18 @@ async def ai_chat(req: AIChatRequest) -> Dict[str, Any]:
         except Exception:
             pass
 
-    pol_model = POLLINATIONS_MODEL_MAP.get(preset, "openai")
+    routes = PRESET_ROUTES.get(preset, PRESET_ROUTES["gpt4o"])
     errors: List[str] = []
 
-    try:
-        reply = await _call_pollinations_openai(msgs, pol_model)
-        return {"ok": True, "reply": reply, "provider": "pollinations", "model": preset}
-    except Exception as exc:
-        errors.append(f"Pollinations({pol_model}): {str(exc)[:55]}")
-
-    g4f_model = G4F_MODEL_MAP.get(preset, "gpt-4o")
-    for prov_name, m_name in [
-        ("Yqcloud", "gpt-4"),
-        ("OpenRouterFree", "google/gemini-2.0-flash-exp:free"),
-        ("LLM7", g4f_model),
-    ]:
+    for kind, prov_name, m_name in routes:
         try:
-            reply = await _call_g4f_provider(msgs, prov_name, m_name)
-            return {"ok": True, "reply": reply, "provider": f"g4f:{prov_name}", "model": preset}
+            if kind == "pollinations":
+                reply = await _call_pollinations_openai(msgs, m_name)
+                return {"ok": True, "reply": reply, "provider": f"pollinations:{m_name}", "model": preset}
+            else:
+                reply = await _call_g4f_provider(msgs, prov_name, m_name)
+                return {"ok": True, "reply": reply, "provider": f"{prov_name}:{m_name}", "model": preset}
         except Exception as exc:
-            errors.append(f"{prov_name}: {str(exc)[:55]}")
-
-    try:
-        reply = await _call_pollinations_simple(msgs, "openai")
-        return {"ok": True, "reply": reply, "provider": "pollinations-lite", "model": preset}
-    except Exception as exc:
-        errors.append(f"PollinationsLite: {str(exc)[:55]}")
+            errors.append(f"{prov_name}({m_name}): {str(exc)[:55]}")
 
     raise HTTPException(status_code=502, detail="AI временно недоступен: " + " | ".join(errors))

@@ -139,6 +139,7 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [lastLyricRender, setLastLyricRender] = useState<string | null>(null)
   const [addCatalogOpen, setAddCatalogOpen] = useState(false)
+  const [sidebarExpanded, setSidebarExpanded] = useState(false)
   const [toast, setToast] = useState<ToastItem | null>(null)
   const [updateInfo, setUpdateInfo] = useState<{ count: number; summary: string } | null>(null)
   const [updating, setUpdating] = useState(false)
@@ -620,22 +621,34 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <GlassySidebar
-        activeItem={lyricStudioBranchOpen ? 'lyric' : sidebarActive}
-        onSelect={handleSidebarSelect}
-        hasWeeklyBadge={!!weeklyData?.should_prompt}
-      />
+      <div
+        className="fixed left-4 top-1/2 -translate-y-1/2 z-40 flex items-center gap-2"
+        onMouseEnter={() => setSidebarExpanded(true)}
+        onMouseLeave={() => {
+          setSidebarExpanded(false)
+          if (addCatalogOpen) {
+            setAddCatalogOpen(false)
+            setSidebarActive('canvas')
+          }
+        }}
+      >
+        <GlassySidebar
+          activeItem={lyricStudioBranchOpen ? 'lyric' : sidebarActive}
+          onSelect={handleSidebarSelect}
+          hasWeeklyBadge={!!weeklyData?.should_prompt}
+          expanded={sidebarExpanded}
+        />
 
-      <AnimatePresence>
-        {addCatalogOpen && (
-          <motion.div
-            initial={{ opacity: 0, x: -8, scale: 0.96 }}
-            animate={{ opacity: 1, x: 0, scale: 1 }}
-            exit={{ opacity: 0, x: -8, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.8 }}
-            onWheel={(e) => e.stopPropagation()}
-            className="fixed left-20 top-1/2 -translate-y-1/2 z-40 w-60 max-h-[75vh] overflow-y-auto rounded-2xl bg-[#111114]/92 backdrop-blur-2xl border border-white/[0.12] p-2 shadow-2xl space-y-1"
-          >
+        <AnimatePresence>
+          {addCatalogOpen && (
+            <motion.div
+              initial={{ opacity: 0, x: -8, scale: 0.96 }}
+              animate={{ opacity: 1, x: 0, scale: 1 }}
+              exit={{ opacity: 0, x: -8, scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.8 }}
+              onWheel={(e) => e.stopPropagation()}
+              className="w-60 max-h-[75vh] overflow-y-auto rounded-2xl bg-[#111114]/95 backdrop-blur-2xl border border-white/[0.12] p-2 shadow-2xl space-y-1"
+            >
             <div className="px-2.5 py-1 font-mono-num text-[10px] uppercase text-zinc-500">
               Каталог узлов
             </div>
@@ -674,9 +687,10 @@ export const App: React.FC = () => {
                 {label}
               </motion.button>
             ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
 
       <main className="flex-1 min-h-0 relative">
         <NodeCanvas

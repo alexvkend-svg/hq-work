@@ -16,6 +16,7 @@ interface GlassySidebarProps {
   activeItem: SidebarAction
   onSelect: (action: SidebarAction) => void
   hasWeeklyBadge?: boolean
+  expanded?: boolean
 }
 
 const ITEMS: { id: SidebarAction; label: string; icon: React.ReactNode }[] = [
@@ -31,17 +32,23 @@ export const GlassySidebar: React.FC<GlassySidebarProps> = ({
   activeItem,
   onSelect,
   hasWeeklyBadge = false,
+  expanded: controlledExpanded,
 }) => {
-  const [expanded, setExpanded] = useState(false)
+  const [internalExpanded, setInternalExpanded] = useState(false)
+  const expanded = controlledExpanded ?? internalExpanded
 
   return (
     <motion.aside
       data-snow-surface
-      onMouseEnter={() => setExpanded(true)}
-      onMouseLeave={() => setExpanded(false)}
+      onMouseEnter={() => {
+        if (controlledExpanded === undefined) setInternalExpanded(true)
+      }}
+      onMouseLeave={() => {
+        if (controlledExpanded === undefined) setInternalExpanded(false)
+      }}
       animate={{ width: expanded ? 196 : 52 }}
       transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.8 }}
-      className="fixed left-4 top-1/2 -translate-y-1/2 z-40 rounded-2xl border border-white/[0.12] bg-[#111114]/65 backdrop-blur-2xl shadow-[0_16px_48px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)] p-1.5 overflow-hidden select-none"
+      className="relative shrink-0 rounded-2xl border border-white/[0.12] bg-[#111114]/75 backdrop-blur-2xl shadow-[0_16px_48px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)] p-1.5 overflow-hidden select-none"
     >
       <div className="flex flex-col gap-1">
         {ITEMS.map((item) => {

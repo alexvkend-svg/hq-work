@@ -63,7 +63,7 @@ export const MediaNodeCard: React.FC<MediaNodeCardProps> = ({
 
   return (
     <div
-      className="space-y-2.5 text-xs"
+      className="flex flex-col gap-2.5 text-xs h-full min-h-0"
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
@@ -155,7 +155,7 @@ export const MediaNodeCard: React.FC<MediaNodeCardProps> = ({
         </motion.div>
       )}
 
-      <div className="flex justify-end">
+      <div className="flex justify-end mt-auto pt-1">
         <button
           type="button"
           onClick={() => onDelete(node.id)}
