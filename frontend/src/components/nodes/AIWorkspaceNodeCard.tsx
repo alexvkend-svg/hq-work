@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { GitBranch, Send, Sparkles, Trash2 } from 'lucide-react'
 import { AIMessage, AIModelPreset, RadarOrder, WorkspaceNode } from '../../types'
 import { apiRequest } from '../../services/api'
+import { sound } from '../../services/sound'
 import { MorphButton } from '../MorphButton'
 
 interface AIWorkspaceNodeCardProps {
@@ -41,6 +42,7 @@ export const AIWorkspaceNodeCard: React.FC<AIWorkspaceNodeCardProps> = ({
     if (!clean || busy) return
     setErr('')
     setBusy(true)
+    sound.play('aiSend')
 
     const userMsg: AIMessage = { id: `u-${Date.now()}`, role: 'user', content: clean }
     const nextMsgs = [...messages, userMsg]
@@ -63,8 +65,10 @@ export const AIWorkspaceNodeCard: React.FC<AIWorkspaceNodeCardProps> = ({
         role: 'assistant',
         content: res.reply || 'Пустой ответ',
       }
+      sound.play('aiReply')
       onChange({ ...node, aiMessages: [...nextMsgs, aiMsg] })
     } catch (e: any) {
+      sound.play('error')
       setErr(e.message || 'Ошибка AI')
     } finally {
       setBusy(false)

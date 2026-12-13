@@ -187,6 +187,8 @@ export const App: React.FC = () => {
   const [weeklyData, setWeeklyData] = useState<WeeklyReview | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; ts: number } | null>(null)
+  const [restoreViewportRequest, setRestoreViewportRequest] = useState<{ ts: number } | null>(null)
+  const [soundVolume, setSoundVolume] = useState<number>(() => Math.round(sound.getVolume() * 100))
   const [lastLyricRender, setLastLyricRender] = useState<string | null>(null)
   const [addCatalogOpen, setAddCatalogOpen] = useState(false)
   const [sidebarExpanded, setSidebarExpanded] = useState(false)
@@ -200,16 +202,23 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const offAvail = window.hqElectron?.onUpdateAvailable?.((payload) => {
+      sound.playNotify()
       setUpdateInfo({ count: payload.count, summary: payload.summary })
     })
     const offProg = window.hqElectron?.onUpdateProgress?.((payload) => {
       setUpdateStage(payload.stage)
     })
     const offBackendErr = window.hqElectron?.onBackendError?.((msg) => {
-      if (msg) showToast(msg, 6500)
+      if (msg) {
+        sound.playError()
+        showToast(msg, 6500)
+      }
     })
     window.hqElectron?.getBackendError?.().then((msg) => {
-      if (msg) showToast(msg, 6500)
+      if (msg) {
+        sound.playError()
+        showToast(msg, 6500)
+      }
     })
     return () => {
       offAvail?.()
@@ -519,6 +528,7 @@ export const App: React.FC = () => {
   const closeWeeklyBranch = (nodeId?: string) => {
     setNodes((prev) => prev.filter((n) => (nodeId ? n.id !== nodeId : n.kind !== 'weekly-branch')))
     setSidebarActive('canvas')
+    setRestoreViewportRequest({ ts: Date.now() })
   }
 
   const openSettingsBranch = () => {
@@ -558,6 +568,7 @@ export const App: React.FC = () => {
   const closeSettingsBranch = (nodeId?: string) => {
     setNodes((prev) => prev.filter((n) => (nodeId ? n.id !== nodeId : n.kind !== 'settings-branch')))
     setSidebarActive('canvas')
+    setRestoreViewportRequest({ ts: Date.now() })
   }
 
   const handleAddNodeAt = (kind: NodeKind, worldX: number, worldY: number) => {
@@ -688,11 +699,12 @@ export const App: React.FC = () => {
     const next = !muted
     sound.setMuted(next)
     setMuted(next)
+    if (!next) sound.play('toggleOn')
   }
 
   const toggleSnow = () => {
-    sound.playClick()
     const next = !snowEnabled
+    sound.play(next ? 'toggleOn' : 'toggleOff')
     setSnowEnabled(next)
     try {
       localStorage.setItem('hq_snow', next ? '1' : '0')
@@ -915,6 +927,9 @@ export const App: React.FC = () => {
                     ['space', 'Космос'],
                     ['mountains', 'Горы'],
                     ['city', 'Мегаполис'],
+                    ['eye', 'Око'],
+                    ['dna', 'ДНК'],
+                    ['canyon', 'Каньон'],
                     ['flow', 'Поток'],
                     ['off', 'Выкл'],
                   ] as [AsciiBackdropMode, string][]
@@ -925,7 +940,7 @@ export const App: React.FC = () => {
                       key={mId}
                       type="button"
                       onClick={() => {
-                        sound.playClick()
+                        sound.play('toggleOn')
                         updateVisualSettings({ asciiMode: mId })
                       }}
                       className={`py-1 px-1.5 rounded-lg text-[10px] font-medium border transition-colors ${
@@ -938,6 +953,48 @@ export const App: React.FC = () => {
                     </button>
                   )
                 })}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                <span className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
+                  Звук интерфейса
+                </span>
+                <span className="font-mono-num text-[10px] text-zinc-400">
+                  {muted ? 'MUTE' : `${soundVolume}%`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className="h-6 w-6 rounded-md bg-[#18181B] border border-white/10 flex items-center justify-center text-zinc-300 hover:text-white shrink-0"
+                  title={muted ? 'Включить звук' : 'Выключить звук'}
+                >
+                  {muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={muted ? 0 : soundVolume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value)
+                    setSoundVolume(v)
+                    sound.setVolume(v / 100)
+                    if (v > 0 && muted) {
+                      sound.setMuted(false)
+                      setMuted(false)
+                    } else if (v === 0 && !muted) {
+                      sound.setMuted(true)
+                      setMuted(true)
+                    }
+                  }}
+                  onPointerUp={() => sound.playClick()}
+                  className="w-full accent-zinc-200 h-1.5 bg-[#18181B] rounded-lg cursor-pointer"
+                />
               </div>
             </div>
           </motion.div>
@@ -1051,6 +1108,7 @@ export const App: React.FC = () => {
           onCloseWeeklyBranch={closeWeeklyBranch}
           onCloseSettingsBranch={closeSettingsBranch}
           focusRequest={focusRequest}
+          restoreViewportRequest={restoreViewportRequest}
         />
       </main>
 

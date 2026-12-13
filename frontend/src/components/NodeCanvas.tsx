@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { motion } from 'framer-motion'
 import {
   Radar,
   Flame,
@@ -96,6 +97,7 @@ interface NodeCanvasProps {
   onCloseWeeklyBranch?: (nodeId: string) => void
   onCloseSettingsBranch?: (nodeId: string) => void
   focusRequest?: { nodeId: string; ts: number } | null
+  restoreViewportRequest?: { ts: number } | null
 }
 
 const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
@@ -232,6 +234,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   onCloseWeeklyBranch,
   onCloseSettingsBranch,
   focusRequest,
+  restoreViewportRequest,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [pan, setPan] = useState({ x: 265, y: 120 })
@@ -241,6 +244,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   const zoomRef = useRef(zoom)
   zoomRef.current = zoom
   const camAnimRef = useRef<number>(0)
+  const prevViewportRef = useRef<{ x: number; y: number; zoom: number } | null>(null)
   const [isPanning, setIsPanning] = useState(false)
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
 
@@ -389,26 +393,11 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     pushEdge(e.id, e.source, e.target, true)
   }
 
-  useEffect(() => {
-    if (!focusRequest || !containerRef.current) return
-    const target = nodes.find((n) => n.id === focusRequest.nodeId)
-    if (!target) return
-
+  const animateCameraTo = (targetPan: { x: number; y: number }, targetZoom: number, duration = 520) => {
     if (camAnimRef.current) cancelAnimationFrame(camAnimRef.current)
-    const rect = containerRef.current.getBoundingClientRect()
-    const nw = DEFAULT_WIDTH(target)
-    const nh = DEFAULT_HEIGHT(target)
-
     const startPan = { ...panRef.current }
     const startZoom = zoomRef.current
-    const targetZoom = Math.min(0.96, Math.max(0.78, startZoom < 0.72 || startZoom > 1.15 ? 0.88 : startZoom))
-    const targetPan = {
-      x: Math.round(rect.width / 2 - (target.x + nw / 2) * targetZoom),
-      y: Math.round(rect.height / 2 - (target.y + nh / 2) * targetZoom),
-    }
-
     const startTime = performance.now()
-    const duration = 280
     const step = (now: number) => {
       const p = Math.min(1, (now - startTime) / duration)
       const ease = 1 - Math.pow(1 - p, 3)
@@ -424,10 +413,40 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
       }
     }
     camAnimRef.current = requestAnimationFrame(step)
+  }
+
+  useEffect(() => {
+    if (!focusRequest || !containerRef.current) return
+    const target = nodes.find((n) => n.id === focusRequest.nodeId)
+    if (!target) return
+
+    if (!prevViewportRef.current) {
+      prevViewportRef.current = { x: panRef.current.x, y: panRef.current.y, zoom: zoomRef.current }
+    }
+
+    const rect = containerRef.current.getBoundingClientRect()
+    const nw = DEFAULT_WIDTH(target)
+    const nh = DEFAULT_HEIGHT(target)
+    const startZoom = zoomRef.current
+    const targetZoom = Math.min(1.04, Math.max(0.82, startZoom < 0.75 || startZoom > 1.15 ? 0.94 : Math.max(startZoom, 0.94)))
+    const targetPan = {
+      x: Math.round(rect.width / 2 - (target.x + nw / 2) * targetZoom),
+      y: Math.round(rect.height / 2 - (target.y + nh / 2) * targetZoom),
+    }
+
+    animateCameraTo(targetPan, targetZoom, 520)
     return () => {
       if (camAnimRef.current) cancelAnimationFrame(camAnimRef.current)
     }
   }, [focusRequest?.ts])
+
+  useEffect(() => {
+    if (!restoreViewportRequest || !prevViewportRef.current) return
+    const prev = prevViewportRef.current
+    prevViewportRef.current = null
+    sound.playClose()
+    animateCameraTo({ x: prev.x, y: prev.y }, prev.zoom, 520)
+  }, [restoreViewportRequest?.ts])
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
     if (camAnimRef.current) {
@@ -513,7 +532,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           (ed) => ed.source === connecting.sourceId && ed.target === targetNode.id,
         )
         if (!exists) {
-          sound.playSuccess()
+          sound.play('wireConnect')
           onEdgesChange([
             ...edges,
             { id: `edge-${Date.now()}`, source: connecting.sourceId, target: targetNode.id },
@@ -555,7 +574,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
   const toggleExpandNode = (id: string) => {
     if (dragStartRef.current.moved) return
-    sound.playExpand()
+    const cur = nodes.find((n) => n.id === id)
+    if (cur?.expanded) sound.playClose()
+    else sound.playExpand()
     onNodesChange(nodes.map((n) => (n.id === id ? { ...n, expanded: !n.expanded } : n)))
   }
 
@@ -676,6 +697,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   className="cursor-pointer pointer-events-auto"
                 />
                 <path
+                  pathLength={1}
+                  strokeDasharray="1"
+                  style={{ animation: 'hq-draw-edge 260ms cubic-bezier(0.22, 1, 0.36, 1)' }}
                   d={edge.pathD}
                   fill="none"
                   stroke={strokeColor}
@@ -697,7 +721,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                     className="cursor-pointer pointer-events-auto"
                     onPointerDown={(e) => {
                       e.stopPropagation()
-                      sound.playClick()
+                      sound.play('wireDisconnect')
                       onDisconnectEdge(edge.source, edge.target)
                       setSelectedEdge(null)
                       setHoveredEdgeId(null)
@@ -737,7 +761,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           })()}
         </svg>
 
-        {visibleNodes.map((node) => {
+        {visibleNodes.map((node, idx) => {
           const hasChildren = nodes.some((n) => n.parentId === node.id)
           const active = isNodeActive(node)
           const isRoot = node.kind === 'root'
@@ -838,6 +862,18 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 />
               ))}
 
+              {/* Inner animated content wrapper (keeps outer node x/y transform 100% synced with SVG edges) */}
+              <motion.div
+                initial={isRoot ? false : { opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{
+                  type: 'spring',
+                  stiffness: 360,
+                  damping: 28,
+                  delay: isRoot ? 0 : Math.min(idx * 0.045, 0.24),
+                }}
+                className="flex flex-col flex-1 min-h-0"
+              >
               {/* Node Header */}
               <div
                 onClick={() => !isRoot && !isBranch && !isSpecialBranch && toggleExpandNode(node.id)}
@@ -997,6 +1033,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   )}
                 </div>
               )}
+              </motion.div>
 
               {/* 3-Edge Interactive Resize Handles (Right, Bottom, Bottom-Right Corner) */}
               {!isRoot && !isBranch && (
