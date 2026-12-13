@@ -68,6 +68,8 @@ const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
   warmer: { title: 'TikTok Warmer Pro', subtitle: 'Фоновый прогрев' },
   lyric: { title: 'iOS Lyric Studio', subtitle: 'Liquid Glass · 60fps' },
   'lyric-workspace': { title: 'Lyric Studio · Плеер', subtitle: '60fps · Sync 2.0' },
+  'weekly-branch': { title: 'Итоги недели', subtitle: 'Телеметрия · Пн–Вс' },
+  'settings-branch': { title: 'Настройки HQ Work', subtitle: 'AI · Телеметрия · GitHub' },
   ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
   markets: { title: 'Markets & Converter', subtitle: 'Fiat · Crypto Live' },
   media: { title: 'Media Downloader', subtitle: 'TikTok No-WM · YT' },
@@ -88,7 +90,9 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
       n.kind !== 'sysmon' &&
       n.kind !== 'tracker' &&
       n.kind !== 'weekly' &&
-      n.kind !== 'lyric-workspace',
+      n.kind !== 'lyric-workspace' &&
+      n.kind !== 'weekly-branch' &&
+      n.kind !== 'settings-branch',
   )
   const hasLyric = filtered.some((n) => n.kind === 'lyric')
   if (!filtered.length || !hasLyric) {
@@ -182,6 +186,7 @@ export const App: React.FC = () => {
   const [weeklyOpen, setWeeklyOpen] = useState(false)
   const [weeklyData, setWeeklyData] = useState<WeeklyReview | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [focusRequest, setFocusRequest] = useState<{ nodeId: string; ts: number } | null>(null)
   const [lastLyricRender, setLastLyricRender] = useState<string | null>(null)
   const [addCatalogOpen, setAddCatalogOpen] = useState(false)
   const [sidebarExpanded, setSidebarExpanded] = useState(false)
@@ -312,7 +317,7 @@ export const App: React.FC = () => {
             text: 'Вышли итоги недели. Посмотреть разбор?',
             actionLabel: 'Открыть',
             onAction: () => {
-              setWeeklyOpen(true)
+              openWeeklyBranch()
               setSidebarActive('weekly')
             },
             secondaryLabel: 'Позже',
@@ -344,7 +349,9 @@ export const App: React.FC = () => {
     nextScenario: Scenario = lyricScenario,
   ) => {
     if (!user) return
-    const persistNodes = nextNodes.filter((n) => n.kind !== 'lyric-workspace')
+    const persistNodes = nextNodes.filter(
+      (n) => n.kind !== 'lyric-workspace' && n.kind !== 'weekly-branch' && n.kind !== 'settings-branch',
+    )
     try {
       localStorage.setItem(
         `hq_workspace_v2_${user.id}`,
@@ -406,10 +413,47 @@ export const App: React.FC = () => {
     showToast('Связь разъединена')
   }
 
+  // Helper to push overlapping nodes aside when opening a downward branch
+  const placeBranchWithoutOverlap = (branchNode: WorkspaceNode, currentNodes: WorkspaceNode[]): WorkspaceNode[] => {
+    const bw = branchNode.width || 560
+    const bh = branchNode.height || 480
+    const gap = 28
+    const bCenterX = branchNode.x + bw / 2
+    const bCenterY = branchNode.y + bh / 2
+
+    const shifted = currentNodes.map((n) => {
+      if (n.kind === 'root' || n.id === branchNode.id) return n
+      const nw = n.width || (n.kind === 'branch' ? 200 : n.expanded ? 344 : 232)
+      const nh = n.height || (n.expanded ? 240 : 52)
+
+      const overlapX = Math.min(branchNode.x + bw + gap, n.x + nw) - Math.max(branchNode.x - gap, n.x)
+      const overlapY = Math.min(branchNode.y + bh + gap, n.y + nh) - Math.max(branchNode.y - gap, n.y)
+
+      if (overlapX > 0 && overlapY > 0) {
+        const nCenterX = n.x + nw / 2
+        const nCenterY = n.y + nh / 2
+        // Push downward if node is below branch top, or horizontally away from center
+        if (nCenterY >= branchNode.y + bh * 0.35 && overlapY <= overlapX + 60) {
+          return { ...n, y: Math.round(branchNode.y + bh + gap) }
+        }
+        if (nCenterX < bCenterX) {
+          return { ...n, x: Math.round(branchNode.x - nw - gap) }
+        }
+        return { ...n, x: Math.round(branchNode.x + bw + gap) }
+      }
+      return n
+    })
+
+    return [...shifted, branchNode]
+  }
+
   // Open or close iOS Lyric Studio as a native child branch node on the canvas
   const openLyricStudioBranch = () => {
     const existing = nodes.find((n) => n.kind === 'lyric-workspace')
-    if (existing) return
+    if (existing) {
+      setFocusRequest({ nodeId: existing.id, ts: Date.now() })
+      return
+    }
     const parent = nodes.find((n) => n.kind === 'lyric')
     const px = parent ? parent.x : -180
     const py = parent ? parent.y : 185
@@ -426,7 +470,8 @@ export const App: React.FC = () => {
       expanded: true,
     }
     sound.playExpand()
-    setNodes([...nodes, branchNode])
+    setNodes(placeBranchWithoutOverlap(branchNode, nodes))
+    setFocusRequest({ nodeId: branchNode.id, ts: Date.now() })
   }
 
   const closeLyricStudioBranch = (nodeId?: string) => {
@@ -434,6 +479,84 @@ export const App: React.FC = () => {
       nodeId ? n.id !== nodeId : n.kind !== 'lyric-workspace',
     )
     setNodes(nextNodes)
+    setSidebarActive('canvas')
+  }
+
+  const openWeeklyBranch = () => {
+    const existing = nodes.find((n) => n.kind === 'weekly-branch')
+    if (existing) {
+      setFocusRequest({ nodeId: existing.id, ts: Date.now() })
+      return
+    }
+    const root = nodes.find((n) => n.kind === 'root')
+    const rx = root ? root.x : 380
+    const ry = root ? root.y : 200
+    const otherOpen = nodes.find((n) => n.kind === 'settings-branch' || n.kind === 'lyric-workspace')
+    const w = 640
+    const h = 500
+    const x = otherOpen
+      ? Math.round(otherOpen.x + (otherOpen.width || 500) + 36)
+      : Math.round(rx + 105 - w / 2)
+    const y = Math.round(ry + 165)
+
+    const branchNode: WorkspaceNode = {
+      id: `weekly-branch-${Date.now()}`,
+      parentId: root ? root.id : 'root',
+      kind: 'weekly-branch',
+      title: 'Итоги недели',
+      subtitle: 'Телеметрия · Пн–Вс',
+      x,
+      y,
+      width: w,
+      height: h,
+      expanded: true,
+    }
+    sound.playExpand()
+    setNodes(placeBranchWithoutOverlap(branchNode, nodes))
+    setFocusRequest({ nodeId: branchNode.id, ts: Date.now() })
+  }
+
+  const closeWeeklyBranch = (nodeId?: string) => {
+    setNodes((prev) => prev.filter((n) => (nodeId ? n.id !== nodeId : n.kind !== 'weekly-branch')))
+    setSidebarActive('canvas')
+  }
+
+  const openSettingsBranch = () => {
+    const existing = nodes.find((n) => n.kind === 'settings-branch')
+    if (existing) {
+      setFocusRequest({ nodeId: existing.id, ts: Date.now() })
+      return
+    }
+    const root = nodes.find((n) => n.kind === 'root')
+    const rx = root ? root.x : 380
+    const ry = root ? root.y : 200
+    const otherOpen = nodes.find((n) => n.kind === 'weekly-branch' || n.kind === 'lyric-workspace')
+    const w = 500
+    const h = 480
+    const x = otherOpen
+      ? Math.round(otherOpen.x + (otherOpen.width || 640) + 36)
+      : Math.round(rx + 105 - w / 2)
+    const y = Math.round(ry + 165)
+
+    const branchNode: WorkspaceNode = {
+      id: `settings-branch-${Date.now()}`,
+      parentId: root ? root.id : 'root',
+      kind: 'settings-branch',
+      title: 'Настройки HQ Work',
+      subtitle: 'AI · Телеметрия · GitHub',
+      x,
+      y,
+      width: w,
+      height: h,
+      expanded: true,
+    }
+    sound.playExpand()
+    setNodes(placeBranchWithoutOverlap(branchNode, nodes))
+    setFocusRequest({ nodeId: branchNode.id, ts: Date.now() })
+  }
+
+  const closeSettingsBranch = (nodeId?: string) => {
+    setNodes((prev) => prev.filter((n) => (nodeId ? n.id !== nodeId : n.kind !== 'settings-branch')))
     setSidebarActive('canvas')
   }
 
@@ -526,25 +649,30 @@ export const App: React.FC = () => {
       if (lyricStudioBranchOpen) closeLyricStudioBranch()
       else openLyricStudioBranch()
     } else if (action === 'weekly') {
-      setWeeklyOpen(true)
+      const hasWeekly = nodes.some((n) => n.kind === 'weekly-branch')
+      if (hasWeekly) closeWeeklyBranch()
+      else openWeeklyBranch()
     } else if (action === 'notes') {
       const existingNote = nodes.find((n) => n.kind === 'note')
       if (existingNote) {
         handleNodesChange(
           nodes.map((n) => (n.id === existingNote.id ? { ...n, expanded: true } : n)),
         )
+        setFocusRequest({ nodeId: existingNote.id, ts: Date.now() })
       } else {
         handleAddNodeAt('note', 420, 480)
       }
       setSidebarActive('canvas')
     } else if (action === 'settings') {
-      setSettingsOpen(true)
+      const hasSettings = nodes.some((n) => n.kind === 'settings-branch')
+      if (hasSettings) closeSettingsBranch()
+      else openSettingsBranch()
     }
   }
 
   const handleQuickAction = async (action: string) => {
-    if (action === 'act:weekly') setWeeklyOpen(true)
-    else if (action === 'act:settings') setSettingsOpen(true)
+    if (action === 'act:weekly') openWeeklyBranch()
+    else if (action === 'act:settings') openSettingsBranch()
     else if (action === 'act:add-ai') handleAddNodeAt('ai', 1030, 310)
     else if (action === 'act:add-markets') handleAddNodeAt('markets', 1030, 440)
     else if (action === 'act:add-launcher') handleAddNodeAt('launcher', 420, 40)
@@ -918,6 +1046,11 @@ export const App: React.FC = () => {
           onAddNodeAt={handleAddNodeAt}
           onNotify={(txt) => showToast(txt)}
           asciiMode={visualSettings.asciiMode}
+          userName={user.full_name}
+          initialWeeklyReview={weeklyData}
+          onCloseWeeklyBranch={closeWeeklyBranch}
+          onCloseSettingsBranch={closeSettingsBranch}
+          focusRequest={focusRequest}
         />
       </main>
 

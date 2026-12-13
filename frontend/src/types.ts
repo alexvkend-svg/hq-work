@@ -9,6 +9,8 @@ export type NodeKind =
   | 'warmer'
   | 'lyric'
   | 'lyric-workspace'
+  | 'weekly-branch'
+  | 'settings-branch'
   | 'ai'
   | 'markets'
   | 'media'

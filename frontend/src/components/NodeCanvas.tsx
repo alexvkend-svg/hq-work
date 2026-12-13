@@ -17,6 +17,8 @@ import {
   ChevronDown,
   LocateFixed,
   Unlink,
+  CalendarRange,
+  Settings,
 } from 'lucide-react'
 import {
   MediaProgress,
@@ -24,6 +26,7 @@ import {
   RadarOrder,
   RadarSourceStatus,
   WarmerState,
+  WeeklyReview,
   WorkspaceEdge,
   WorkspaceNode,
 } from '../types'
@@ -42,6 +45,8 @@ import { LauncherNodeCard } from './nodes/LauncherNodeCard'
 import { FocusAmbientNodeCard } from './nodes/FocusAmbientNodeCard'
 import { UptimeNodeCard } from './nodes/UptimeNodeCard'
 import { CustomNodeCard } from './nodes/CustomNodeCard'
+import { WeeklyBranchNodeCard } from './nodes/WeeklyBranchNodeCard'
+import { SettingsBranchNodeCard } from './nodes/SettingsBranchNodeCard'
 import { sound } from '../services/sound'
 
 type Side = 'top' | 'right' | 'bottom' | 'left'
@@ -86,6 +91,11 @@ interface NodeCanvasProps {
   onAddNodeAt: (kind: NodeKind, worldX: number, worldY: number) => void
   onNotify: (text: string) => void
   asciiMode?: AsciiBackdropMode
+  userName?: string
+  initialWeeklyReview?: WeeklyReview | null
+  onCloseWeeklyBranch?: (nodeId: string) => void
+  onCloseSettingsBranch?: (nodeId: string) => void
+  focusRequest?: { nodeId: string; ts: number } | null
 }
 
 const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
@@ -95,6 +105,8 @@ const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
   warmer: <Flame className="w-3.5 h-3.5 text-zinc-300" />,
   lyric: <Film className="w-3.5 h-3.5 text-zinc-200" />,
   'lyric-workspace': <Film className="w-3.5 h-3.5 text-zinc-100" />,
+  'weekly-branch': <CalendarRange className="w-3.5 h-3.5 text-zinc-100" />,
+  'settings-branch': <Settings className="w-3.5 h-3.5 text-zinc-100" />,
   ai: <Sparkles className="w-3.5 h-3.5 text-zinc-200" />,
   markets: <TrendingUp className="w-3.5 h-3.5 text-zinc-300" />,
   media: <Download className="w-3.5 h-3.5 text-zinc-300" />,
@@ -111,6 +123,8 @@ function getMinBounds(node: WorkspaceNode): { minW: number; minH: number } {
   if (node.kind === 'branch') return { minW: 170, minH: 48 }
   if (!node.expanded) return { minW: 190, minH: 48 }
   if (node.kind === 'lyric-workspace') return { minW: 480, minH: 420 }
+  if (node.kind === 'weekly-branch') return { minW: 480, minH: 380 }
+  if (node.kind === 'settings-branch') return { minW: 380, minH: 360 }
   if (node.kind === 'ai') return { minW: 280, minH: 260 }
   if (node.kind === 'radar') return { minW: 290, minH: 230 }
   if (node.kind === 'warmer') return { minW: 270, minH: 220 }
@@ -122,6 +136,8 @@ const DEFAULT_WIDTH = (node: WorkspaceNode) => {
   if (node.kind === 'root') return 210
   if (node.kind === 'branch') return 200
   if (node.kind === 'lyric-workspace') return 880
+  if (node.kind === 'weekly-branch') return 640
+  if (node.kind === 'settings-branch') return 500
   return node.expanded ? 344 : 232
 }
 
@@ -129,6 +145,8 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.height) return node.height
   if (node.kind === 'root') return 68
   if (node.kind === 'lyric-workspace') return 520
+  if (node.kind === 'weekly-branch') return 500
+  if (node.kind === 'settings-branch') return 480
   return 52
 }
 
@@ -209,10 +227,20 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   onAddNodeAt,
   onNotify,
   asciiMode = 'mix',
+  userName = '',
+  initialWeeklyReview,
+  onCloseWeeklyBranch,
+  onCloseSettingsBranch,
+  focusRequest,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [pan, setPan] = useState({ x: 265, y: 120 })
   const [zoom, setZoom] = useState(0.88)
+  const panRef = useRef(pan)
+  panRef.current = pan
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+  const camAnimRef = useRef<number>(0)
   const [isPanning, setIsPanning] = useState(false)
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 })
 
@@ -361,7 +389,51 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     pushEdge(e.id, e.source, e.target, true)
   }
 
+  useEffect(() => {
+    if (!focusRequest || !containerRef.current) return
+    const target = nodes.find((n) => n.id === focusRequest.nodeId)
+    if (!target) return
+
+    if (camAnimRef.current) cancelAnimationFrame(camAnimRef.current)
+    const rect = containerRef.current.getBoundingClientRect()
+    const nw = DEFAULT_WIDTH(target)
+    const nh = DEFAULT_HEIGHT(target)
+
+    const startPan = { ...panRef.current }
+    const startZoom = zoomRef.current
+    const targetZoom = Math.min(0.96, Math.max(0.78, startZoom < 0.72 || startZoom > 1.15 ? 0.88 : startZoom))
+    const targetPan = {
+      x: Math.round(rect.width / 2 - (target.x + nw / 2) * targetZoom),
+      y: Math.round(rect.height / 2 - (target.y + nh / 2) * targetZoom),
+    }
+
+    const startTime = performance.now()
+    const duration = 280
+    const step = (now: number) => {
+      const p = Math.min(1, (now - startTime) / duration)
+      const ease = 1 - Math.pow(1 - p, 3)
+      setPan({
+        x: startPan.x + (targetPan.x - startPan.x) * ease,
+        y: startPan.y + (targetPan.y - startPan.y) * ease,
+      })
+      setZoom(startZoom + (targetZoom - startZoom) * ease)
+      if (p < 1) {
+        camAnimRef.current = requestAnimationFrame(step)
+      } else {
+        camAnimRef.current = 0
+      }
+    }
+    camAnimRef.current = requestAnimationFrame(step)
+    return () => {
+      if (camAnimRef.current) cancelAnimationFrame(camAnimRef.current)
+    }
+  }, [focusRequest?.ts])
+
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
+    if (camAnimRef.current) {
+      cancelAnimationFrame(camAnimRef.current)
+      camAnimRef.current = 0
+    }
     if (ctxMenu) setCtxMenu(null)
     if (edgeCtxMenu) setEdgeCtxMenu(null)
     setSelectedEdge(null)
@@ -456,6 +528,10 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   }
 
   const handleWheel = (e: React.WheelEvent) => {
+    if (camAnimRef.current) {
+      cancelAnimationFrame(camAnimRef.current)
+      camAnimRef.current = 0
+    }
     if (!containerRef.current) return
     const rect = containerRef.current.getBoundingClientRect()
     const mouseX = e.clientX - rect.left
@@ -503,7 +579,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
   const isNodeActive = (node: WorkspaceNode): boolean => {
     if (node.kind === 'warmer' && warmerState.running && warmerState.cdp_connected) return true
-    if (node.kind === 'lyric-workspace') return true
+    if (node.kind === 'lyric-workspace' || node.kind === 'weekly-branch' || node.kind === 'settings-branch') return true
     if (node.kind === 'root') return (warmerState.running && warmerState.cdp_connected) || hoveredId === node.id
     return !!node.expanded
   }
@@ -667,10 +743,17 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           const isRoot = node.kind === 'root'
           const isBranch = node.kind === 'branch'
           const isLyricWorkspace = node.kind === 'lyric-workspace'
+          const isSpecialBranch =
+            isLyricWorkspace || node.kind === 'weekly-branch' || node.kind === 'settings-branch'
           const isWarmerActive =
             node.kind === 'warmer' && warmerState.running && warmerState.cdp_connected
           const cardWidth = DEFAULT_WIDTH(node)
-          const cardHeight = node.expanded && node.height ? node.height : isLyricWorkspace ? (node.height || 520) : undefined
+          const cardHeight =
+            node.expanded && node.height
+              ? node.height
+              : isSpecialBranch
+              ? DEFAULT_HEIGHT(node)
+              : undefined
           const showAscii = isRoot || hoveredId === node.id
           const nodeZIndex =
             draggingId === node.id || resizing?.id === node.id
@@ -757,7 +840,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
               {/* Node Header */}
               <div
-                onClick={() => !isRoot && !isBranch && !isLyricWorkspace && toggleExpandNode(node.id)}
+                onClick={() => !isRoot && !isBranch && !isSpecialBranch && toggleExpandNode(node.id)}
                 className={`relative overflow-hidden flex items-center justify-between gap-2 px-3.5 shrink-0 ${
                   isRoot ? 'py-4' : 'py-2.5 cursor-pointer'
                 } rounded-t-xl`}
@@ -809,7 +892,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               </div>
 
               {/* Adaptive Node Body */}
-              {(node.expanded || isLyricWorkspace) && !isRoot && !isBranch && (
+              {(node.expanded || isSpecialBranch) && !isRoot && !isBranch && (
                 <div
                   onWheel={(e) => e.stopPropagation()}
                   className="border-t border-white/[0.07] p-3 flex-1 min-h-0 overflow-y-auto flex flex-col"
@@ -840,6 +923,21 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                       onScenarioChange={onLyricScenarioChange}
                       onCloseBranch={onCloseLyricWorkspace}
                       onRenderDone={onLyricRenderDone}
+                    />
+                  )}
+                  {node.kind === 'weekly-branch' && (
+                    <WeeklyBranchNodeCard
+                      node={node}
+                      userName={userName}
+                      initialReview={initialWeeklyReview}
+                      onClose={(id) => onCloseWeeklyBranch?.(id)}
+                    />
+                  )}
+                  {node.kind === 'settings-branch' && (
+                    <SettingsBranchNodeCard
+                      node={node}
+                      onClose={(id) => onCloseSettingsBranch?.(id)}
+                      onSavedToast={onNotify}
                     />
                   )}
                   {node.kind === 'ai' && (
@@ -920,7 +1018,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                     }}
                     className="absolute -right-1 top-2 bottom-3 w-2.5 cursor-ew-resize z-20"
                   />
-                  { (node.expanded || isLyricWorkspace) && (
+                  { (node.expanded || isSpecialBranch) && (
                     <>
                       <div
                         onPointerDown={(e) => {
