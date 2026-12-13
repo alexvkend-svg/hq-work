@@ -41,22 +41,74 @@ class WarmerConfig(BaseModel):
     friend_whitelist: List[str] = []
 
 
-def _find_system_browser() -> Optional[Tuple[str, str]]:
-    """Locate installed Google Chrome or Microsoft Edge executable on Windows."""
+def _discover_desktop_tiktok() -> Tuple[Optional[str], str]:
+    """
+    Find installed Windows Desktop TikTok client:
+    1) UWP/Store app via Get-StartApps (*TikTok*) -> shell:AppsFolder
+    2) Standalone TikTok.exe in %LocalAppData%\\Programs\\TikTok or Program Files
+    """
     if os.name != "nt":
-        return None
+        return None, ""
+
+    # 1. UWP / Microsoft Store
+    try:
+        res = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "(Get-StartApps | Where-Object { $_.Name -like '*TikTok*' } | Select-Object -First 1 -ExpandProperty AppID)",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+        )
+        app_id = (res.stdout or "").strip()
+        if app_id:
+            return app_id, "uwp"
+    except Exception:
+        pass
+
+    # 2. Standalone .exe
     local_app = os.getenv("LOCALAPPDATA", "")
-    candidates = [
-        ("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-        ("Chrome", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
-        ("Chrome", str(Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe") if local_app else ""),
-        ("Edge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-        ("Edge", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    exe_candidates = [
+        str(Path(local_app) / "Programs" / "TikTok" / "TikTok.exe") if local_app else "",
+        r"C:\Program Files\TikTok\TikTok.exe",
+        r"C:\Program Files (x86)\TikTok\TikTok.exe",
     ]
-    for label, p in candidates:
+    for p in exe_candidates:
         if p and Path(p).exists():
-            return p, label
-    return None
+            return p, "exe"
+
+    return None, ""
+
+
+def _launch_desktop_tiktok_client(custom_target: str) -> Tuple[bool, str]:
+    if os.name != "nt":
+        return False, "Desktop TikTok поддерживается только на Windows"
+
+    clean = (custom_target or "").strip().strip('"')
+    if clean and Path(clean).exists():
+        if clean.lower().endswith(".lnk"):
+            os.startfile(clean)
+        else:
+            subprocess.Popen([clean])
+        return True, f"Запуск {Path(clean).name}"
+
+    found, kind = _discover_desktop_tiktok()
+    if kind == "uwp" and found:
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{found}"])
+        return True, f"Запуск Store TikTok ({found})"
+    if kind == "exe" and found:
+        subprocess.Popen([found])
+        return True, f"Запуск {found}"
+
+    if clean and "!" in clean:
+        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{clean}"])
+        return True, f"Запуск UWP ({clean})"
+
+    return False, "Десктопный клиент TikTok не найден. Укажите путь к TikTok.exe в настройках узла."
 
 
 def _find_tiktok_hwnds() -> Tuple[Optional[int], Optional[int]]:
@@ -483,95 +535,51 @@ class TikTokWarmerService:
             await self._emit()
 
     async def _run_warmer(self) -> None:
-        profile_dir = Path(__file__).resolve().parents[1] / "data" / "tiktok_profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        launch_args = [
-            "--app=https://www.tiktok.com/foryou",
-            "--disable-blink-features=AutomationControlled",
-            "--window-size=1100,820",
-        ]
-
         try:
-            await self._log("Поиск браузера...")
-            from playwright.async_api import async_playwright
+            await self._log("Поиск десктопного клиента TikTok (Windows Store / TikTok.exe)...")
+            top_hwnd, target_hwnd = await asyncio.to_thread(_find_tiktok_hwnds)
 
-            browser_found = _find_system_browser()
-            async with async_playwright() as pw:
-                ctx = None
-                mode_label = "Chromium"
+            if not top_hwnd:
+                ok, launch_msg = await asyncio.to_thread(
+                    _launch_desktop_tiktok_client, self.config.tiktok_target
+                )
+                if not ok:
+                    await self._log(launch_msg, "error")
+                    return
+                await self._log(launch_msg)
 
-                # Tier 1: Installed Google Chrome / Microsoft Edge in --app mode
-                if browser_found:
-                    exe_path, browser_name = browser_found
-                    await self._log(f"Запуск окна TikTok ({browser_name})...")
-                    try:
-                        ctx = await asyncio.wait_for(
-                            pw.chromium.launch_persistent_context(
-                                user_data_dir=str(profile_dir),
-                                executable_path=exe_path,
-                                headless=False,
-                                args=launch_args,
-                                viewport=None,
-                            ),
-                            timeout=12.0,
-                        )
-                        mode_label = browser_name
-                    except Exception as exc1:
-                        await self._log(f"{browser_name} не запустился ({exc1}), пробуем встроенный Chromium...", "warn")
+                for _ in range(20):
+                    if not self.running:
+                        return
+                    await asyncio.sleep(1.0)
+                    top_hwnd, target_hwnd = await asyncio.to_thread(_find_tiktok_hwnds)
+                    if top_hwnd:
+                        await asyncio.sleep(1.5)
+                        break
 
-                # Tier 2: Playwright bundled Chromium (auto-install binary if missing)
-                if ctx is None:
-                    await self._log("Запуск окна TikTok (Playwright Chromium)...")
-                    try:
-                        ctx = await pw.chromium.launch_persistent_context(
-                            user_data_dir=str(profile_dir),
-                            headless=False,
-                            args=launch_args,
-                            viewport=None,
-                        )
-                        mode_label = "Chromium"
-                    except Exception as exc2:
-                        if "executable doesn't exist" in str(exc2).lower() or "browser" in str(exc2).lower():
-                            await self._log("Установка встроенного Chromium (Playwright)...", "warn")
-                            proc = await asyncio.create_subprocess_exec(
-                                sys.executable,
-                                "-m",
-                                "playwright",
-                                "install",
-                                "chromium",
-                                stdout=asyncio.subprocess.PIPE,
-                                stderr=asyncio.subprocess.PIPE,
-                            )
-                            await proc.wait()
-                            ctx = await pw.chromium.launch_persistent_context(
-                                user_data_dir=str(profile_dir),
-                                headless=False,
-                                args=launch_args,
-                                viewport=None,
-                            )
-                            mode_label = "Chromium"
-                        else:
-                            raise exc2
+            if not top_hwnd or not target_hwnd:
+                await self._log(
+                    "Окно десктопного клиента TikTok не обнаружено. Откройте TikTok или укажите путь к TikTok.exe в настройках.",
+                    "error",
+                )
+                return
 
-                try:
-                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                    await self._run_playwright_page_loop(page, mode_label)
-                finally:
-                    try:
-                        await ctx.close()
-                    except Exception:
-                        pass
+            # Optional UIAutomation focus/control check if uiautomation is installed
+            try:
+                import uiautomation as auto  # type: ignore
+
+                win_ctrl = auto.ControlFromHandle(top_hwnd)
+                if win_ctrl:
+                    await self._log("UIAutomation подключён к десктопному TikTok", "ok")
+            except Exception:
+                pass
+
+            await self._run_win32_hwnd_loop(top_hwnd, target_hwnd)
 
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Tier 3: System browser fallback + explicit error log
-            await self._log(f"Playwright не смог открыть окно: {exc}", "error")
-            try:
-                webbrowser.open("https://www.tiktok.com/foryou")
-                await self._log("Открыт https://www.tiktok.com/foryou в системном браузере (резерв).", "warn")
-            except Exception as wb_exc:
-                await self._log(f"Ошибка открытия браузера: {wb_exc}", "error")
+            await self._log(f"Ошибка Warmer: {str(exc)[:140]}", "error")
         finally:
             self.running = False
             self.connected = False

@@ -25,6 +25,7 @@ import { SnowOverlay } from './components/SnowOverlay'
 import { AsciiBackdropMode } from './components/AsciiCanvasBackdrop'
 import { ToastBar, ToastItem } from './components/ToastBar'
 import { UpdateBanner } from './components/UpdateBanner'
+import { BootSplash } from './components/BootSplash'
 import { DEMO_SCENARIO, Scenario } from './modules/lyric_studio/types/scenario'
 
 const DEFAULT_WARMER: WarmerState = {
@@ -73,7 +74,8 @@ const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
   ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
   markets: { title: 'Markets & Converter', subtitle: 'Fiat · Crypto Live' },
   media: { title: 'Media Downloader', subtitle: 'TikTok No-WM · YT' },
-  vault: { title: 'Quick Vault & Clipboard', subtitle: 'Буфер + Сниппеты' },
+  vault: { title: 'Буфер и Сниппеты', subtitle: 'Буфер + Шаблоны' },
+  browser: { title: 'Тёмный браузер', subtitle: 'Webview · Dark Mode' },
   launcher: { title: 'Workspace Launcher', subtitle: 'Сцены запуска ПК' },
   focus: { title: 'Focus & Ambient', subtitle: 'Таймер + Шум' },
   uptime: { title: 'Uptime Monitor', subtitle: 'Пинг хостов и ботов' },
@@ -142,6 +144,7 @@ export const App: React.FC = () => {
     snowMaxPile: number
     snowSpeed: number
     asciiMode: AsciiBackdropMode
+    asciiPinned?: boolean
   }>(() => {
     try {
       const raw = localStorage.getItem('hq_work_visual_settings_v1')
@@ -152,15 +155,26 @@ export const App: React.FC = () => {
           snowMaxPile: typeof parsed.snowMaxPile === 'number' ? parsed.snowMaxPile : 6,
           snowSpeed: typeof parsed.snowSpeed === 'number' ? parsed.snowSpeed : 1.0,
           asciiMode: parsed.asciiMode || 'mix',
+          asciiPinned: Boolean(parsed.asciiPinned),
         }
       }
     } catch {
       // ignore
     }
-    return { snowIntensity: 60, snowMaxPile: 6, snowSpeed: 1.0, asciiMode: 'mix' }
+    return { snowIntensity: 60, snowMaxPile: 6, snowSpeed: 1.0, asciiMode: 'mix' as AsciiBackdropMode, asciiPinned: false }
   })
   const [snowShakeToken, setSnowShakeToken] = useState(0)
   const [visualPopoverOpen, setVisualPopoverOpen] = useState(false)
+  const [bootDone, setBootDone] = useState(false)
+  const [confirmClearWeb, setConfirmClearWeb] = useState(false)
+  const [recordingKeybind, setRecordingKeybind] = useState(false)
+  const [paletteKeybind, setPaletteKeybind] = useState<string>(() => {
+    try {
+      return localStorage.getItem('hq_palette_keybind') || 'Alt+Space'
+    } catch {
+      return 'Alt+Space'
+    }
+  })
 
   const updateVisualSettings = (
     patch: Partial<{
@@ -168,6 +182,7 @@ export const App: React.FC = () => {
       snowMaxPile: number
       snowSpeed: number
       asciiMode: AsciiBackdropMode
+      asciiPinned: boolean
     }>,
   ) => {
     setVisualSettings((prev) => {
@@ -338,19 +353,60 @@ export const App: React.FC = () => {
   }, [user?.id, engineOnline])
 
   useEffect(() => {
+    const matchesKeybind = (e: KeyboardEvent, bind: string) => {
+      const parts = bind.split('+')
+      const keyPart = (parts[parts.length - 1] || '').toLowerCase()
+      const needCtrl = parts.includes('Ctrl')
+      const needAlt = parts.includes('Alt')
+      const needShift = parts.includes('Shift')
+      const pressedKey = e.code === 'Space' ? 'space' : e.key.toLowerCase()
+      return (
+        (e.ctrlKey || e.metaKey) === needCtrl &&
+        e.altKey === needAlt &&
+        e.shiftKey === needShift &&
+        pressedKey === keyPart
+      )
+    }
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (recordingKeybind) {
+        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
         e.preventDefault()
+        const mods: string[] = []
+        if (e.ctrlKey || e.metaKey) mods.push('Ctrl')
+        if (e.altKey) mods.push('Alt')
+        if (e.shiftKey) mods.push('Shift')
+        const k = e.code === 'Space' ? 'Space' : e.key.toUpperCase()
+        const nextBind = [...mods, k].join('+')
+        setPaletteKeybind(nextBind)
+        try {
+          localStorage.setItem('hq_palette_keybind', nextBind)
+        } catch {
+          // ignore
+        }
+        setRecordingKeybind(false)
+        sound.play('toggleOn')
+        showToast(`Хоткей палитры: ${nextBind}`)
+        return
+      }
+
+      if (
+        matchesKeybind(e, paletteKeybind) ||
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')
+      ) {
+        e.preventDefault()
+        sound.playClick()
         setPaletteOpen((v) => !v)
       }
       if (e.key === 'Escape') {
         setPaletteOpen(false)
         setAddCatalogOpen(false)
+        setVisualPopoverOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [paletteKeybind, recordingKeybind])
 
   const persistWorkspace = (
     nextNodes: WorkspaceNode[],
@@ -681,13 +737,80 @@ export const App: React.FC = () => {
     }
   }
 
+  const tidyWebTree = () => {
+    const root = nodes.find((n) => n.kind === 'root')
+    if (!root) return
+    const rx = 380
+    const ry = 200
+    const updated = nodes.map((n) => ({ ...n }))
+    const byId = new Map(updated.map((n) => [n.id, n]))
+    const rNode = byId.get(root.id)
+    if (rNode) {
+      rNode.x = rx
+      rNode.y = ry
+    }
+
+    const topBranches = updated.filter((n) => n.parentId === root.id)
+    // 4-directional radial tree layout (Left, Top-Right, Bottom-Right, Bottom)
+    const dirOffsets: Record<string, { bx: number; by: number; dirX: number; stepY: number }> = {
+      'branch-content': { bx: rx - 290, by: ry, dirX: -280, stepY: 112 },
+      'branch-orders': { bx: rx + 300, by: ry - 110, dirX: 250, stepY: 78 },
+      'branch-tools': { bx: rx + 300, by: ry + 115, dirX: 250, stepY: 115 },
+    }
+
+    let extraIdx = 0
+    for (const br of topBranches) {
+      const cfg = dirOffsets[br.id] || {
+        bx: rx + (extraIdx % 2 === 0 ? -240 : 240),
+        by: ry + 210 + Math.floor(extraIdx / 2) * 160,
+        dirX: extraIdx % 2 === 0 ? -260 : 260,
+        stepY: 110,
+      }
+      if (!dirOffsets[br.id]) extraIdx++
+      br.x = cfg.bx
+      br.y = cfg.by
+
+      const children = updated.filter((c) => c.parentId === br.id)
+      const heights = children.map((c) => (c.expanded ? (c.height || 340) + 28 : cfg.stepY))
+      const totalH = heights.reduce((a, b) => a + b, 0)
+      let curY = br.y - totalH / 2 + (heights[0] || 0) / 2
+      children.forEach((ch, i) => {
+        ch.x = br.x + cfg.dirX
+        ch.y = Math.round(curY)
+        const nextH = heights[i] / 2 + (heights[i + 1] ?? 0) / 2
+        curY += nextH
+      })
+    }
+
+    // Place orphan custom nodes neatly below root in a clean row
+    const placed = new Set<string>([root.id, ...topBranches.map((b) => b.id)])
+    topBranches.forEach((b) => updated.filter((c) => c.parentId === b.id).forEach((c) => placed.add(c.id)))
+    const orphans = updated.filter((n) => !placed.has(n.id) && n.kind !== 'lyric-workspace' && n.kind !== 'weekly-branch' && n.kind !== 'settings-branch')
+    orphans.forEach((n, idx) => {
+      n.x = rx - 140 + (idx % 3) * 260
+      n.y = ry + 170 + Math.floor(idx / 3) * 140
+    })
+
+    sound.play('branchOpen')
+    handleNodesChange(updated)
+    setFocusRequest({ nodeId: root.id, ts: Date.now() })
+    showToast('Паутина выровнена (4-сторонний Tree Layout)')
+  }
+
   const handleQuickAction = async (action: string) => {
     if (action === 'act:weekly') openWeeklyBranch()
     else if (action === 'act:settings') openSettingsBranch()
-    else if (action === 'act:add-ai') handleAddNodeAt('ai', 1030, 310)
-    else if (action === 'act:add-markets') handleAddNodeAt('markets', 1030, 440)
+    else if (action === 'act:add-browser') handleAddNodeAt('browser', 380, 420)
+    else if (action === 'act:add-vault') handleAddNodeAt('vault', 140, 420)
+    else if (action === 'act:add-ai') handleAddNodeAt('ai', 920, 220)
+    else if (action === 'act:add-markets') handleAddNodeAt('markets', 920, 345)
     else if (action === 'act:add-launcher') handleAddNodeAt('launcher', 420, 40)
     else if (action === 'act:add-note') handleAddNodeAt('note', 420, 480)
+    else if (action === 'act:tidy-tree') tidyWebTree()
+    else if (action === 'act:ascii-money') {
+      updateVisualSettings({ asciiMode: 'money' })
+      showToast('Фон: Капитал / Бабки')
+    } else if (action === 'act:customize') setVisualPopoverOpen(true)
     else if (action === 'act:warmer') {
       const endpoint = warmerState.running ? '/api/warmer/stop' : '/api/warmer/start'
       const next = await apiRequest<WarmerState>(endpoint, { method: 'POST' })
@@ -719,11 +842,17 @@ export const App: React.FC = () => {
   }
 
   if (!user) {
-    return <AuthOnboarding onComplete={handleAuthComplete} />
+    return (
+      <>
+        {!bootDone && <BootSplash onReady={() => setBootDone(true)} />}
+        <AuthOnboarding onComplete={handleAuthComplete} />
+      </>
+    )
   }
 
   return (
     <div className="w-full h-full flex flex-col bg-[#09090B] text-zinc-100 relative overflow-hidden select-none">
+      {!bootDone && <BootSplash onReady={() => setBootDone(true)} />}
       <SnowOverlay
         enabled={snowEnabled}
         intensity={visualSettings.snowIntensity}
@@ -772,7 +901,7 @@ export const App: React.FC = () => {
           >
             <Search className="w-3 h-3" />
             <span>Команды</span>
-            <span className="font-mono-num text-[10px] text-zinc-500">Ctrl+K</span>
+            <span className="font-mono-num text-[10px] text-zinc-500">{paletteKeybind}</span>
           </button>
 
           <div className="flex items-center gap-0.5">
@@ -790,15 +919,19 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setVisualPopoverOpen((v) => !v)}
-              title="Настройки снега и ASCII-фона"
-              className={`h-6 px-1.5 rounded-r-md border flex items-center gap-1 text-[10px] font-mono-num ${
+              onClick={() => {
+                sound.playClick()
+                setVisualPopoverOpen((v) => !v)
+              }}
+              title="Кастомизация (Снег, Фоны, Звук, Паутина)"
+              className={`h-6 px-2 rounded-r-md border flex items-center gap-1 text-[10.5px] ${
                 visualPopoverOpen
-                  ? 'bg-zinc-200 text-zinc-950 border-white/25'
-                  : 'bg-[#111114] text-zinc-400 border-white/[0.08] hover:text-zinc-200'
+                  ? 'bg-zinc-200 text-zinc-950 border-white/25 font-medium'
+                  : 'bg-[#111114] text-zinc-300 border-white/[0.08] hover:text-white'
               }`}
             >
               <SlidersHorizontal className="w-2.5 h-2.5" />
+              <span>Кастомизация</span>
             </button>
           </div>
 
@@ -920,17 +1053,18 @@ export const App: React.FC = () => {
                 <Sparkles className="w-3 h-3" />
                 <span>Живой ASCII-фон</span>
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-2 gap-1">
                 {(
                   [
-                    ['mix', 'Микс'],
-                    ['space', 'Космос'],
-                    ['mountains', 'Горы'],
-                    ['city', 'Мегаполис'],
-                    ['eye', 'Око'],
-                    ['dna', 'ДНК'],
-                    ['canyon', 'Каньон'],
-                    ['flow', 'Поток'],
+                    ['mix', 'Микс (Автосмена)'],
+                    ['money', 'Капитал / Бабки'],
+                    ['space', 'Космос (Сатурн)'],
+                    ['mountains', 'Горный хребет'],
+                    ['city', 'Ночной мегаполис'],
+                    ['eye', 'Кибер-око'],
+                    ['dna', 'Спираль ДНК'],
+                    ['canyon', 'Шоссе в каньоне'],
+                    ['flow', 'Цифровой поток'],
                     ['off', 'Выкл'],
                   ] as [AsciiBackdropMode, string][]
                 ).map(([mId, mLabel]) => {
@@ -943,7 +1077,7 @@ export const App: React.FC = () => {
                         sound.play('toggleOn')
                         updateVisualSettings({ asciiMode: mId })
                       }}
-                      className={`py-1 px-1.5 rounded-lg text-[10px] font-medium border transition-colors ${
+                      className={`py-1 px-1.5 rounded-lg text-[10px] font-medium border transition-colors truncate ${
                         active
                           ? 'bg-zinc-100 text-zinc-950 border-white/25'
                           : 'bg-[#09090B] text-zinc-400 border-white/[0.07] hover:text-zinc-200'
@@ -953,6 +1087,60 @@ export const App: React.FC = () => {
                     </button>
                   )
                 })}
+              </div>
+              <label className="flex items-center justify-between pt-1 text-[10.5px] text-zinc-400 cursor-pointer">
+                <span>Закрепить один фон</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(visualSettings.asciiPinned)}
+                  onChange={(e) => {
+                    sound.play(e.target.checked ? 'toggleOn' : 'toggleOff')
+                    updateVisualSettings({ asciiPinned: e.target.checked })
+                  }}
+                  className="accent-zinc-100"
+                />
+              </label>
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+              <div className="flex items-center justify-between text-[10.5px] text-zinc-300">
+                <span className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
+                  Паутина и Хоткей
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRecordingKeybind((v) => !v)}
+                  className={`px-2 py-0.5 rounded font-mono-num text-[10px] border ${
+                    recordingKeybind
+                      ? 'bg-zinc-100 text-zinc-950 border-white/30'
+                      : 'bg-[#09090B] text-zinc-300 border-white/10'
+                  }`}
+                >
+                  {recordingKeybind ? 'Нажми клавиши...' : paletteKeybind}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    tidyWebTree()
+                    setVisualPopoverOpen(false)
+                  }}
+                  className="py-1.5 px-2 rounded-lg bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-[10.5px] text-zinc-200 font-medium"
+                >
+                  Причесать паутину
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playClick()
+                    setConfirmClearWeb(true)
+                    setVisualPopoverOpen(false)
+                  }}
+                  className="py-1.5 px-2 rounded-lg bg-[#18181B] hover:bg-rose-500/20 border border-white/10 text-[10.5px] text-rose-300"
+                >
+                  Очистить паутину
+                </button>
               </div>
             </div>
 
@@ -1040,7 +1228,8 @@ export const App: React.FC = () => {
                 ['warmer', 'TikTok Warmer Pro', -230, 60],
                 ['media', 'Media Downloader', -230, 185],
                 ['markets', 'Markets & Converter', 1030, 440],
-                ['vault', 'Quick Vault & Clipboard', 420, 480],
+                ['vault', 'Буфер и Сниппеты', 420, 480],
+                ['browser', 'Тёмный браузер', 380, 420],
                 ['launcher', 'Workspace Launcher', 420, 40],
                 ['focus', 'Focus & Ambient', 420, 560],
                 ['uptime', 'Uptime Monitor', 420, -40],
@@ -1103,6 +1292,7 @@ export const App: React.FC = () => {
           onAddNodeAt={handleAddNodeAt}
           onNotify={(txt) => showToast(txt)}
           asciiMode={visualSettings.asciiMode}
+          asciiPinned={Boolean(visualSettings.asciiPinned)}
           userName={user.full_name}
           initialWeeklyReview={weeklyData}
           onCloseWeeklyBranch={closeWeeklyBranch}
@@ -1148,6 +1338,46 @@ export const App: React.FC = () => {
         onApply={handleApplyUpdate}
         onDismiss={() => setUpdateInfo(null)}
       />
+
+      {confirmClearWeb && (
+        <div
+          onClick={() => setConfirmClearWeb(false)}
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-[#111114] border border-white/[0.12] p-5 space-y-4 shadow-2xl"
+          >
+            <div className="text-sm font-semibold text-zinc-100">Очистить паутину?</div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Все дополнительные ветки и узлы будут удалены, останется только центральный хаб HQ WORK.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClearWeb(false)}
+                className="h-8 px-3 rounded-lg bg-[#18181B] border border-white/10 text-xs text-zinc-300 hover:text-white"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sound.play('wireDisconnect')
+                  const rootOnly = nodes.filter((n) => n.kind === 'root')
+                  handleNodesChange(rootOnly.length ? rootOnly : buildDefaultNodes([]))
+                  handleEdgesChange([])
+                  setConfirmClearWeb(false)
+                  showToast('Паутина очищена')
+                }}
+                className="h-8 px-3.5 rounded-lg bg-rose-500/90 hover:bg-rose-500 text-white text-xs font-medium"
+              >
+                Очистить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ToastBar toast={toast} onDismiss={() => setToast(null)} />
     </div>

@@ -1,6 +1,7 @@
 import asyncio
 import ctypes
 import os
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -61,6 +62,22 @@ class VaultSnippetRequest(BaseModel):
     pinned: bool = True
 
 
+SECRET_PATTERNS = [
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z\-_]{25,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    re.compile(r"(?:password|passwd|secret|api_key|token)\s*[:=]\s*\S+", re.IGNORECASE),
+]
+
+
+def _is_sensitive_clipboard(text: str) -> bool:
+    for pat in SECRET_PATTERNS:
+        if pat.search(text):
+            return True
+    return False
+
+
 class ClipboardWatcher:
     def __init__(self) -> None:
         self._last_text = ""
@@ -76,7 +93,7 @@ class ClipboardWatcher:
                 txt = await asyncio.to_thread(read_windows_clipboard)
                 if txt:
                     clean = txt.strip()
-                    if clean and len(clean) <= 4000 and clean != self._last_text:
+                    if clean and len(clean) <= 4000 and clean != self._last_text and not _is_sensitive_clipboard(clean):
                         self._last_text = clean
                         existing = db.fetchone("SELECT id FROM vault_items WHERE text = ? AND pinned = 0", (clean,))
                         if existing:

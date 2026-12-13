@@ -15,6 +15,13 @@ export const MarketsNodeCard: React.FC<MarketsNodeCardProps> = ({ node, onDelete
   const [rates, setRates] = useState<MarketRates | null>(null)
   const [amount, setAmount] = useState('100')
   const [baseCode, setBaseCode] = useState('USD')
+  const [promoIdx, setPromoIdx] = useState(0)
+  const [promoCollapsed, setPromoCollapsed] = useState(false)
+
+  useEffect(() => {
+    const t = setInterval(() => setPromoIdx((i) => (i + 1) % 2), 25000)
+    return () => clearInterval(t)
+  }, [])
 
   const loadRates = () => {
     apiRequest<MarketRates>('/api/markets/rates')
@@ -135,6 +142,45 @@ export const MarketsNodeCard: React.FC<MarketsNodeCardProps> = ({ node, onDelete
               </div>
             ))}
         </div>
+      </div>
+
+      {/* Native OBHOD PAY Promo */}
+      <div className="bg-[#09090B] border border-white/[0.08] rounded-lg px-2.5 py-2 space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="font-mono-num text-[9px] tracking-wider uppercase text-zinc-500">
+            OBHOD PAY · PARTNER
+          </span>
+          <button
+            type="button"
+            onClick={() => setPromoCollapsed((v) => !v)}
+            className="text-[9.5px] text-zinc-500 hover:text-zinc-300"
+          >
+            {promoCollapsed ? 'Развернуть' : 'Свернуть'}
+          </button>
+        </div>
+        {!promoCollapsed && (
+          <button
+            type="button"
+            onClick={() => {
+              const url = promoIdx === 0 ? 'https://t.me/obhodpaybot' : 'https://t.me/obhodpay'
+              if (window.hqElectron?.openExternal) window.hqElectron.openExternal(url)
+              else window.open(url, '_blank')
+            }}
+            className="w-full text-left text-[10.5px] text-zinc-300 hover:text-white leading-snug"
+          >
+            {promoIdx === 0 ? (
+              <>
+                Оплата зарубежных сервисов, ChatGPT, Spotify и пополнение Steam без лишних комиссий —{' '}
+                <span className="font-semibold text-zinc-100">OBHOD PAY</span> (@obhodpaybot)
+              </>
+            ) : (
+              <>
+                Актуальные курсы, новости и раздачи бонусов в нашем Telegram-канале —{' '}
+                <span className="font-semibold text-zinc-100">@obhodpay</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       <div className="flex justify-end">

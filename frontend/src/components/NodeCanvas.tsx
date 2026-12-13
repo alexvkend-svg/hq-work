@@ -16,6 +16,11 @@ import {
   Layers,
   ChevronRight,
   ChevronDown,
+  Globe,
+  Compass,
+  Pencil,
+  Trash2,
+  X,
   LocateFixed,
   Unlink,
   CalendarRange,
@@ -48,10 +53,11 @@ import { UptimeNodeCard } from './nodes/UptimeNodeCard'
 import { CustomNodeCard } from './nodes/CustomNodeCard'
 import { WeeklyBranchNodeCard } from './nodes/WeeklyBranchNodeCard'
 import { SettingsBranchNodeCard } from './nodes/SettingsBranchNodeCard'
+import { DarkBrowserNodeCard } from './nodes/DarkBrowserNodeCard'
 import { sound } from '../services/sound'
 
 type Side = 'top' | 'right' | 'bottom' | 'left'
-type ResizeEdge = 'e' | 's' | 'se'
+type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
 
 interface NodeSize {
   w: number
@@ -92,6 +98,7 @@ interface NodeCanvasProps {
   onAddNodeAt: (kind: NodeKind, worldX: number, worldY: number) => void
   onNotify: (text: string) => void
   asciiMode?: AsciiBackdropMode
+  asciiPinned?: boolean
   userName?: string
   initialWeeklyReview?: WeeklyReview | null
   onCloseWeeklyBranch?: (nodeId: string) => void
@@ -109,6 +116,7 @@ const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
   'lyric-workspace': <Film className="w-3.5 h-3.5 text-zinc-100" />,
   'weekly-branch': <CalendarRange className="w-3.5 h-3.5 text-zinc-100" />,
   'settings-branch': <Settings className="w-3.5 h-3.5 text-zinc-100" />,
+  browser: <Globe className="w-3.5 h-3.5 text-zinc-200" />,
   ai: <Sparkles className="w-3.5 h-3.5 text-zinc-200" />,
   markets: <TrendingUp className="w-3.5 h-3.5 text-zinc-300" />,
   media: <Download className="w-3.5 h-3.5 text-zinc-300" />,
@@ -127,6 +135,7 @@ function getMinBounds(node: WorkspaceNode): { minW: number; minH: number } {
   if (node.kind === 'lyric-workspace') return { minW: 480, minH: 420 }
   if (node.kind === 'weekly-branch') return { minW: 480, minH: 380 }
   if (node.kind === 'settings-branch') return { minW: 380, minH: 360 }
+  if (node.kind === 'browser') return { minW: 340, minH: 260 }
   if (node.kind === 'ai') return { minW: 280, minH: 260 }
   if (node.kind === 'radar') return { minW: 290, minH: 230 }
   if (node.kind === 'warmer') return { minW: 270, minH: 220 }
@@ -140,6 +149,7 @@ const DEFAULT_WIDTH = (node: WorkspaceNode) => {
   if (node.kind === 'lyric-workspace') return 880
   if (node.kind === 'weekly-branch') return 640
   if (node.kind === 'settings-branch') return 500
+  if (node.kind === 'browser') return 520
   return node.expanded ? 344 : 232
 }
 
@@ -149,6 +159,7 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.kind === 'lyric-workspace') return 520
   if (node.kind === 'weekly-branch') return 500
   if (node.kind === 'settings-branch') return 480
+  if (node.kind === 'browser') return 400
   return 52
 }
 
@@ -229,6 +240,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   onAddNodeAt,
   onNotify,
   asciiMode = 'mix',
+  asciiPinned = false,
   userName = '',
   initialWeeklyReview,
   onCloseWeeklyBranch,
@@ -256,9 +268,19 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     edge: ResizeEdge
     sx: number
     sy: number
+    ox: number
+    oy: number
     ow: number
     oh: number
   } | null>(null)
+  const [nodeCtxMenu, setNodeCtxMenu] = useState<{
+    nodeId: string
+    screenX: number
+    screenY: number
+  } | null>(null)
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null)
+  const [editingTitle, setEditingTitle] = useState('')
+  const [confirmDeleteNode, setConfirmDeleteNode] = useState<WorkspaceNode | null>(null)
 
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [focusedId, setFocusedId] = useState<string | null>(null)
@@ -310,19 +332,43 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!selectedEdge) return
       const tag = (e.target as HTMLElement)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (selectedEdge && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault()
-        sound.playClick()
+        sound.play('wireDisconnect')
         onDisconnectEdge(selectedEdge.source, selectedEdge.target)
         setSelectedEdge(null)
+        return
+      }
+      if (['0', '1', '2', '3', '4', '5'].includes(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey && containerRef.current) {
+        let target: WorkspaceNode | undefined
+        if (e.key === '0') target = nodes.find((n) => n.kind === 'root')
+        else if (e.key === '1') target = nodes.find((n) => n.id === 'branch-content' || n.kind === 'warmer' || n.kind === 'lyric')
+        else if (e.key === '2') target = nodes.find((n) => n.id === 'branch-orders' || n.kind === 'radar')
+        else if (e.key === '3') target = nodes.find((n) => n.kind === 'ai')
+        else if (e.key === '4') target = nodes.find((n) => n.kind === 'markets')
+        else if (e.key === '5') target = nodes.find((n) => n.kind === 'vault' || n.kind === 'browser' || n.kind === 'note')
+        if (!target) return
+        e.preventDefault()
+        sound.play('branchOpen')
+        const rect = containerRef.current.getBoundingClientRect()
+        const nw = DEFAULT_WIDTH(target)
+        const nh = DEFAULT_HEIGHT(target)
+        const z = 0.92
+        animateCameraTo(
+          {
+            x: Math.round(rect.width / 2 - (target.x + nw / 2) * z),
+            y: Math.round(rect.height / 2 - (target.y + nh / 2) * z),
+          },
+          z,
+          480,
+        )
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedEdge, onDisconnectEdge])
+  }, [selectedEdge, onDisconnectEdge, nodes])
 
   useEffect(() => {
     const ro = new ResizeObserver((entries) => {
@@ -472,18 +518,33 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
       const target = nodes.find((n) => n.id === resizing.id)
       if (!target) return
       const { minW, minH } = getMinBounds(target)
-      const nextW =
-        resizing.edge === 'e' || resizing.edge === 'se'
-          ? Math.max(minW, Math.round(resizing.ow + dx))
-          : (target.width ?? resizing.ow)
-      const nextH =
-        resizing.edge === 's' || resizing.edge === 'se'
-          ? Math.max(minH, Math.round(resizing.oh + dy))
-          : (target.height ?? (target.expanded ? resizing.oh : undefined))
+      const edge = resizing.edge
+
+      let nextX = target.x
+      let nextY = target.y
+      let nextW = target.width ?? resizing.ow
+      let nextH = target.height ?? resizing.oh
+
+      if (edge.includes('e')) {
+        nextW = Math.max(minW, Math.round(resizing.ow + dx))
+      }
+      if (edge.includes('s')) {
+        nextH = Math.max(minH, Math.round(resizing.oh + dy))
+      }
+      if (edge.includes('w')) {
+        const rawW = Math.round(resizing.ow - dx)
+        nextW = Math.max(minW, rawW)
+        nextX = Math.round(resizing.ox + (resizing.ow - nextW))
+      }
+      if (edge.includes('n')) {
+        const rawH = Math.round(resizing.oh - dy)
+        nextH = Math.max(minH, rawH)
+        nextY = Math.round(resizing.oy + (resizing.oh - nextH))
+      }
 
       onNodesChange(
         nodes.map((n) =>
-          n.id === resizing.id ? { ...n, width: nextW, height: nextH } : n,
+          n.id === resizing.id ? { ...n, x: nextX, y: nextY, width: nextW, height: nextH } : n,
         ),
       )
       return
@@ -556,7 +617,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     const mouseX = e.clientX - rect.left
     const mouseY = e.clientY - rect.top
     const factor = e.deltaY < 0 ? 1.09 : 0.91
-    const nextZoom = Math.min(2.0, Math.max(0.35, zoom * factor))
+    const nextZoom = Math.min(2.5, Math.max(0.04, zoom * factor))
     const scaleRatio = nextZoom / zoom
     setPan({
       x: mouseX - (mouseX - pan.x) * scaleRatio,
@@ -615,8 +676,19 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   }
 
   const deleteNode = (id: string) => {
-    onNodesChange(nodes.filter((n) => n.id !== id))
-    onEdgesChange(edges.filter((e) => e.source !== id && e.target !== id))
+    const toRemove = new Set<string>([id])
+    let added = true
+    while (added) {
+      added = false
+      for (const n of nodes) {
+        if (n.parentId && toRemove.has(n.parentId) && !toRemove.has(n.id)) {
+          toRemove.add(n.id)
+          added = true
+        }
+      }
+    }
+    onNodesChange(nodes.filter((n) => !toRemove.has(n.id)))
+    onEdgesChange(edges.filter((e) => !toRemove.has(e.source) && !toRemove.has(e.target)))
   }
 
   return (
@@ -640,7 +712,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           : undefined
       }
     >
-      <AsciiCanvasBackdrop mode={asciiMode} />
+      <AsciiCanvasBackdrop mode={asciiMode} pinned={asciiPinned} />
       <div
         className="absolute z-10 top-0 left-0 origin-top-left"
         style={{
@@ -706,10 +778,16 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   strokeWidth={isSelected || isWarmerRunningEdge ? 1.5 : 1}
                   className="pointer-events-none"
                 />
-                {(active || isWarmerRunningEdge) && !isSelected && (
+                {!isSelected && (
                   <circle
                     r="1.9"
-                    fill={isWarmerRunningEdge ? 'rgba(52, 211, 153, 0.95)' : 'rgba(255, 255, 255, 0.85)'}
+                    fill={
+                      isWarmerRunningEdge
+                        ? 'rgba(52, 211, 153, 0.95)'
+                        : active
+                        ? 'rgba(255, 255, 255, 0.85)'
+                        : 'rgba(255, 255, 255, 0.42)'
+                    }
                     className="pointer-events-none"
                   >
                     <animateMotion dur="2.6s" repeatCount="indefinite" path={edge.pathD} />
@@ -815,8 +893,17 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               }}
               onMouseEnter={() => setHoveredId(node.id)}
               onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
+              onContextMenu={(e) => {
+                if (isRoot) return
+                e.preventDefault()
+                e.stopPropagation()
+                setCtxMenu(null)
+                setEdgeCtxMenu(null)
+                setNodeCtxMenu({ nodeId: node.id, screenX: e.clientX, screenY: e.clientY })
+              }}
               onPointerDown={(e) => {
                 e.stopPropagation()
+                setNodeCtxMenu(null)
                 setFocusedId(node.id)
                 if (e.button !== 0) return
                 setDraggingId(node.id)
@@ -864,13 +951,13 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
               {/* Inner animated content wrapper (keeps outer node x/y transform 100% synced with SVG edges) */}
               <motion.div
-                initial={isRoot ? false : { opacity: 0, scale: 0.94 }}
+                initial={isRoot ? false : { opacity: 0, scale: 0.88 }}
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{
                   type: 'spring',
                   stiffness: 360,
                   damping: 28,
-                  delay: isRoot ? 0 : Math.min(idx * 0.045, 0.24),
+                  delay: isRoot ? 0 : 0.16 + Math.min(idx * 0.045, 0.24),
                 }}
                 className="flex flex-col flex-1 min-h-0"
               >
@@ -888,16 +975,45 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 <div className="relative z-10 flex items-center gap-2.5 min-w-0">
                   <div className="shrink-0">{NODE_ICONS[node.kind]}</div>
                   <div className="min-w-0">
-                    <div
-                      className={`font-medium tracking-tight truncate ${
-                        isRoot ? 'text-sm font-semibold text-white' : 'text-xs text-zinc-100'
-                      }`}
-                    >
-                      {node.title}
-                    </div>
-                    {node.subtitle && (
+                    {editingNodeId === node.id ? (
+                      <input
+                        autoFocus
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                        onBlur={() => {
+                          const clean = editingTitle.trim()
+                          if (clean) {
+                            onNodesChange(nodes.map((n) => (n.id === node.id ? { ...n, title: clean } : n)))
+                          }
+                          setEditingNodeId(null)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            const clean = editingTitle.trim()
+                            if (clean) {
+                              onNodesChange(nodes.map((n) => (n.id === node.id ? { ...n, title: clean } : n)))
+                            }
+                            setEditingNodeId(null)
+                          } else if (e.key === 'Escape') {
+                            setEditingNodeId(null)
+                          }
+                        }}
+                        className="bg-[#09090B] border border-white/25 rounded px-1.5 py-0.5 text-xs text-white focus:outline-none w-36"
+                      />
+                    ) : (
+                      <div
+                        className={`font-medium tracking-tight truncate ${
+                          isRoot ? 'text-sm font-semibold text-white' : 'text-xs text-zinc-100'
+                        }`}
+                      >
+                        {node.title}
+                      </div>
+                    )}
+                    {(node.subtitle || isRoot) && (
                       <div className="font-mono-num text-[10px] text-zinc-500 truncate">
-                        {node.subtitle}
+                        {isRoot ? 'by OBHOD team' : node.subtitle}
                       </div>
                     )}
                   </div>
@@ -935,6 +1051,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 >
                   {node.kind === 'radar' && (
                     <RadarNodeCard
+                      countryFilter={node.countryFilter}
                       orders={radarOrders}
                       sources={radarSources}
                       onOrdersUpdate={onRadarUpdate}
@@ -1022,6 +1139,15 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                       onDelete={deleteNode}
                     />
                   )}
+                  {node.kind === 'browser' && (
+                    <DarkBrowserNodeCard
+                      node={node}
+                      onChange={(updated) =>
+                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                      }
+                      onDelete={deleteNode}
+                    />
+                  )}
                   {(node.kind === 'project' || node.kind === 'note') && (
                     <CustomNodeCard
                       node={node}
@@ -1035,72 +1161,180 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               )}
               </motion.div>
 
-              {/* 3-Edge Interactive Resize Handles (Right, Bottom, Bottom-Right Corner) */}
+              {/* 8-Way Interactive Resize Handles (4 Edges 8px + 4 Corners 12x12px) */}
               {!isRoot && !isBranch && (
                 <>
-                  <div
-                    onPointerDown={(e) => {
-                      e.stopPropagation()
-                      setFocusedId(node.id)
-                      if (e.button !== 0) return
-                      const sz = nodeSizes[node.id]
-                      setResizing({
-                        id: node.id,
-                        edge: 'e',
-                        sx: e.clientX,
-                        sy: e.clientY,
-                        ow: sz?.w || DEFAULT_WIDTH(node),
-                        oh: sz?.h || DEFAULT_HEIGHT(node),
-                      })
-                    }}
-                    className="absolute -right-1 top-2 bottom-3 w-2.5 cursor-ew-resize z-20"
-                  />
-                  { (node.expanded || isSpecialBranch) && (
-                    <>
-                      <div
-                        onPointerDown={(e) => {
-                          e.stopPropagation()
-                          setFocusedId(node.id)
-                          if (e.button !== 0) return
-                          const sz = nodeSizes[node.id]
-                          setResizing({
-                            id: node.id,
-                            edge: 's',
-                            sx: e.clientX,
-                            sy: e.clientY,
-                            ow: sz?.w || DEFAULT_WIDTH(node),
-                            oh: sz?.h || DEFAULT_HEIGHT(node),
-                          })
-                        }}
-                        className="absolute -bottom-1 left-2 right-3 h-2.5 cursor-ns-resize z-20"
-                      />
-                      <div
-                        onPointerDown={(e) => {
-                          e.stopPropagation()
-                          setFocusedId(node.id)
-                          if (e.button !== 0) return
-                          const sz = nodeSizes[node.id]
-                          setResizing({
-                            id: node.id,
-                            edge: 'se',
-                            sx: e.clientX,
-                            sy: e.clientY,
-                            ow: sz?.w || DEFAULT_WIDTH(node),
-                            oh: sz?.h || DEFAULT_HEIGHT(node),
-                          })
-                        }}
-                        className="absolute -right-1 -bottom-1 w-4 h-4 cursor-nwse-resize z-30 flex items-end justify-end p-1 opacity-0 group-hover/node:opacity-100 transition-opacity"
-                      >
-                        <span className="w-2 h-2 border-r-[1.5px] border-b-[1.5px] border-white/40 rounded-br-[2px]" />
-                      </div>
-                    </>
-                  )}
+                  {(
+                    [
+                      ['e', 'top-2 bottom-2 -right-1 w-2 cursor-ew-resize'],
+                      ['w', 'top-2 bottom-2 -left-1 w-2 cursor-ew-resize'],
+                      ...(node.expanded || isSpecialBranch
+                        ? ([
+                            ['s', 'left-2 right-2 -bottom-1 h-2 cursor-ns-resize'],
+                            ['n', 'left-2 right-2 -top-1 h-2 cursor-ns-resize'],
+                            ['nw', '-left-1 -top-1 w-3 h-3 cursor-nwse-resize'],
+                            ['ne', '-right-1 -top-1 w-3 h-3 cursor-nesw-resize'],
+                            ['sw', '-left-1 -bottom-1 w-3 h-3 cursor-nesw-resize'],
+                            ['se', '-right-1 -bottom-1 w-3 h-3 cursor-nwse-resize'],
+                          ] as const)
+                        : []),
+                    ] as const
+                  ).map(([edgeKey, cls]) => (
+                    <div
+                      key={edgeKey}
+                      onPointerDown={(e) => {
+                        e.stopPropagation()
+                        setFocusedId(node.id)
+                        if (e.button !== 0) return
+                        const sz = nodeSizes[node.id]
+                        setResizing({
+                          id: node.id,
+                          edge: edgeKey,
+                          sx: e.clientX,
+                          sy: e.clientY,
+                          ox: node.x,
+                          oy: node.y,
+                          ow: sz?.w || DEFAULT_WIDTH(node),
+                          oh: sz?.h || DEFAULT_HEIGHT(node),
+                        })
+                      }}
+                      className={`absolute z-30 ${cls}`}
+                    />
+                  ))}
                 </>
               )}
             </div>
           )
         })}
       </div>
+
+      {/* Return Compass Pill when zoomed far out (<22%) or HQ WORK is offscreen */}
+      {(() => {
+        const rootNode = nodes.find((n) => n.kind === 'root')
+        if (!rootNode) return null
+        const vw = containerRef.current?.clientWidth || window.innerWidth
+        const vh = containerRef.current?.clientHeight || window.innerHeight
+        const rcx = pan.x + (rootNode.x + 105) * zoom
+        const rcy = pan.y + (rootNode.y + 34) * zoom
+        const offscreen = rcx < -40 || rcx > vw + 40 || rcy < -40 || rcy > vh + 40
+        if (zoom >= 0.22 && !offscreen) return null
+        const angleDeg = (Math.atan2(rcy - vh / 2, rcx - vw / 2) * 180) / Math.PI + 90
+        return (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[#111114]/92 border border-white/[0.14] px-3.5 py-1.5 shadow-2xl flex items-center gap-2.5 text-xs"
+          >
+            <Compass
+              className="w-4 h-4 text-zinc-200 transition-transform duration-150"
+              style={{ transform: `rotate(${Math.round(angleDeg)}deg)` }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                sound.play('branchOpen')
+                animateCameraTo(
+                  {
+                    x: Math.round(vw / 2 - (rootNode.x + 105) * 0.88),
+                    y: Math.round(vh / 2 - (rootNode.y + 34) * 0.88),
+                  },
+                  0.88,
+                  520,
+                )
+              }}
+              className="text-zinc-100 hover:text-white font-medium"
+            >
+              Вернуться к паутине
+            </button>
+          </div>
+        )
+      })()}
+
+      {/* Node Right-Click Context Menu (Rename / Delete) */}
+      {nodeCtxMenu && (() => {
+        const target = nodes.find((n) => n.id === nodeCtxMenu.nodeId)
+        if (!target) return null
+        return (
+          <div
+            style={{ left: nodeCtxMenu.screenX, top: nodeCtxMenu.screenY }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="fixed z-50 w-44 rounded-xl bg-[#111114]/95 border border-white/[0.12] p-1 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                sound.playClick()
+                setEditingNodeId(target.id)
+                setEditingTitle(target.title)
+                setNodeCtxMenu(null)
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-[#18181B] flex items-center gap-2"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Переименовать
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sound.playClick()
+                setConfirmDeleteNode(target)
+                setNodeCtxMenu(null)
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-500/15 flex items-center gap-2"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Удалить
+            </button>
+          </div>
+        )
+      })()}
+
+      {/* Delete Confirmation Modal */}
+      {confirmDeleteNode && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setConfirmDeleteNode(null)}
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-[#111114] border border-white/[0.12] p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-sm font-semibold text-zinc-100">Подтверждение удаления</div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteNode(null)}
+                className="text-zinc-500 hover:text-zinc-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Удалить узел «{confirmDeleteNode.title}» и его дочерние ветки?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteNode(null)}
+                className="h-8 px-3 rounded-lg bg-[#18181B] border border-white/10 text-xs text-zinc-300 hover:text-white"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sound.play('wireDisconnect')
+                  deleteNode(confirmDeleteNode.id)
+                  setConfirmDeleteNode(null)
+                }}
+                className="h-8 px-3.5 rounded-lg bg-rose-500/90 hover:bg-rose-500 text-white text-xs font-medium"
+              >
+                Удалить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {edgeCtxMenu && (
         <div
@@ -1140,7 +1374,8 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               ['warmer', 'TikTok Warmer Pro'],
               ['media', 'Media Downloader'],
               ['markets', 'Markets & Converter'],
-              ['vault', 'Quick Vault & Clipboard'],
+              ['vault', 'Буфер и Сниппеты'],
+              ['browser', 'Тёмный браузер'],
               ['launcher', 'Workspace Launcher'],
               ['focus', 'Focus & Ambient'],
               ['uptime', 'Uptime Monitor'],
@@ -1164,15 +1399,63 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
         </div>
       )}
 
+      {/* Semi-transparent Graphite MiniMap + Zoom Controls */}
       <div
-        className="absolute bottom-4 right-4 flex items-center gap-2 z-20"
+        className="absolute bottom-4 right-4 flex flex-col items-end gap-2 z-20"
         onPointerDown={(e) => e.stopPropagation()}
       >
+        <div
+          onClick={(e) => {
+            if (!containerRef.current) return
+            const rect = e.currentTarget.getBoundingClientRect()
+            const minX = -450
+            const minY = -250
+            const spanW = 1900
+            const spanH = 1200
+            const wx = minX + ((e.clientX - rect.left) / rect.width) * spanW
+            const wy = minY + ((e.clientY - rect.top) / rect.height) * spanH
+            const vw = containerRef.current.clientWidth
+            const vh = containerRef.current.clientHeight
+            animateCameraTo({ x: Math.round(vw / 2 - wx * zoom), y: Math.round(vh / 2 - wy * zoom) }, zoom, 320)
+          }}
+          title="Мини-карта паутины (клик для перелёта · 0-5 хоткеи)"
+          className="w-40 h-24 rounded-xl bg-[#111114]/75 border border-white/[0.1] overflow-hidden cursor-pointer shadow-lg relative"
+        >
+          <svg viewBox="-450 -250 1900 1200" className="w-full h-full">
+            {visibleNodes.map((n) => (
+              <rect
+                key={n.id}
+                x={n.x}
+                y={n.y}
+                width={DEFAULT_WIDTH(n)}
+                height={Math.max(46, DEFAULT_HEIGHT(n))}
+                rx={12}
+                fill={n.kind === 'root' ? 'rgba(244,244,245,0.8)' : 'rgba(161,161,170,0.35)'}
+              />
+            ))}
+            {(() => {
+              const vw = containerRef.current?.clientWidth || 1440
+              const vh = containerRef.current?.clientHeight || 900
+              return (
+                <rect
+                  x={-pan.x / zoom}
+                  y={-pan.y / zoom}
+                  width={vw / zoom}
+                  height={vh / zoom}
+                  fill="none"
+                  stroke="rgba(255,255,255,0.45)"
+                  strokeWidth={18}
+                />
+              )
+            })()}
+          </svg>
+        </div>
+
         <button
           type="button"
           onClick={resetCameraManual}
-          title="Центрировать полотно вручную"
-          className="h-8 px-2.5 rounded-lg bg-[#111114]/90 backdrop-blur-md hover:bg-[#18181B] border border-white/10 text-xs text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-1.5"
+          title="Центрировать полотно вручную (Клавиша 0)"
+          className="h-8 px-2.5 rounded-lg bg-[#111114]/90 hover:bg-[#18181B] border border-white/10 text-xs text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-1.5"
         >
           <LocateFixed className="w-3.5 h-3.5" />
           <span className="font-mono-num">{Math.round(zoom * 100)}%</span>

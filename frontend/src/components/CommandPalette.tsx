@@ -27,11 +27,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const actions = [
     { id: 'act:weekly', label: 'Открыть «Итоги недели»', hint: 'Review' },
+    { id: 'act:add-browser', label: 'Добавить узел: Тёмный браузер', hint: 'Node' },
+    { id: 'act:add-vault', label: 'Добавить узел: Буфер и Сниппеты', hint: 'Node' },
     { id: 'act:add-ai', label: 'Добавить узел: AI Workspace', hint: 'Node' },
     { id: 'act:add-markets', label: 'Добавить узел: Курсы и Крипта', hint: 'Node' },
     { id: 'act:add-launcher', label: 'Добавить узел: Запуск сцен ПК', hint: 'Node' },
     { id: 'act:add-note', label: 'Добавить узел: Заметка / Чеклист', hint: 'Node' },
-    { id: 'act:warmer', label: 'TikTok Warmer: Старт / Стоп CDP', hint: 'Warmer' },
+    { id: 'act:tidy-tree', label: 'Причесать паутину (4-сторонний Tree Layout)', hint: 'Layout' },
+    { id: 'act:ascii-money', label: 'Сменить фон: Капитал / Бабки', hint: 'Theme' },
+    { id: 'act:customize', label: 'Открыть меню «Кастомизация»', hint: 'Style' },
+    { id: 'act:warmer', label: 'TikTok Warmer: Старт / Стоп', hint: 'Warmer' },
     { id: 'act:settings', label: 'Открыть Настройки (AI / Телеметрия)', hint: 'Config' },
   ]
 

@@ -16,6 +16,7 @@ const NICHES = [
 ]
 
 interface RadarNodeCardProps {
+  countryFilter?: string
   orders: RadarOrder[]
   sources: RadarSourceStatus[]
   onOrdersUpdate: (orders: RadarOrder[], sources: RadarSourceStatus[]) => void
@@ -23,20 +24,24 @@ interface RadarNodeCardProps {
 }
 
 export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
+  countryFilter,
   orders,
   sources,
   onOrdersUpdate,
   onSendOrderToAI,
 }) => {
+  const storageKey = countryFilter ? `hq_radar_filters_${countryFilter}` : 'hq_radar_filters'
   const savedFilters = (() => {
     try {
-      return JSON.parse(localStorage.getItem('hq_radar_filters') || '{}')
+      return JSON.parse(localStorage.getItem(storageKey) || '{}')
     } catch {
       return {}
     }
   })()
 
-  const [countries, setCountries] = useState<string[]>(savedFilters.countries || ['KZ', 'RU', 'BY', 'UA'])
+  const [countries, setCountries] = useState<string[]>(
+    countryFilter ? [countryFilter] : savedFilters.countries || ['KZ', 'RU', 'BY', 'UA'],
+  )
   const [niches, setNiches] = useState<string[]>(savedFilters.niches || ['sites', 'bots', 'scripts'])
   const [keywords, setKeywords] = useState<string>(savedFilters.keywords || '')
   const [stopWords, setStopWords] = useState<string>(savedFilters.stopWords || '')
@@ -216,17 +221,23 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
         </div>
       )}
 
-      {/* Staggered Orders Feed (4 visible items, wheel-scrollable) */}
+      {/* Staggered Orders Feed (wheel-scrollable) */}
       <div
         onWheel={(e) => e.stopPropagation()}
-        className="nowheel max-h-[296px] overflow-y-auto space-y-1.5 pr-1"
+        className="nowheel flex-1 min-h-[140px] max-h-[296px] overflow-y-auto space-y-1.5 pr-1"
       >
-        {orders.length === 0 ? (
-          <div className="text-[11px] text-zinc-600 text-center py-4 border border-dashed border-white/[0.07] rounded-lg">
-            Нажми «Скан» для поиска заказов
-          </div>
-        ) : (
-          orders.slice(0, 20).map((ord, idx) => (
+        {(() => {
+          const visibleOrders = countryFilter
+            ? orders.filter((o) => o.country === countryFilter)
+            : orders
+          if (visibleOrders.length === 0) {
+            return (
+              <div className="text-[11px] text-zinc-600 text-center py-4 border border-dashed border-white/[0.07] rounded-lg">
+                Нажми «Скан» для поиска онлайн-заказов
+              </div>
+            )
+          }
+          return visibleOrders.slice(0, 20).map((ord, idx) => (
             <motion.div
               key={ord.id}
               initial={{ opacity: 0, y: 6 }}
@@ -252,7 +263,10 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
                 </button>
               </div>
               <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-white/[0.05]">
-                <span className="font-mono-num text-[9.5px] text-zinc-500">
+                <span className="font-mono-num text-[9.5px] text-zinc-500 inline-flex items-center gap-1.5">
+                  <span className="px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[8.5px]">
+                    ONLINE
+                  </span>
                   {ord.country} · {ord.source} · <span className="text-zinc-300">{ord.budget}</span>
                 </span>
                 <motion.button
@@ -268,7 +282,7 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
               </div>
             </motion.div>
           ))
-        )}
+        })()}
       </div>
     </div>
   )

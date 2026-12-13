@@ -82,7 +82,7 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
     )
   }
 
-  // Branch 2: Заказы (Top-Right)
+  // Branch 2: Заказы (Top-Right — 4 отдельных ветки по странам)
   if (enabledModules.includes('orders')) {
     nodes.push(
       {
@@ -90,19 +90,53 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         parentId: 'root',
         kind: 'branch',
         title: 'Заказы',
-        subtitle: 'СНГ Биржи & TG',
+        subtitle: 'Только онлайн · СНГ',
         x: 680,
         y: 65,
         expanded: false,
       },
       {
-        id: 'radar',
+        id: 'radar-kz',
         parentId: 'branch-orders',
         kind: 'radar',
-        title: 'Радар заказов (СНГ)',
-        subtitle: 'KZ · RU · BY · UA',
+        title: 'Заказы KZ',
+        subtitle: 'Казахстан · Онлайн',
+        countryFilter: 'KZ',
         x: 920,
-        y: 65,
+        y: -70,
+        expanded: false,
+      },
+      {
+        id: 'radar-ru',
+        parentId: 'branch-orders',
+        kind: 'radar',
+        title: 'Заказы RU',
+        subtitle: 'Россия · Онлайн',
+        countryFilter: 'RU',
+        x: 920,
+        y: 5,
+        expanded: false,
+      },
+      {
+        id: 'radar-by',
+        parentId: 'branch-orders',
+        kind: 'radar',
+        title: 'Заказы BY',
+        subtitle: 'Беларусь · Онлайн',
+        countryFilter: 'BY',
+        x: 920,
+        y: 80,
+        expanded: false,
+      },
+      {
+        id: 'radar-ua',
+        parentId: 'branch-orders',
+        kind: 'radar',
+        title: 'Заказы UA',
+        subtitle: 'Украина · Онлайн',
+        countryFilter: 'UA',
+        x: 920,
+        y: 155,
         expanded: false,
       },
     )
@@ -228,7 +262,10 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
   }
 
   return (
-    <div className="w-full h-full bg-[#09090B] flex items-center justify-center p-6">
+    <div className="relative w-full h-full bg-[#09090B] flex items-center justify-center p-6">
+      <div className="fixed bottom-4 right-5 font-mono-num text-[10px] tracking-[0.22em] text-zinc-500/75 uppercase pointer-events-none select-none">
+        by OBHOD team
+      </div>
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}

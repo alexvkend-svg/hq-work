@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react'
 
 export type AsciiBackdropMode =
   | 'mix'
+  | 'money'
   | 'space'
   | 'mountains'
   | 'city'
@@ -13,12 +14,13 @@ export type AsciiBackdropMode =
 
 interface AsciiCanvasBackdropProps {
   mode: AsciiBackdropMode
+  pinned?: boolean
 }
 
 // Strict character ramp (no '*') ordered by visual density
 const GLYPHS = ['.', ':', '-', '+', '=', '%', '#', '@'] as const
 const ALPHA_LEVELS = 6
-const SCENES = ['space', 'mountains', 'city', 'eye', 'dna', 'canyon', 'flow'] as const
+const SCENES = ['money', 'space', 'mountains', 'city', 'eye', 'dna', 'canyon', 'flow'] as const
 type SceneKind = (typeof SCENES)[number] | 'off'
 
 const CELL_W = 12
@@ -31,6 +33,33 @@ function hash2D(x: number, y: number): number {
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+}
+
+function sampleMoney(nx: number, ny: number, t: number): number {
+  // Rising chart curve across lower half
+  const chartY = 0.78 - nx * 0.42 - Math.sin(nx * 14 + t * 0.6) * 0.045
+  if (Math.abs(ny - chartY) < 0.016) return 0.92
+  if (ny > chartY && ny < 0.92) {
+    const grid = (Math.floor(nx * 36) % 2 === 0 || Math.floor(ny * 20) % 2 === 0) ? 0.22 : 0.08
+    return grid + (1 - (ny - chartY)) * 0.25
+  }
+
+  // Stacked bill rectangles on left/right
+  const stackLeft = nx > 0.12 && nx < 0.34 && ny > 0.45 && ny < 0.85
+  const stackRight = nx > 0.66 && nx < 0.88 && ny > 0.38 && ny < 0.85
+  if (stackLeft || stackRight) {
+    const band = Math.sin(ny * 45)
+    return band > 0 ? 0.52 : 0.24
+  }
+
+  // Falling/floating coin & currency glyphs ($, €, ₸, ₿ rhythms)
+  const col = Math.floor(nx * 26)
+  const fall = (ny + t * (0.04 + hash2D(col, 11) * 0.05)) % 1
+  const seed = hash2D(col, Math.floor(fall * 18))
+  if (seed > 0.945) {
+    return 0.65 + Math.sin(t * 2.5 + seed * 50) * 0.25
+  }
+  return 0.04
 }
 
 function sampleSpace(nx: number, ny: number, t: number, aspect: number): number {
@@ -241,6 +270,8 @@ function sampleScene(
   myNorm: number,
 ): number {
   switch (scene) {
+    case 'money':
+      return sampleMoney(nx, ny, t)
     case 'space':
       return sampleSpace(nx, ny, t, aspect)
     case 'mountains':
@@ -281,9 +312,11 @@ function buildGlyphAtlas(dpr: number): HTMLCanvasElement {
   return atlas
 }
 
-export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.memo(({ mode }) => {
+export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.memo(({ mode, pinned = false }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const modeRef = useRef<AsciiBackdropMode>(mode)
+  const pinnedRef = useRef<boolean>(pinned)
+  pinnedRef.current = pinned
   const morphRef = useRef<{
     from: SceneKind
     to: SceneKind
@@ -380,7 +413,7 @@ export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.mem
           blend = 0
           sceneA = m.to
         }
-      } else if (curMode === 'mix') {
+      } else if (curMode === 'mix' && !pinnedRef.current) {
         const cycle = t / 40
         const idxA = Math.floor(cycle) % SCENES.length
         const idxB = (idxA + 1) % SCENES.length

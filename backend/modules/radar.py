@@ -218,7 +218,35 @@ class RadarService:
     def set_broadcaster(self, fn: Callable[[Dict[str, Any]], Coroutine[Any, Any, None]]) -> None:
         self._broadcaster = fn
 
+    def _is_online_only(self, item: Dict[str, Any]) -> bool:
+        text = f"{item.get('title', '')} {item.get('description', '')}".lower()
+        remote_markers = ("удалён", "удален", "remote", "онлайн", "online", "фриланс", "freelance")
+        if any(m in text for m in remote_markers):
+            return True
+        offline_markers = (
+            "в офис",
+            "офис ",
+            "работа в офисе",
+            "гибрид",
+            "личные встречи",
+            "личная встреча",
+            "на месте",
+            "переезд",
+            "выезд к заказчику",
+            "город:",
+            "г. москва",
+            "г. алматы",
+            "г. астана",
+            "г. киев",
+            "г. минск",
+            "г. санкт-петербург",
+            "полный день в офисе",
+        )
+        return not any(m in text for m in offline_markers)
+
     def _matches_filters(self, item: Dict[str, Any], filters: RadarFilterRequest) -> bool:
+        if not self._is_online_only(item):
+            return False
         haystack = f"{item['title']} {item.get('description', '')}".lower()
 
         for stop in filters.stop_words:
@@ -286,6 +314,7 @@ class RadarService:
                 if item["country"] not in countries:
                     continue
                 if self._matches_filters(item, filters):
+                    item["online"] = True
                     matched.append(item)
                     db.execute(
                         """

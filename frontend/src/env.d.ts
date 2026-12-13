@@ -35,3 +35,9 @@ interface HqElectronBridge {
 interface Window {
   hqElectron?: HqElectronBridge
 }
+
+declare namespace JSX {
+  interface IntrinsicElements {
+    webview: React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement> & { src?: string }, HTMLElement>
+  }
+}

@@ -552,9 +552,28 @@ export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({
 
             {/* Promo Slot */}
             <div className="rounded-xl bg-slate-950/70 border border-white/10 p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Промо-карточка в медиа-окне</span>
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...scenario,
+                        promoSlot: {
+                          ...scenario.promoSlot,
+                          enabled: true,
+                          badge: 'OBHOD PAY',
+                          title: 'Оплата ChatGPT, Spotify и Steam',
+                          subtitle: '@obhodpaybot · Без лишних комиссий',
+                        },
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-zinc-100 hover:bg-white text-zinc-950 text-[10px] font-medium"
+                  >
+                    Пресет OBHOD PAY
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={scenario.promoSlot.enabled}
@@ -568,6 +587,7 @@ export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({
                   />
                   <span>Вкл</span>
                 </label>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">

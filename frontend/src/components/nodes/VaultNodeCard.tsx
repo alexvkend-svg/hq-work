@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Copy, Pin, Plus, Trash2, X } from 'lucide-react'
 import { VaultItem, WorkspaceNode } from '../../types'
 import { apiRequest } from '../../services/api'
+import { sound } from '../../services/sound'
 
 interface VaultNodeCardProps {
   node: WorkspaceNode
@@ -32,6 +33,7 @@ export const VaultNodeCard: React.FC<VaultNodeCardProps> = ({ node, onDelete, on
   }, [])
 
   const copyText = (txt: string) => {
+    sound.playClick()
     navigator.clipboard.writeText(txt).catch(() => {})
     onCopied('Скопировано в буфер')
   }
@@ -81,7 +83,7 @@ export const VaultNodeCard: React.FC<VaultNodeCardProps> = ({ node, onDelete, on
             tab === 'pinned' ? 'bg-[#18181B] text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
           }`}
         >
-          Сниппеты ({pinned.length})
+          Шаблоны ({pinned.length})
         </button>
       </div>
 

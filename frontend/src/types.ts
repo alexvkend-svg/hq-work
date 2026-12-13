@@ -18,6 +18,7 @@ export type NodeKind =
   | 'launcher'
   | 'focus'
   | 'uptime'
+  | 'browser'
   | 'project'
   | 'note'
 
@@ -63,6 +64,8 @@ export interface WorkspaceNode {
   aiModelPreset?: AIModelPreset
   linkedOrder?: RadarOrder | null
   launcherItems?: LauncherItem[]
+  browserUrl?: string
+  countryFilter?: string
   uptimeUrls?: string[]
 }
 
