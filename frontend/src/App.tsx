@@ -20,6 +20,7 @@ import { AuthOnboarding, REGIONAL_RADAR_NODES, buildDefaultNodes } from './compo
 import { NodeCanvas } from './components/NodeCanvas'
 import { CommandPalette } from './components/CommandPalette'
 import { ObhodPayPopup } from './components/ObhodPayPopup'
+import { CatMascotOverlay } from './components/mascot/CatMascotOverlay'
 import { GlassySidebar, SidebarAction } from './components/GlassySidebar'
 import { WeeklyReviewModal } from './components/WeeklyReviewModal'
 import { SettingsModal } from './components/SettingsModal'
@@ -1571,6 +1572,8 @@ export const App: React.FC = () => {
           localAiModelName={localAiModelName}
         />
       </main>
+
+      <CatMascotOverlay />
 
       <WeeklyReviewModal
         open={weeklyOpen}
