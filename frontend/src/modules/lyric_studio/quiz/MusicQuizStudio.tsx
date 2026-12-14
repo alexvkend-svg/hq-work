@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   Film,
   ImagePlus,
@@ -10,15 +12,28 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  Search,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from 'lucide-react'
 import { sound } from '../../../services/sound'
-import { createExportAudioSession, QuizLiveAudioEngine } from './quizAudio'
+import {
+  prepareArtistQuizRounds,
+  QuizDiscographyTrack,
+  searchArtistTracks,
+} from './quizApi'
+import {
+  createExportAudioSession,
+  detectLoudestHookStartSec,
+  QuizLiveAudioEngine,
+} from './quizAudio'
 import { QuizAssetStore, renderQuizFrame } from './QuizCanvasRenderer'
 import {
   createDefaultQuizConfig,
@@ -79,6 +94,17 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
   const [activeRoundIdx, setActiveRoundIdx] = useState(0)
   const [editingTg, setEditingTg] = useState(false)
   const [tgDraft, setTgDraft] = useState(() => config.telegramHandle)
+
+  // 1-Click Artist Auto-Generator state
+  const [artistQuery, setArtistQuery] = useState('CUPSIZE')
+  const [targetRoundCount, setTargetRoundCount] = useState<3 | 4 | 5>(3)
+  const [autoBusy, setAutoBusy] = useState(false)
+  const [autoStatus, setAutoStatus] = useState('')
+  const [autoError, setAutoError] = useState('')
+  const [foundTracks, setFoundTracks] = useState<QuizDiscographyTrack[]>([])
+  const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([])
+  const [showTracksPicker, setShowTracksPicker] = useState(false)
+  const [previewingTrackId, setPreviewingTrackId] = useState<string | null>(null)
 
   // Preview playback state
   const [previewMode, setPreviewMode] = useState<'full' | 'round'>('full')
@@ -271,7 +297,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
           const eqLevels = engine.getFrequencyLevels(
             21,
             isPlayingRef.current ? timeRef.current : nowMs / 1000,
-            isPlayingRef.current || auditioningRoundId !== null,
+            isPlayingRef.current || auditioningRoundId !== null || previewingTrackId !== null,
           )
           renderQuizFrame(ctx, assets, {
             config: configRef.current,
@@ -287,12 +313,15 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
 
     rafId = window.requestAnimationFrame(tick)
     return () => window.cancelAnimationFrame(rafId)
-  }, [syncLiveAudioForTime, auditioningRoundId])
+  }, [syncLiveAudioForTime, auditioningRoundId, previewingTrackId])
 
   const togglePlay = () => {
     sound.playClick()
     if (auditioningRoundId) {
       setAuditioningRoundId(null)
+    }
+    if (previewingTrackId) {
+      setPreviewingTrackId(null)
     }
     if (isPlaying) {
       setIsPlaying(false)
@@ -320,6 +349,9 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
       setIsPlaying(false)
       lastAudioRoundKeyRef.current = ''
     }
+    if (previewingTrackId) {
+      setPreviewingTrackId(null)
+    }
     if (auditioningRoundId === round.id) {
       audioEngineRef.current?.stop()
       setAuditioningRoundId(null)
@@ -328,6 +360,148 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
     setAuditioningRoundId(round.id)
     await audioEngineRef.current?.auditionRound(round, () => {
       setAuditioningRoundId((curr) => (curr === round.id ? null : curr))
+    })
+  }
+
+  /**
+   * Runs client-side Web Audio RMS peak detection on newly prepared rounds (especially useful
+   * when running in direct iTunes client-fallback mode without local backend).
+   */
+  const refineRoundsWithClientRms = useCallback(async (rounds: QuizRound[]) => {
+    const engine = audioEngineRef.current
+    if (!engine) return
+    await Promise.all(
+      rounds.map(async (r) => {
+        if (!r.audioUrl) return
+        const decoded = await engine.decodeAudioUrl(r.audioUrl)
+        if (!decoded) return
+        const bestStart = detectLoudestHookStartSec(decoded, 4.5)
+        const dur = Math.max(5, Math.round(decoded.duration))
+        setConfig((prev) => ({
+          ...prev,
+          rounds: prev.rounds.map((item) =>
+            item.id === r.id
+              ? { ...item, startSec: bestStart, audioDurationSec: dur }
+              : item,
+          ),
+        }))
+      }),
+    )
+  }, [])
+
+  const applyPreparedRounds = useCallback(
+    (artistLabel: string, preparedRounds: QuizRound[], via: 'backend' | 'client-fallback') => {
+      setConfig((prev) => ({
+        ...prev,
+        artistName: artistLabel.toUpperCase(),
+        rounds: preparedRounds,
+      }))
+      setActiveRoundIdx(0)
+      timeRef.current = 1.15
+      setCurrentTimeSec(1.15)
+      lastAudioRoundKeyRef.current = ''
+      chimePlayedForRoundRef.current = -1
+
+      if (via === 'client-fallback') {
+        void refineRoundsWithClientRms(preparedRounds)
+      }
+    },
+    [refineRoundsWithClientRms],
+  )
+
+  const handleAutoGenerateQuiz = async (overrideArtist?: string, overrideSelected?: QuizDiscographyTrack[]) => {
+    const term = (overrideArtist ?? artistQuery).trim()
+    if (!term || autoBusy) return
+    sound.playClick()
+    if (isPlaying) {
+      setIsPlaying(false)
+      audioEngineRef.current?.stop()
+    }
+    setAuditioningRoundId(null)
+    setPreviewingTrackId(null)
+    setAutoError('')
+    setAutoBusy(true)
+
+    try {
+      let discography = foundTracks
+      let resolvedArtist = term
+
+      if (!overrideSelected) {
+        setAutoStatus(`Поиск треков «${term}» (iTunes / Deezer / YT)...`)
+        const searchRes = await searchArtistTracks(term, 15)
+        if (!searchRes.tracks.length) {
+          throw new Error(`По запросу «${term}» треки не найдены`)
+        }
+        discography = searchRes.tracks
+        resolvedArtist = searchRes.artist || term
+        setFoundTracks(discography)
+        const initialSelected = discography
+          .filter((t) => Boolean(t.previewUrl || t.source === 'youtube'))
+          .slice(0, targetRoundCount)
+          .map((t) => t.id)
+        setSelectedTrackIds(
+          initialSelected.length >= targetRoundCount
+            ? initialSelected
+            : discography.slice(0, targetRoundCount).map((t) => t.id),
+        )
+        setShowTracksPicker(true)
+      }
+
+      setAutoStatus(`Сборка ${targetRoundCount} раундов, обложек и RMS-припевов...`)
+      const chosen =
+        overrideSelected ??
+        discography.filter((t) => selectedTrackIds.includes(t.id)).slice(0, targetRoundCount)
+
+      const prepared = await prepareArtistQuizRounds({
+        artist: resolvedArtist,
+        roundCount: targetRoundCount,
+        selectedTracks: overrideSelected ? chosen : undefined,
+        tracks: discography,
+      })
+
+      applyPreparedRounds(prepared.artist || resolvedArtist, prepared.rounds, prepared.via)
+      setAutoStatus(
+        `Готово: ${prepared.artist || resolvedArtist} · ${prepared.rounds.length} раундов · RMS-хуки найдены`,
+      )
+      sound.playSuccess()
+    } catch (err) {
+      setAutoError(err instanceof Error ? err.message : 'Ошибка автогенерации квиза')
+      setAutoStatus('')
+    } finally {
+      setAutoBusy(false)
+    }
+  }
+
+  const handleToggleTrackSelection = (trackId: string) => {
+    sound.playClick()
+    setSelectedTrackIds((prev) => {
+      if (prev.includes(trackId)) {
+        return prev.filter((id) => id !== trackId)
+      }
+      if (prev.length >= targetRoundCount) {
+        return [...prev.slice(1), trackId]
+      }
+      return [...prev, trackId]
+    })
+  }
+
+  const handlePreviewDiscoveredTrack = async (track: QuizDiscographyTrack) => {
+    const url = track.proxyPreviewUrl || track.previewUrl
+    if (!url) return
+    sound.playClick()
+    if (isPlaying) {
+      setIsPlaying(false)
+      lastAudioRoundKeyRef.current = ''
+    }
+    setAuditioningRoundId(null)
+    if (previewingTrackId === track.id) {
+      audioEngineRef.current?.stop()
+      setPreviewingTrackId(null)
+      return
+    }
+    setPreviewingTrackId(track.id)
+    await audioEngineRef.current?.previewTrackUrl(url, () => {
+      setPreviewingTrackId((curr) => (curr === track.id ? null : curr))
     })
   }
 
@@ -343,11 +517,11 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
     const decoded = await audioEngineRef.current?.decodeAudioUrl(url)
     if (decoded) {
       const dur = Math.max(5, Math.floor(decoded.duration))
-      const suggestedStart = dur > 25 ? Math.min(20, Math.floor(dur * 0.25)) : 0
+      const hookStart = detectLoudestHookStartSec(decoded, 4.5)
       updateRound(roundIdx, (r) => ({
         ...r,
         audioDurationSec: dur,
-        startSec: Math.min(suggestedStart, Math.max(0, dur - 5)),
+        startSec: Math.min(hookStart, Math.max(0, dur - ROUND_TOTAL_SEC)),
       }))
     }
     sound.playSuccess()
@@ -577,6 +751,219 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
     >
       {/* LEFT COLUMN: Studio Controls */}
       <div className="flex-1 min-w-0 flex flex-col gap-2 min-h-0 overflow-y-auto pr-1">
+        {/* 0. Prominent 1-Click Artist Auto-Generator Bar */}
+        <div className="rounded-xl bg-[#09090B]/95 border border-white/[0.14] p-2.5 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5">
+              <Wand2 className="w-3.5 h-3.5 text-zinc-100" />
+              <span className="text-[10.5px] font-semibold text-zinc-100">
+                1-Click Авто-генератор квиза по артисту
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1">
+              {(['CUPSIZE', 'мадкид', 'zhanulka', 'Baby Melo'] as const).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={autoBusy}
+                  onClick={() => {
+                    setArtistQuery(preset)
+                    void handleAutoGenerateQuiz(preset)
+                  }}
+                  className="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.13] border border-white/[0.08] text-[9.5px] text-zinc-300 hover:text-white transition-colors disabled:opacity-45"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleAutoGenerateQuiz()
+            }}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <div className="relative flex-1 min-w-[175px]">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                data-testid="quiz-artist-search-input"
+                value={artistQuery}
+                onChange={(e) => setArtistQuery(e.target.value)}
+                placeholder="Артист (CUPSIZE, мадкид, zhanulka, Baby Melo...)"
+                className="w-full h-8 rounded-lg bg-[#111114] border border-white/[0.12] pl-8 pr-2.5 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+              />
+            </div>
+
+            {/* Round count selector: 3 / 4 / 5 */}
+            <div
+              className="inline-flex items-center rounded-lg bg-[#111114] border border-white/[0.12] p-0.5"
+              title="Количество раундов"
+            >
+              {([3, 4, 5] as const).map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => {
+                    sound.playClick()
+                    setTargetRoundCount(cnt)
+                  }}
+                  className={`h-7 px-2 rounded-md text-[10.5px] font-mono-num transition-colors ${
+                    targetRoundCount === cnt
+                      ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  {cnt}р
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="submit"
+              data-testid="quiz-auto-generate-btn"
+              disabled={autoBusy || !artistQuery.trim()}
+              className="h-8 px-3.5 rounded-full bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 shrink-0 transition-colors"
+            >
+              {autoBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>{autoBusy ? 'Собираем...' : 'Найти и собрать квиз'}</span>
+            </button>
+          </form>
+
+          {(autoStatus || autoError) && (
+            <div
+              className={`text-[10px] font-mono-num px-2 py-1 rounded-lg border ${
+                autoError
+                  ? 'bg-rose-500/10 border-rose-400/25 text-rose-200'
+                  : 'bg-white/[0.04] border-white/[0.08] text-zinc-300'
+              }`}
+            >
+              {autoError || autoStatus}
+            </div>
+          )}
+
+          {/* Collapsible Found Tracks Picker */}
+          {foundTracks.length > 0 && (
+            <div className="pt-1 border-t border-white/[0.07] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTracksPicker((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-[10px] font-medium text-zinc-300 hover:text-white"
+                >
+                  {showTracksPicker ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    Найденные треки ({foundTracks.length}) · выбрано {selectedTrackIds.length}/
+                    {targetRoundCount}
+                  </span>
+                </button>
+
+                {showTracksPicker && (
+                  <button
+                    type="button"
+                    disabled={autoBusy || selectedTrackIds.length === 0}
+                    onClick={() => {
+                      const chosen = foundTracks.filter((t) => selectedTrackIds.includes(t.id))
+                      void handleAutoGenerateQuiz(artistQuery, chosen)
+                    }}
+                    className="h-6 px-2.5 rounded-full bg-white/[0.10] hover:bg-white/[0.18] border border-white/15 text-[10px] font-medium text-white inline-flex items-center gap-1 disabled:opacity-45"
+                  >
+                    <RefreshCw className="w-2.5 h-2.5" />
+                    <span>Пересобрать из выбранных</span>
+                  </button>
+                )}
+              </div>
+
+              {showTracksPicker && (
+                <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                  {foundTracks.map((tr) => {
+                    const isSelected = selectedTrackIds.includes(tr.id)
+                    const isPrevPlaying = previewingTrackId === tr.id
+                    const hasPreview = Boolean(tr.proxyPreviewUrl || tr.previewUrl)
+                    return (
+                      <div
+                        key={tr.id}
+                        className={`flex items-center gap-2 px-2 py-1 rounded-lg border transition-colors ${
+                          isSelected
+                            ? 'bg-white/[0.09] border-white/25'
+                            : 'bg-[#111114] border-white/[0.06] hover:border-white/15'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleToggleTrackSelection(tr.id)}
+                          className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                            isSelected
+                              ? 'bg-zinc-100 border-white text-zinc-950'
+                              : 'bg-transparent border-white/25 text-transparent hover:border-white/50'
+                          }`}
+                          title="Включить трек в квиз"
+                        >
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        </button>
+
+                        <div className="w-7 h-7 rounded-md bg-zinc-900 border border-white/10 overflow-hidden shrink-0">
+                          {tr.proxyCoverUrl || tr.coverUrl ? (
+                            <img
+                              src={tr.proxyCoverUrl || tr.coverUrl}
+                              alt=""
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-zinc-600">
+                              <Music className="w-3 h-3" />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="text-[10.5px] font-medium text-zinc-100 truncate">
+                            {tr.title}
+                          </div>
+                          <div className="text-[9.5px] text-zinc-500 truncate">{tr.artist}</div>
+                        </div>
+
+                        <span className="text-[8.5px] font-mono-num uppercase px-1.5 py-[1px] rounded bg-white/[0.06] text-zinc-400 shrink-0">
+                          {tr.source}
+                        </span>
+
+                        {hasPreview && (
+                          <button
+                            type="button"
+                            onClick={() => void handlePreviewDiscoveredTrack(tr)}
+                            title={isPrevPlaying ? 'Остановить превью' : 'Прослушать припев'}
+                            className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                              isPrevPlaying
+                                ? 'bg-emerald-500/25 border-emerald-400/45 text-emerald-200'
+                                : 'bg-white/[0.07] hover:bg-white/[0.15] border-white/15 text-zinc-200'
+                            }`}
+                          >
+                            {isPrevPlaying ? (
+                              <Square className="w-2.5 h-2.5 fill-current" />
+                            ) : (
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* 1. Header, Artist & 1-Click Telegram Handle Settings */}
         <div className="rounded-xl bg-[#09090B]/90 border border-white/[0.09] p-2.5 space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2">
@@ -1201,6 +1588,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            data-testid="quiz-generate-video-btn"
             disabled={exporting}
             onClick={handleStartExport}
             className="h-8 flex-1 rounded-full bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-55 transition-colors"
@@ -1208,12 +1596,12 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
             {exporting ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Экспорт {exportProgress}%</span>
+                <span>Рендер {exportProgress}%</span>
               </>
             ) : (
               <>
                 <Film className="w-3.5 h-3.5" />
-                <span>Экспорт 1080×1920</span>
+                <span>Сгенерировать видео</span>
                 <Sparkles className="w-3 h-3 opacity-70" />
               </>
             )}

@@ -10,7 +10,6 @@ import {
   Copy,
   Check,
   Wifi,
-  FlaskConical,
 } from 'lucide-react'
 import { WarmerConfig, WarmerState } from '../../types'
 import { apiRequest } from '../../services/api'
@@ -38,19 +37,6 @@ const BRIDGE_DEFAULT_BASE = BRIDGE_CANDIDATES[0]
 const BRIDGE_BAT_PATH = 'C:\\Users\\rodio\\OneDrive\\Desktop\\tiktok\\start_tiktok_bridge.bat'
 const BRIDGE_COPY_CMD = `"${BRIDGE_BAT_PATH}"`
 
-const DEMO_ADVERTISERS = [
-  'Bereke Bank',
-  'Kaspi.kz',
-  'Yandex Go',
-  'Halyk Market',
-  'Freedom Finance',
-  'Wildberries',
-  'Glovo',
-  'Samsung KZ',
-]
-
-const DEMO_FRIENDS = ['@alex_dev', '@tima.edit', '@mira_k', '@danik.pro', '@sasha_vfx']
-
 function nowTimeStr(): string {
   const d = new Date()
   return d.toTimeString().slice(0, 8)
@@ -71,32 +57,6 @@ function normalizeConfig(c: WarmerConfig): Required<WarmerConfig> {
     share_chance: c.share_chance ?? (c.enable_shares === false ? 0 : 10),
     skip_ads: c.skip_ads ?? true,
   }
-}
-
-function pickHumanWatchSec(firstVideo: boolean): { sec: number; label: string; instant: boolean } {
-  const r = Math.random()
-  const shaped = () => (Math.random() + Math.random()) / 2
-  if (firstVideo) {
-    if (r < 0.30) {
-      return { sec: Number((0.75 + (1.55 - 0.75) * shaped()).toFixed(3)), label: 'скип', instant: true }
-    }
-    return { sec: Number((2.8 + (6.2 - 2.8) * shaped()).toFixed(3)), label: 'быстрый', instant: false }
-  }
-  if (r < 0.22) {
-    return { sec: Number((0.75 + (1.55 - 0.75) * shaped()).toFixed(3)), label: 'скип', instant: true }
-  }
-  if (r < 0.54) {
-    return { sec: Number((2.8 + (6.2 - 2.8) * shaped()).toFixed(3)), label: 'быстрый', instant: false }
-  }
-  if (r < 0.86) {
-    return { sec: Number((11.5 + (19.5 - 11.5) * shaped()).toFixed(3)), label: 'обычный', instant: false }
-  }
-  return { sec: Number((26.0 + (45.0 - 26.0) * shaped()).toFixed(3)), label: 'длинный', instant: false }
-}
-
-function pickAdSkipSec(): number {
-  const shaped = (Math.random() + Math.random()) / 2
-  return Number((0.6 + (1.5 - 0.6) * shaped).toFixed(3))
 }
 
 async function bridgeFetch<T>(
@@ -138,14 +98,6 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
   const [showBridgeHelp, setShowBridgeHelp] = useState(false)
   const [copiedCmd, setCopiedCmd] = useState(false)
 
-  // Explicit opt-in client simulation mode (never silently fakes a real browser)
-  const [simEnabled, setSimEnabled] = useState(false)
-  const [simRunning, setSimRunning] = useState(false)
-
-  const stateRef = useRef(state)
-  stateRef.current = state
-  const cfgRef = useRef(cfg)
-  cfgRef.current = cfg
   const onUpdateRef = useRef(onUpdate)
   onUpdateRef.current = onUpdate
   const logBoxRef = useRef<HTMLDivElement | null>(null)
@@ -180,7 +132,6 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
             setBridgeUrl(candidate)
             setBridgeHealth(h)
             setShowBridgeHelp(false)
-            setSimRunning(false)
             return
           }
         } catch {
@@ -200,7 +151,7 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
     }
   }, [])
 
-  // When Bridge is online: fetch /state immediately, connect SSE /events, plus fallback 3s state poll
+  // When Bridge is online: fetch /state immediately, connect SSE /events, plus 3s state sync
   useEffect(() => {
     if (!bridgeOnline) return
     let active = true
@@ -248,166 +199,6 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
     }
   }, [bridgeOnline, bridgeUrl])
 
-  // Poll existing backend /api/warmer/state when bridge is offline and running on backend
-  useEffect(() => {
-    if (bridgeOnline || !state.running || simRunning) return
-    const t = window.setInterval(() => {
-      apiRequest<WarmerState>('/api/warmer/state')
-        .then((next) => onUpdateRef.current(next))
-        .catch(() => {})
-    }, 1500)
-    return () => window.clearInterval(t)
-  }, [bridgeOnline, state.running, simRunning])
-
-  // Explicit client-side simulation loop (only runs when user opts into Simulation mode offline)
-  useEffect(() => {
-    if (bridgeOnline || !simRunning || !state.running) return
-    let cancelled = false
-    let timer = 0
-    let firstVideo = true
-    let lastWasLiked = false
-
-    const step = () => {
-      if (cancelled) return
-      const liveCfg = normalizeConfig(stateRef.current.config || cfgRef.current)
-
-      if (liveCfg.skip_ads && !firstVideo && Math.random() < 0.15) {
-        const skipSec = pickAdSkipSec()
-        timer = window.setTimeout(() => {
-          if (cancelled) return
-          const prev = stateRef.current
-          const advertiser = DEMO_ADVERTISERS[Math.floor(Math.random() * DEMO_ADVERTISERS.length)]
-          const prevAds = prev.stats.ads_skipped ?? 0
-          onUpdateRef.current({
-            ...prev,
-            running: true,
-            cdp_connected: true,
-            connection_mode: 'SIM',
-            status_label: 'SIMULATION',
-            stats: {
-              ...prev.stats,
-              ads_skipped: prevAds + 1,
-            },
-            logs: [
-              ...prev.logs.slice(-55),
-              {
-                ts: nowTimeStr(),
-                msg: `[SIM] Пропущена реклама: ${advertiser} (${skipSec.toFixed(3)}s)`,
-                level: 'warn',
-              },
-            ],
-          })
-          step()
-        }, Math.round(skipSec * 1000))
-        return
-      }
-
-      const { sec, label, instant } = pickHumanWatchSec(firstVideo)
-      firstVideo = false
-
-      timer = window.setTimeout(() => {
-        if (cancelled) return
-        const prev = stateRef.current
-        const curCfg = normalizeConfig(prev.config || cfgRef.current)
-        const watched = prev.stats.videos_watched + 1
-
-        const newLogs = [
-          ...prev.logs.slice(-55),
-          {
-            ts: nowTimeStr(),
-            msg: `[SIM] Просмотр ${sec.toFixed(3)}s (${label})`,
-            level: 'info',
-          },
-        ]
-
-        let likes = prev.stats.likes_sent
-        let doubleLikes = prev.stats.double_likes
-        let favs = prev.stats.favorites_saved
-        let reposts = prev.stats.reposts_sent
-        let shares = prev.stats.shares_friends
-
-        const actions: string[] = []
-        let likedNow = false
-
-        if (!instant && curCfg.like_chance > 0) {
-          const chance = curCfg.like_chance / 100
-          const allowLike =
-            lastWasLiked && curCfg.like_chance < 70
-              ? Math.random() < Math.min(0.16, chance * 0.35)
-              : Math.random() < chance
-          if (allowLike) {
-            likes += 1
-            likedNow = true
-            if (lastWasLiked) {
-              doubleLikes += 1
-              actions.push('Дубль-лайк')
-            } else {
-              actions.push('Лайк')
-            }
-          }
-        }
-        lastWasLiked = likedNow
-
-        if (!instant && curCfg.favorite_chance > 0 && Math.random() < curCfg.favorite_chance / 100) {
-          favs += 1
-          actions.push('Избранное')
-        }
-
-        let repostedNow = false
-        if (!instant && curCfg.enable_reposts && curCfg.repost_chance > 0 && Math.random() < curCfg.repost_chance / 100) {
-          reposts += 1
-          repostedNow = true
-          actions.push('Репост')
-        }
-
-        if (actions.length > 0) {
-          newLogs.push({
-            ts: nowTimeStr(),
-            msg: `[SIM] ${actions.join(' + ')}`,
-            level: 'ok',
-          })
-        }
-
-        if (!instant && !repostedNow && curCfg.enable_shares && curCfg.share_chance > 0 && Math.random() < curCfg.share_chance / 100) {
-          const pool = curCfg.friend_whitelist.length > 0 ? curCfg.friend_whitelist : DEMO_FRIENDS
-          const friend = pool[Math.floor(Math.random() * pool.length)]
-          shares += 1
-          newLogs.push({
-            ts: nowTimeStr(),
-            msg: `[SIM] Отправлено другу: ${friend}`,
-            level: 'ok',
-          })
-        }
-
-        onUpdateRef.current({
-          ...prev,
-          running: true,
-          cdp_connected: true,
-          connection_mode: 'SIM',
-          status_label: 'SIMULATION',
-          stats: {
-            ...prev.stats,
-            videos_watched: watched,
-            likes_sent: likes,
-            double_likes: doubleLikes,
-            reposts_sent: reposts,
-            shares_friends: shares,
-            favorites_saved: favs,
-            ads_skipped: prev.stats.ads_skipped ?? 0,
-          },
-          logs: newLogs,
-        })
-        step()
-      }, Math.round(sec * 1000))
-    }
-
-    step()
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [bridgeOnline, simRunning, state.running])
-
   const copyBridgeCommand = async () => {
     sound.playClick()
     try {
@@ -433,12 +224,11 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
     sound.playClick()
     setBusy(true)
     try {
-      // 1) Primary path: Local Real-Browser TikTok Bridge (http://127.0.0.1:8765 / :8766)
+      // 1) Local Real-Browser TikTok Bridge is online
       if (bridgeOnline) {
         const path = state.running ? '/stop' : '/start'
         try {
           const next = await bridgeFetch<WarmerState>(bridgeUrl, path, { method: 'POST' }, 8000)
-          setSimRunning(false)
           onUpdate(next)
           return
         } catch {
@@ -450,7 +240,7 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
             running: false,
             cdp_connected: false,
             connection_mode: '',
-            status_label: 'BRIDGE OFFLINE',
+            status_label: 'IDLE',
             logs: [
               ...state.logs.slice(-55),
               {
@@ -464,66 +254,49 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
         }
       }
 
-      // 2) Stop active offline simulation if running
-      if (simRunning && state.running) {
-        setSimRunning(false)
-        onUpdate({
-          ...state,
-          running: false,
-          cdp_connected: false,
-          connection_mode: '',
-          status_label: 'IDLE',
-          logs: [...state.logs.slice(-55), { ts: nowTimeStr(), msg: '[SIM] Симуляция остановлена.', level: 'warn' }],
-        })
-        return
+      // 2) If stopping a previously active session while bridge went offline
+      if (state.running) {
+        try {
+          const next = await apiRequest<WarmerState>('/api/warmer/stop', { method: 'POST' })
+          onUpdate(next)
+          return
+        } catch {
+          onUpdate({
+            ...state,
+            running: false,
+            cdp_connected: false,
+            connection_mode: '',
+            status_label: 'IDLE',
+            logs: [
+              ...state.logs.slice(-55),
+              {
+                ts: nowTimeStr(),
+                msg: 'Сессия остановлена (локальный мост не подключён).',
+                level: 'warn',
+              },
+            ],
+          })
+          return
+        }
       }
 
-      // 3) Explicit opt-in simulation mode when bridge is offline
-      if (simEnabled && !state.running) {
-        setSimRunning(true)
-        onUpdate({
-          ...state,
-          running: true,
-          cdp_connected: true,
-          connection_mode: 'SIM',
-          status_label: 'SIMULATION',
-          logs: [
-            ...state.logs.slice(-55),
-            {
-              ts: nowTimeStr(),
-              msg: '[SIM] Запущена локальная симуляция (без реального браузера). Для реального TikTok запустите Bridge.',
-              level: 'warn',
-            },
-          ],
-        })
-        return
-      }
-
-      // 4) Graceful fallback to existing backend /api/warmer/*
-      try {
-        const endpoint = state.running ? '/api/warmer/stop' : '/api/warmer/start'
-        const next = await apiRequest<WarmerState>(endpoint, { method: 'POST' })
-        setSimRunning(false)
-        onUpdate(next)
-      } catch {
-        // Backend also unavailable — prompt cleanly to start local bridge (do NOT fake a real browser)
-        setShowBridgeHelp(true)
-        onUpdate({
-          ...state,
-          running: false,
-          cdp_connected: false,
-          connection_mode: '',
-          status_label: 'BRIDGE OFFLINE',
-          logs: [
-            ...state.logs.slice(-55),
-            {
-              ts: nowTimeStr(),
-              msg: `Локальный TikTok Bridge не запущен. Запустите ${BRIDGE_BAT_PATH} для реального Chrome-прогрева.`,
-              level: 'warn',
-            },
-          ],
-        })
-      }
+      // 3) Bridge is offline — strictly refuse to fake stats; open START BRIDGE helper with honest log
+      setShowBridgeHelp(true)
+      onUpdate({
+        ...state,
+        running: false,
+        cdp_connected: false,
+        connection_mode: '',
+        status_label: 'IDLE',
+        logs: [
+          ...state.logs.slice(-55),
+          {
+            ts: nowTimeStr(),
+            msg: `TikTok Bridge не запущен — браузер не открыт. Запустите ${BRIDGE_BAT_PATH} и нажмите «Старт».`,
+            level: 'warn',
+          },
+        ],
+      })
     } finally {
       setBusy(false)
     }
@@ -577,11 +350,18 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
     setShowSettings(false)
   }
 
-  const connectedActive = state.running && state.cdp_connected
+  const rawStatus = (state.status_label || 'IDLE').toUpperCase()
+  const isTruthfullyRunning = state.running && state.cdp_connected && rawStatus === 'RUNNING'
+  const isLaunchingOrWaiting =
+    state.running && !isTruthfullyRunning && (rawStatus === 'LAUNCHING BROWSER...' || rawStatus === 'WAITING LOGIN')
   const adsSkipped = state.stats.ads_skipped ?? 0
-  const activeModeLabel = bridgeOnline
-    ? state.connection_mode || bridgeHealth?.mode || 'BRIDGE'
-    : state.connection_mode || 'OK'
+  const activeModeLabel = state.connection_mode || bridgeHealth?.mode || 'CHROME'
+
+  const statusText = isTruthfullyRunning
+    ? `RUNNING [${activeModeLabel}]`
+    : state.running
+    ? state.status_label || 'LAUNCHING BROWSER...'
+    : state.status_label || 'IDLE'
 
   return (
     <div
@@ -594,19 +374,25 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              connectedActive
+              isTruthfullyRunning
                 ? 'bg-emerald-400 animate-pulse'
-                : state.running
-                ? 'bg-amber-400/80 animate-pulse'
+                : isLaunchingOrWaiting || state.running
+                ? 'bg-amber-400 animate-pulse'
                 : bridgeOnline
                 ? 'bg-emerald-500/70'
                 : 'bg-zinc-600'
             }`}
           />
-          <span className="font-mono-num text-[10.5px] text-zinc-300 truncate">
-            {connectedActive
-              ? `ACTIVE [${activeModeLabel}]`
-              : state.status_label || 'IDLE'}
+          <span
+            className={`font-mono-num text-[10.5px] truncate ${
+              isTruthfullyRunning
+                ? 'text-emerald-300'
+                : isLaunchingOrWaiting
+                ? 'text-amber-300'
+                : 'text-zinc-300'
+            }`}
+          >
+            {statusText}
           </span>
 
           {bridgeOnline ? (
@@ -691,7 +477,7 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
               <div className="flex items-center justify-between gap-2">
                 <span className="text-amber-300 font-medium flex items-center gap-1.5">
                   <Terminal className="w-3.5 h-3.5 shrink-0" />
-                  <span>Запустите локальный TikTok Bridge для реального Chrome</span>
+                  <span>Запустите локальный TikTok Bridge для реального окна Chrome</span>
                 </span>
               </div>
 
@@ -718,24 +504,8 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-0.5 text-[9.5px] text-zinc-500">
-                <span>После запуска статус станет BRIDGE ONLINE автоматически.</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    sound.playClick()
-                    setSimEnabled((v) => !v)
-                  }}
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border transition-colors shrink-0 cursor-pointer ${
-                    simEnabled
-                      ? 'bg-zinc-200 text-zinc-950 border-white/25'
-                      : 'bg-[#18181B] text-zinc-400 border-white/10 hover:text-zinc-200'
-                  }`}
-                  title="Разрешить тестовую локальную симуляцию без запуска браузера"
-                >
-                  <FlaskConical className="w-2.5 h-2.5" />
-                  <span>{simEnabled ? 'Симуляция: ВКЛ' : 'Симуляция'}</span>
-                </button>
+              <div className="text-[9.5px] text-zinc-500">
+                После запуска статус автоматически обновится на BRIDGE ONLINE, а кнопка «Старт» откроет видимое окно TikTok на рабочем столе.
               </div>
             </div>
           </motion.div>
@@ -933,7 +703,7 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
         {state.logs.length === 0 ? (
           <div className="text-zinc-600">
             {bridgeOnline
-              ? `TikTok Bridge v2.0 подключён (${bridgeUrl.replace('http://', '')}) · Нажмите «Старт» для запуска реального Chrome`
+              ? `TikTok Bridge v2.0 подключён (${bridgeUrl.replace('http://', '')}) · Нажмите «Старт» для запуска видимого Chrome`
               : 'TikTok Bridge не запущен · Нажмите START BRIDGE или запустите start_tiktok_bridge.bat'}
           </div>
         ) : (

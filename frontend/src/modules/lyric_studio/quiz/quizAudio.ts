@@ -12,6 +12,71 @@ export interface DspChain {
 }
 
 /**
+ * Client-side Web Audio API RMS Peak Detector.
+ * Scans decoded AudioBuffer in 0.25s frames across sliding `windowSec` (~4.5s) windows
+ * to locate the loudest chorus/hook start timestamp while leaving room for the full 5.0s round.
+ */
+export function detectLoudestHookStartSec(buffer: AudioBuffer, windowSec = 4.5): number {
+  const duration = buffer.duration
+  const clipLen = Math.max(windowSec, ROUND_TOTAL_SEC)
+  const maxStart = Math.max(0, duration - clipLen - 0.15)
+  if (maxStart <= 0.5) return 0
+
+  const sampleRate = buffer.sampleRate
+  const ch0 = buffer.getChannelData(0)
+  const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null
+  const totalSamples = ch0.length
+
+  const frameSec = 0.25
+  const frameSamples = Math.max(256, Math.floor(sampleRate * frameSec))
+  const nFrames = Math.floor(totalSamples / frameSamples)
+  if (nFrames < 6) return 0
+
+  // Sample every 4th sample for ultra-fast (<8ms) client-side RMS scanning
+  const stride = 4
+  const frameRms = new Float32Array(nFrames)
+  for (let f = 0; f < nFrames; f++) {
+    const start = f * frameSamples
+    const end = start + frameSamples
+    let sq = 0
+    let count = 0
+    for (let i = start; i < end; i += stride) {
+      const v = ch1 ? (ch0[i] + ch1[i]) * 0.5 : ch0[i]
+      sq += v * v
+      count++
+    }
+    frameRms[f] = Math.sqrt(sq / Math.max(1, count))
+  }
+
+  const winFrames = Math.max(1, Math.round(windowSec / frameSec))
+  const maxFrameStart = Math.min(nFrames - winFrames, Math.floor(maxStart / frameSec))
+  const minFrameStart = duration > 14 && maxFrameStart > 6 ? 4 : 0
+  if (maxFrameStart <= minFrameStart) {
+    return Number((minFrameStart * frameSec).toFixed(2))
+  }
+
+  const prefix = new Float64Array(nFrames + 1)
+  for (let i = 0; i < nFrames; i++) {
+    prefix[i + 1] = prefix[i] + frameRms[i]
+  }
+
+  let bestIdx = minFrameStart
+  let bestScore = -1
+  for (let i = minFrameStart; i <= maxFrameStart; i++) {
+    const meanRms = (prefix[i + winFrames] - prefix[i]) / winFrames
+    const posRatio = (i * frameSec) / Math.max(1, duration)
+    const chorusBoost = posRatio >= 0.2 && posRatio <= 0.75 ? 1.08 : 1.0
+    const score = meanRms * chorusBoost
+    if (score > bestScore) {
+      bestScore = score
+      bestIdx = i
+    }
+  }
+
+  return Number((bestIdx * frameSec).toFixed(2))
+}
+
+/**
  * Generates an algorithmic stereo room/food-court impulse response for ConvolverNode ("В ТЦ").
  */
 function createMallImpulseResponse(ctx: BaseAudioContext, durationSec = 2.1): AudioBuffer {
@@ -465,6 +530,46 @@ export class QuizLiveAudioEngine {
       this.stop()
       onFinished?.()
     }, 3450)
+  }
+
+  /**
+   * Plays a clean snippet of a discovered track in the Found Tracks Picker.
+   */
+  public async previewTrackUrl(url: string, onFinished?: () => void): Promise<void> {
+    const key = `preview_${url}_${Date.now()}`
+    this.stop()
+    this.activeKey = key
+
+    const ctx = this.ensureContext()
+    if (!this.analyser) return
+
+    const buffer = await this.decodeAudioUrl(url)
+    if (!buffer || this.activeKey !== key) {
+      onFinished?.()
+      return
+    }
+
+    const startSec = detectLoudestHookStartSec(buffer, 4.5)
+    const dur = Math.min(8.0, Math.max(1.0, buffer.duration - startSec))
+
+    const src = ctx.createBufferSource()
+    src.buffer = buffer
+
+    const env = ctx.createGain()
+    const now = ctx.currentTime
+    env.gain.setValueAtTime(0.001, now)
+    env.gain.linearRampToValueAtTime(0.9, now + 0.04)
+
+    src.connect(env)
+    env.connect(this.analyser)
+    src.start(now, startSec, dur)
+    this.activeSource = src
+    this.activeGain = env
+
+    this.auditionTimer = window.setTimeout(() => {
+      this.stop()
+      onFinished?.()
+    }, Math.round(dur * 1000) + 60)
   }
 
   public triggerRevealChime(): void {

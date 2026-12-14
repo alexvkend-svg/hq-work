@@ -9,7 +9,7 @@ from core.auth import router as auth_router
 from modules.ai_workspace import router as ai_router
 from modules.launcher import router as launcher_router
 from modules.lyric_studio.config import STORAGE_DIR as LYRIC_STORAGE_DIR
-from modules.lyric_studio.router import router as lyric_router
+from modules.lyric_studio.router import quiz_router as music_quiz_router, router as lyric_router
 from modules.markets import router as markets_router
 from modules.media_downloader import media_service, router as media_router
 from modules.radar import radar_service, router as radar_router
@@ -41,6 +41,7 @@ app.include_router(media_router)
 app.include_router(vault_router)
 app.include_router(uptime_router)
 app.include_router(lyric_router)
+app.include_router(music_quiz_router)
 
 
 class ConnectionManager:

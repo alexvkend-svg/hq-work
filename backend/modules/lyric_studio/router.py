@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import mimetypes
 import shutil
 import threading
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 
 from modules.lyric_studio.config import (
     AI_PROVIDER,
@@ -42,9 +45,36 @@ from modules.lyric_studio.services.audio_service import (
 from modules.lyric_studio.services.director_service import direct_scenario
 from modules.lyric_studio.services.drop_detector import analyze_drop, compute_bpm_and_beats
 from modules.lyric_studio.services.lyrics_service import fetch_lyrics_cascade, sanitize_lyrics
+from modules.lyric_studio.services.quiz_service import (
+    prepare_quiz_rounds,
+    proxy_remote_asset,
+    resolve_cached_file,
+    search_artist_tracks,
+)
 from modules.lyric_studio.services.render_service import get_render_status, start_render_job
 
 router = APIRouter(prefix="/api/lyric", tags=["lyric-studio"])
+quiz_router = APIRouter(prefix="/api/music-quiz", tags=["music-quiz"])
+
+QUIZ_CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "*",
+    "Access-Control-Allow-Private-Network": "true",
+}
+
+
+class QuizSearchArtistRequest(BaseModel):
+    query: Optional[str] = None
+    artist: Optional[str] = None
+    limit: int = Field(default=15, ge=3, le=30)
+
+
+class QuizPrepareRoundsRequest(BaseModel):
+    artist: str
+    roundCount: int = Field(default=3, ge=3, le=5)
+    selectedTracks: Optional[List[Dict[str, Any]]] = None
+    tracks: Optional[List[Dict[str, Any]]] = None
 
 _CLIP_JOBS: Dict[str, Dict[str, Any]] = {}
 
@@ -299,3 +329,99 @@ def api_render_status(job_id: str) -> RenderStatus:
     if not st:
         raise HTTPException(status_code=404, detail="Render job not found")
     return st
+
+
+# ---------------------------------------------------------------------------
+# Music Quiz ("Угадай трек") 1-Click Artist Auto-Generator Endpoints
+# Mounted at BOTH /api/music-quiz/* AND /api/lyric/quiz/*
+# ---------------------------------------------------------------------------
+
+
+def _quiz_json(payload: Dict[str, Any], status_code: int = 200) -> JSONResponse:
+    return JSONResponse(content=payload, status_code=status_code, headers=QUIZ_CORS_HEADERS)
+
+
+@quiz_router.options("/{path:path}")
+@router.options("/quiz/{path:path}")
+def api_quiz_options(path: str) -> Response:
+    return Response(status_code=204, headers=QUIZ_CORS_HEADERS)
+
+
+@quiz_router.get("/search-artist")
+@router.get("/quiz/search-artist")
+def api_quiz_search_artist_get(
+    query: Optional[str] = Query(default=None),
+    artist: Optional[str] = Query(default=None),
+    limit: int = Query(default=15, ge=3, le=30),
+) -> JSONResponse:
+    term = (query or artist or "").strip()
+    if not term:
+        raise HTTPException(status_code=400, detail="Missing query/artist parameter")
+    try:
+        data = search_artist_tracks(term, limit=limit)
+        return _quiz_json(data)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Artist search failed: {exc}")
+
+
+@quiz_router.post("/search-artist")
+@router.post("/quiz/search-artist")
+def api_quiz_search_artist_post(req: QuizSearchArtistRequest) -> JSONResponse:
+    term = (req.query or req.artist or "").strip()
+    if not term:
+        raise HTTPException(status_code=400, detail="Missing query/artist field")
+    try:
+        data = search_artist_tracks(term, limit=req.limit)
+        return _quiz_json(data)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Artist search failed: {exc}")
+
+
+@quiz_router.post("/prepare-rounds")
+@router.post("/quiz/prepare-rounds")
+def api_quiz_prepare_rounds(req: QuizPrepareRoundsRequest) -> JSONResponse:
+    term = (req.artist or "").strip()
+    if not term:
+        raise HTTPException(status_code=400, detail="Artist name is required")
+    try:
+        data = prepare_quiz_rounds(
+            artist=term,
+            round_count=req.roundCount,
+            selected_tracks=req.selectedTracks,
+            tracks=req.tracks,
+        )
+        return _quiz_json(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Prepare rounds failed: {exc}")
+
+
+@quiz_router.get("/proxy")
+@router.get("/quiz/proxy")
+def api_quiz_proxy(url: str = Query(...)) -> Response:
+    try:
+        content, ctype = proxy_remote_asset(url)
+        headers = dict(QUIZ_CORS_HEADERS)
+        headers["Cache-Control"] = "public, max-age=86400"
+        return Response(content=content, media_type=ctype, headers=headers)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Proxy fetch failed: {exc}")
+
+
+@quiz_router.get("/cache/{filename}")
+@router.get("/quiz/cache/{filename}")
+def api_quiz_cache_file(filename: str) -> FileResponse:
+    target = resolve_cached_file(filename)
+    if not target:
+        raise HTTPException(status_code=404, detail="Cached quiz file not found")
+    ctype, _ = mimetypes.guess_type(str(target))
+    headers = dict(QUIZ_CORS_HEADERS)
+    headers["Cache-Control"] = "public, max-age=86400"
+    return FileResponse(
+        path=str(target),
+        media_type=ctype or "application/octet-stream",
+        headers=headers,
+    )
