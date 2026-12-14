@@ -322,7 +322,8 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = ({
         const usableWidth = rect.width - CORNER_INSET * 2
         if (usableWidth < 18 || rect.height < 12) return
 
-        const rawZ = parseInt(getComputedStyle(el).zIndex || '0', 10)
+        const inlineZ = el.style.zIndex
+        const rawZ = inlineZ ? parseInt(inlineZ, 10) : 0
         const zIndex = Number.isFinite(rawZ) ? rawZ : 0
 
         const nodeId = el.getAttribute('data-node-id')
@@ -417,8 +418,11 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = ({
     }
 
     let windPhase = 0
+    let frameIdx = 0
+    let cachedSurfaces: SurfaceDrift[] = []
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick)
+      frameIdx++
       const dtSec = Math.min(0.05, Math.max(0.001, (now - lastTickTs) / 1000))
       lastTickTs = now
 
@@ -433,7 +437,10 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = ({
       const wind = Math.sin(windPhase) * 0.22 * curSpeed + lateralBias
       currentWind = wind
 
-      const activeSurfaces = syncSurfaces(dtSec)
+      if (frameIdx % 2 === 1 || cachedSurfaces.length === 0) {
+        cachedSurfaces = syncSurfaces(dtSec)
+      }
+      const activeSurfaces = cachedSurfaces
 
       // Handle manual "Shake all snow" button
       if (shakeFlagRef.current !== lastHandledShake) {

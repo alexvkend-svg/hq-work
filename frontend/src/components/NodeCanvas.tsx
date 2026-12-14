@@ -938,7 +938,13 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     const mouseX = e.clientX - rect.left
     const mouseY = e.clientY - rect.top
     const factor = e.deltaY < 0 ? 1.09 : 0.91
-    const nextZoom = Math.round(Math.min(2.5, Math.max(0.04, zoom * factor)) * 100) / 100
+    const rawNext = Math.min(2.5, Math.max(0.04, zoom * factor))
+    let nextZoom = Math.round(rawNext * 100) / 100
+    if (e.deltaY < 0 && nextZoom <= zoom && zoom < 2.5) {
+      nextZoom = Math.min(2.5, Math.round((zoom + 0.02) * 100) / 100)
+    } else if (e.deltaY > 0 && nextZoom >= zoom && zoom > 0.04) {
+      nextZoom = Math.max(0.04, Math.round((zoom - 0.02) * 100) / 100)
+    }
     const scaleRatio = nextZoom / zoom
     setPan({
       x: mouseX - (mouseX - pan.x) * scaleRatio,
@@ -1334,9 +1340,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               }}
               className={`group/node absolute rounded-xl border flex flex-col ${
                 node.kind === 'ai-local'
-                  ? 'liquid-glass bg-[#0b0b0f]/80 border-emerald-400/25'
+                  ? 'bg-[#111114] border-emerald-400/25'
                   : node.kind === 'radar'
-                  ? 'liquid-glass bg-[#0b0b0f]/[0.82] border-white/[0.16]'
+                  ? 'bg-[#111114] border-white/[0.16]'
                   : isWarmerActive
                   ? 'bg-[#111114] border-emerald-500/55'
                   : active

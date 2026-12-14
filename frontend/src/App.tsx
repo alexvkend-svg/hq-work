@@ -292,6 +292,14 @@ export const App: React.FC = () => {
       return 'Alt+Space'
     }
   })
+  const [recordingTidyKeybind, setRecordingTidyKeybind] = useState(false)
+  const [tidyKeybind, setTidyKeybind] = useState<string>(() => {
+    try {
+      return localStorage.getItem('hq_tidy_keybind') || 'Alt+T'
+    } catch {
+      return 'Alt+T'
+    }
+  })
 
   const updateVisualSettings = (
     patch: Partial<{
@@ -499,6 +507,27 @@ export const App: React.FC = () => {
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (recordingTidyKeybind) {
+        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
+        e.preventDefault()
+        const mods: string[] = []
+        if (e.ctrlKey || e.metaKey) mods.push('Ctrl')
+        if (e.altKey) mods.push('Alt')
+        if (e.shiftKey) mods.push('Shift')
+        const k = e.code === 'Space' ? 'Space' : e.key.toUpperCase()
+        const nextBind = [...mods, k].join('+')
+        setTidyKeybind(nextBind)
+        try {
+          localStorage.setItem('hq_tidy_keybind', nextBind)
+        } catch {
+          // ignore
+        }
+        setRecordingTidyKeybind(false)
+        sound.play('toggleOn')
+        showToast(`Хоткей «Причесать паутину»: ${nextBind}`)
+        return
+      }
+
       if (recordingKeybind) {
         if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
         e.preventDefault()
@@ -520,6 +549,12 @@ export const App: React.FC = () => {
         return
       }
 
+      if (matchesKeybind(e, tidyKeybind)) {
+        e.preventDefault()
+        tidyWebTree()
+        return
+      }
+
       if (
         matchesKeybind(e, paletteKeybind) ||
         ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')
@@ -536,7 +571,7 @@ export const App: React.FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [paletteKeybind, recordingKeybind])
+  }, [paletteKeybind, recordingKeybind, tidyKeybind, recordingTidyKeybind, nodes])
 
   // Silent background health check for local llama-server (every 15s when tab is active)
   useEffect(() => {
@@ -613,17 +648,16 @@ export const App: React.FC = () => {
     const persistNodes = nextNodes.filter(
       (n) => n.kind !== 'lyric-workspace' && n.kind !== 'weekly-branch' && n.kind !== 'settings-branch',
     )
-    try {
-      localStorage.setItem(
-        `hq_workspace_v2_${user.id}`,
-        JSON.stringify({ nodes: persistNodes, edges: nextEdges, lyricScenario: nextScenario, ts: Date.now() }),
-      )
-    } catch {
-      // ignore
-    }
-
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
     saveTimerRef.current = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          `hq_workspace_v2_${user.id}`,
+          JSON.stringify({ nodes: persistNodes, edges: nextEdges, lyricScenario: nextScenario, ts: Date.now() }),
+        )
+      } catch {
+        // ignore
+      }
       apiRequest('/api/auth/workspace', {
         method: 'POST',
         body: JSON.stringify({
@@ -1390,14 +1424,14 @@ export const App: React.FC = () => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setRecordingKeybind((v) => !v)}
+                  onClick={() => setRecordingTidyKeybind((v) => !v)}
                   className={`px-2 py-0.5 rounded font-mono-num text-[10px] border ${
-                    recordingKeybind
+                    recordingTidyKeybind
                       ? 'bg-zinc-100 text-zinc-950 border-white/30'
                       : 'bg-[#09090B] text-zinc-300 border-white/10'
                   }`}
                 >
-                  {recordingKeybind ? 'Нажми клавиши...' : paletteKeybind}
+                  {recordingTidyKeybind ? 'Нажми клавиши...' : tidyKeybind}
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-1.5">

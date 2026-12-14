@@ -185,7 +185,7 @@ export const CatMascotOverlay: React.FC = () => {
           c.mouseSpeed = Math.hypot(c.mouseVel.x, c.mouseVel.y);
         }
 
-        // Throttle DOM surface scans: ~30Hz only when airborne/grabbed, ~6Hz when perched/idle
+        // Throttle full DOM surface scans, while keeping 60fps rect tracking for the perched card
         const needsFastScan =
           c.state === 'grabbed' ||
           c.state === 'falling' ||
@@ -199,6 +199,20 @@ export const CatMascotOverlay: React.FC = () => {
         if (now - lastSurfaceScanRef.current >= scanInterval) {
           surfacesRef.current = scanWorkspaceSurfaces();
           lastSurfaceScanRef.current = now;
+        } else if (c.perchedNodeId) {
+          const perchedEl = document.querySelector<HTMLElement>(`[data-node-id="${c.perchedNodeId}"]`);
+          if (perchedEl) {
+            const r = perchedEl.getBoundingClientRect();
+            const targetSurf = surfacesRef.current.find((s) => s.id === c.perchedNodeId);
+            if (targetSurf) {
+              targetSurf.left = r.left;
+              targetSurf.right = r.right;
+              targetSurf.top = r.top;
+              targetSurf.bottom = r.bottom;
+              targetSurf.width = r.width;
+              targetSurf.height = r.height;
+            }
+          }
         }
 
         stepCatSimulation(c, dt, vw, vh, surfacesRef.current);
