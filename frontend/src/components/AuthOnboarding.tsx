@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Check, KeyRound, ShieldCheck } from 'lucide-react'
+import { Check, ShieldCheck } from 'lucide-react'
 import { UserProfile, WorkspaceNode } from '../types'
 import { apiRequest, checkBackendReady, waitForBackend } from '../services/api'
 import { AsciiEdgeEffect } from './AsciiEdgeEffect'
@@ -189,10 +189,9 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
 
 export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login')
-  const [email, setEmail] = useState('')
+  const [tgUsername, setTgUsername] = useState('')
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
-  const [licenseKey, setLicenseKey] = useState('')
   const [error, setError] = useState('')
 
   const [pendingUser, setPendingUser] = useState<UserProfile | null>(null)
@@ -227,8 +226,8 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register'
       const body =
         mode === 'login'
-          ? { email, password }
-          : { email, password, full_name: fullName, license_key: licenseKey }
+          ? { tg_username: tgUsername, password }
+          : { tg_username: tgUsername, password, full_name: fullName }
 
       const res = await apiRequest<{ ok: boolean; user: UserProfile }>(endpoint, {
         method: 'POST',
@@ -312,7 +311,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
           >
             {mode === 'register' && (
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Имя или никнейм</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">Никнейм</label>
                 <input
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -323,18 +322,20 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
             )}
 
             <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Email</label>
+              <label className="block text-[11px] text-zinc-400 mb-1">Юзернейм Telegram</label>
               <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@domain.com"
-                className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
+                type="text"
+                value={tgUsername}
+                onChange={(e) => setTgUsername(e.target.value)}
+                placeholder="@username"
+                className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 font-mono-num text-xs text-zinc-100 focus:outline-none focus:border-white/25"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Пароль</label>
+              <label className="block text-[11px] text-zinc-400 mb-1">
+                {mode === 'register' ? 'Создайте пароль' : 'Пароль'}
+              </label>
               <input
                 type="password"
                 value={password}
@@ -343,23 +344,6 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
                 className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
               />
             </div>
-
-            {mode === 'register' && (
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">
-                  Лицензионный ключ (необязательно для Trial)
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-2.5" />
-                  <input
-                    value={licenseKey}
-                    onChange={(e) => setLicenseKey(e.target.value)}
-                    placeholder="HQW-PRO-XXXX-XXXX"
-                    className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg pl-8 pr-3 py-2 font-mono-num text-xs text-zinc-100 focus:outline-none focus:border-white/25"
-                  />
-                </div>
-              </div>
-            )}
 
             {error && (
               <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
@@ -393,7 +377,9 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
                 <ShieldCheck className="w-3.5 h-3.5 text-zinc-300" />
                 Тариф: <strong className="text-zinc-100 uppercase font-mono-num">{pendingUser.tier}</strong>
               </span>
-              <span className="font-mono-num text-[11px] text-zinc-500">{pendingUser.email}</span>
+              <span className="font-mono-num text-[11px] text-zinc-500">
+                @{pendingUser.tg_username || pendingUser.email}
+              </span>
             </div>
 
             <div className="space-y-2">

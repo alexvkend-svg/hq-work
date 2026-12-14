@@ -16,15 +16,27 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 class AuthRegisterRequest(BaseModel):
-    email: str
+    tg_username: Optional[str] = None
+    email: Optional[str] = None
     password: str
     full_name: str
     license_key: Optional[str] = ""
 
 
 class AuthLoginRequest(BaseModel):
-    email: str
+    tg_username: Optional[str] = None
+    email: Optional[str] = None
     password: str
+
+
+class ApproveTgRequest(BaseModel):
+    tg_username: str
+    order_id: Optional[str] = ""
+    approved_by: Optional[str] = ""
+
+
+def normalize_tg_username(raw: str) -> str:
+    return (raw or "").strip().lstrip("@").lower()
 
 
 class LicenseActivateRequest(BaseModel):
@@ -87,6 +99,7 @@ def _serialize_user(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": row["id"],
         "email": row["email"],
+        "tg_username": row.get("tg_username") or row["email"],
         "full_name": row["full_name"],
         "license_key": row.get("license_key") or "",
         "tier": row.get("tier") or "trial",
@@ -96,67 +109,85 @@ def _serialize_user(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+@router.post("/approve-tg")
+async def approve_tg_user(payload: ApproveTgRequest) -> Dict[str, Any]:
+    uname = normalize_tg_username(payload.tg_username)
+    if not uname or len(uname) < 3 or " " in uname:
+        raise HTTPException(status_code=400, detail="Некорректный юзернейм Telegram")
+    now = time.time()
+    db.execute(
+        """
+        INSERT OR REPLACE INTO approved_tg_users (tg_username, order_id, approved_by, approved_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (uname, (payload.order_id or "").strip(), (payload.approved_by or "").strip(), now),
+    )
+    return {"ok": True, "tg_username": uname}
+
+
 @router.post("/register")
 async def register(payload: AuthRegisterRequest) -> Dict[str, Any]:
-    email = payload.email.strip().lower()
-    if not email or "@" not in email:
-        raise HTTPException(status_code=400, detail="Invalid email address")
+    raw_ident = payload.tg_username or payload.email or ""
+    uname = normalize_tg_username(raw_ident)
+    if not uname or len(uname) < 3 or " " in uname:
+        raise HTTPException(status_code=400, detail="Введите корректный юзернейм Telegram (без пробелов)")
     if len(payload.password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+        raise HTTPException(status_code=400, detail="Пароль должен быть не короче 6 символов")
 
-    existing = db.fetchone("SELECT * FROM users WHERE email = ?", (email,))
+    approved = db.fetchone("SELECT * FROM approved_tg_users WHERE tg_username = ?", (uname,))
+    if not approved:
+        raise HTTPException(status_code=403, detail="Упс! Кажется ваш ЮЗ не найден 😢")
+
+    existing = db.fetchone(
+        "SELECT * FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
+        (uname, uname),
+    )
     if existing:
-        raise HTTPException(status_code=409, detail="Account with this email already exists")
+        raise HTTPException(status_code=409, detail="Аккаунт с этим юзернеймом уже зарегистрирован")
 
-    supa_res = await _try_supabase_auth("register", email, payload.password)
-    user_id = (supa_res or {}).get("user", {}).get("id") or str(uuid.uuid4())
+    user_id = str(uuid.uuid4())
     tier = parse_license_tier(payload.license_key or "")
+    if tier == "trial" and not (payload.license_key or "").strip():
+        tier = "pro"
     now = time.time()
 
     db.execute(
         """
-        INSERT INTO users (id, email, password_hash, full_name, license_key, tier, onboarding_done, workspace_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 0, '{}', ?)
+        INSERT INTO users (id, email, tg_username, password_hash, full_name, license_key, tier, onboarding_done, workspace_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, '{}', ?)
         """,
         (
             user_id,
-            email,
+            uname,
+            uname,
             _hash_password(payload.password),
-            payload.full_name.strip() or email.split("@")[0],
+            payload.full_name.strip() or uname,
             (payload.license_key or "").strip().upper(),
             tier,
             now,
         ),
     )
     user = db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
-    return {"ok": True, "user": _serialize_user(user), "cloud_synced": supa_res is not None}
+    return {"ok": True, "user": _serialize_user(user), "cloud_synced": False}
 
 
 @router.post("/login")
 async def login(payload: AuthLoginRequest) -> Dict[str, Any]:
-    email = payload.email.strip().lower()
-    user = db.fetchone("SELECT * FROM users WHERE email = ?", (email,))
-    supa_res = await _try_supabase_auth("login", email, payload.password)
+    raw_ident = payload.tg_username or payload.email or ""
+    uname = normalize_tg_username(raw_ident)
+    if not uname:
+        raise HTTPException(status_code=400, detail="Введите юзернейм Telegram")
 
+    user = db.fetchone(
+        "SELECT * FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
+        (uname, uname),
+    )
     if user:
-        if user["password_hash"] != _hash_password(payload.password) and supa_res is None:
-            raise HTTPException(status_code=401, detail="Invalid email or password")
-        return {"ok": True, "user": _serialize_user(user), "cloud_synced": supa_res is not None}
+        if user["password_hash"] != _hash_password(payload.password):
+            raise HTTPException(status_code=401, detail="Неверный юзернейм или пароль")
+        return {"ok": True, "user": _serialize_user(user), "cloud_synced": False}
 
-    if supa_res and supa_res.get("user"):
-        uid = supa_res["user"]["id"]
-        now = time.time()
-        db.execute(
-            """
-            INSERT INTO users (id, email, password_hash, full_name, license_key, tier, onboarding_done, workspace_json, created_at)
-            VALUES (?, ?, ?, ?, '', 'trial', 0, '{}', ?)
-            """,
-            (uid, email, _hash_password(payload.password), email.split("@")[0], now),
-        )
-        created = db.fetchone("SELECT * FROM users WHERE id = ?", (uid,))
-        return {"ok": True, "user": _serialize_user(created), "cloud_synced": True}
-
-    raise HTTPException(status_code=401, detail="Invalid email or password")
+    raise HTTPException(status_code=401, detail="Неверный юзернейм или пароль")
 
 
 @router.post("/license")

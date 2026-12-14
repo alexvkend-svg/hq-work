@@ -75,6 +75,7 @@ export interface WorkspaceNode {
 export interface UserProfile {
   id: string
   email: string
+  tg_username?: string
   full_name: string
   license_key: string
   tier: Tier

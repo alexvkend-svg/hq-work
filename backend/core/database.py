@@ -46,6 +46,7 @@ class Database:
                     CREATE TABLE IF NOT EXISTS users (
                         id TEXT PRIMARY KEY,
                         email TEXT UNIQUE NOT NULL,
+                        tg_username TEXT DEFAULT '',
                         password_hash TEXT NOT NULL,
                         full_name TEXT NOT NULL,
                         license_key TEXT DEFAULT '',
@@ -53,6 +54,13 @@ class Database:
                         onboarding_done INTEGER DEFAULT 0,
                         workspace_json TEXT DEFAULT '{}',
                         created_at REAL NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS approved_tg_users (
+                        tg_username TEXT PRIMARY KEY,
+                        order_id TEXT DEFAULT '',
+                        approved_by TEXT DEFAULT '',
+                        approved_at REAL NOT NULL
                     );
 
                     CREATE TABLE IF NOT EXISTS activity_logs (
@@ -105,6 +113,11 @@ class Database:
                     );
                     """
                 )
+
+                try:
+                    cur.execute("ALTER TABLE users ADD COLUMN tg_username TEXT DEFAULT ''")
+                except sqlite3.OperationalError:
+                    pass
 
                 # Seed default tracker config if empty
                 cur.execute("SELECT COUNT(*) FROM tracker_config")

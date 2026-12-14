@@ -2,9 +2,13 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
+import time
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
+
+import httpx
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import CommandStart
@@ -29,9 +33,53 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_USERNAMES = {"jesplo", "sizhqa"}
 
 STATE_FILE = BASE_DIR / "bot_state.json"
+OBHOD_API_URL = os.getenv("OBHOD_API_URL", "http://127.0.0.1:8765").rstrip("/")
+OBHOD_DB_PATH = Path(os.getenv("LOCALAPPDATA") or (BASE_DIR.parent / "backend" / "data")) / "HQWork" / "hq_work.db"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("tg_sub_bot")
+
+
+async def sync_approved_tg_user(tg_username: str, order_id: str = "", approved_by: str = "") -> None:
+    uname = (tg_username or "").strip().lstrip("@").lower()
+    if not uname:
+        return
+    # 1. Write directly to OBHOD SPACE SQLite database so it works even if desktop app is closed
+    try:
+        OBHOD_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(OBHOD_DB_PATH))
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS approved_tg_users (
+                tg_username TEXT PRIMARY KEY,
+                order_id TEXT DEFAULT '',
+                approved_by TEXT DEFAULT '',
+                approved_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO approved_tg_users (tg_username, order_id, approved_by, approved_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (uname, order_id, approved_by, time.time()),
+        )
+        conn.commit()
+        conn.close()
+        logger.info("Saved @%s into OBHOD SPACE SQLite DB", uname)
+    except Exception as exc:
+        logger.warning("SQLite sync failed for @%s: %s", uname, exc)
+
+    # 2. Also notify running FastAPI backend if online
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            await client.post(
+                f"{OBHOD_API_URL}/api/auth/approve-tg",
+                json={"tg_username": uname, "order_id": order_id, "approved_by": approved_by},
+            )
+    except Exception:
+        pass
 
 
 class OrderFlow(StatesGroup):
@@ -211,6 +259,8 @@ async def handle_approve(callback: CallbackQuery, bot: Bot, state: FSMContext) -
     _save_store(store)
 
     admin_tag = f"@{callback.from_user.username}" if callback.from_user and callback.from_user.username else "админом"
+    order["approved_by"] = admin_tag
+    _save_store(store)
     for ref in order.get("admin_messages", []):
         try:
             await bot.edit_message_reply_markup(
@@ -279,6 +329,8 @@ async def handle_confirm_existing_username(
     tg_username = order.get("buyer_username", "")
     buyer_id = order.get("buyer_id", 0)
 
+    await sync_approved_tg_user(tg_username, order_id, order.get("approved_by", ""))
+
     for admin_id in get_admin_chat_ids():
         try:
             await bot.send_message(
@@ -328,6 +380,8 @@ async def handle_reject(callback: CallbackQuery, bot: Bot, state: FSMContext) ->
     _save_store(store)
 
     admin_tag = f"@{callback.from_user.username}" if callback.from_user and callback.from_user.username else "админом"
+    order["approved_by"] = admin_tag
+    _save_store(store)
     for ref in order.get("admin_messages", []):
         try:
             await bot.edit_message_reply_markup(
@@ -365,6 +419,9 @@ async def handle_buyer_username(message: Message, state: FSMContext, bot: Bot) -
     data = await state.get_data()
     order_id = data.get("order_id", "—")
     buyer_id = message.from_user.id if message.from_user else 0
+    order = store["orders"].get(order_id, {})
+
+    await sync_approved_tg_user(tg_username, str(order_id), order.get("approved_by", ""))
 
     for admin_id in get_admin_chat_ids():
         try:
