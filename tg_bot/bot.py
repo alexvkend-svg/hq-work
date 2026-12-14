@@ -34,7 +34,7 @@ ADMIN_USERNAMES = {"jesplo", "sizhqa"}
 
 STATE_FILE = BASE_DIR / "bot_state.json"
 OBHOD_API_URL = os.getenv("OBHOD_API_URL", "http://127.0.0.1:8765").rstrip("/")
-OBHOD_DB_PATH = Path(os.getenv("LOCALAPPDATA") or (BASE_DIR.parent / "backend" / "data")) / "HQWork" / "hq_work.db"
+OBHOD_DB_PATH = BASE_DIR.parent / "backend" / "data" / "hq_work.db"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("tg_sub_bot")
