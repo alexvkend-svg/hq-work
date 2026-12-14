@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -85,6 +86,7 @@ async def sync_approved_tg_user(tg_username: str, order_id: str = "", approved_b
 class OrderFlow(StatesGroup):
     waiting_receipt = State()
     waiting_tg_username = State()
+    waiting_new_password = State()
 
 
 def _load_store() -> Dict:
@@ -114,6 +116,30 @@ def register_admin_if_matched(user) -> None:
     if not user or not user.username:
         return
     uname = user.username.lstrip("@").lower()
+    users_map = store.setdefault("users", {})
+    if users_map.get(uname) != user.id:
+        users_map[uname] = user.id
+        _save_store(store)
+        try:
+            OBHOD_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(OBHOD_DB_PATH))
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tg_chat_links (
+                    tg_username TEXT PRIMARY KEY,
+                    chat_id INTEGER NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO tg_chat_links (tg_username, chat_id, updated_at) VALUES (?, ?, ?)",
+                (uname, user.id, time.time()),
+            )
+            conn.commit()
+            conn.close()
+        except Exception:
+            pass
     if uname in ADMIN_USERNAMES:
         if store["admins"].get(uname) != user.id:
             store["admins"][uname] = user.id
@@ -438,6 +464,71 @@ async def handle_buyer_username(message: Message, state: FSMContext, bot: Bot) -
     await state.clear()
     await message.answer(
         f"Спасибо! Подписка будет оформлена на {tg_username}. Данные переданы администраторам.",
+        reply_markup=main_keyboard(),
+    )
+
+
+@router.callback_query(F.data.startswith("pwdreset:"))
+async def handle_pwd_reset_click(
+    callback: CallbackQuery, state: FSMContext
+) -> None:
+    register_admin_if_matched(callback.from_user)
+    token = (callback.data or "").split(":", 1)[1]
+    try:
+        conn = sqlite3.connect(str(OBHOD_DB_PATH))
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM password_resets WHERE token = ? AND status = 'pending'",
+            (token,),
+        ).fetchone()
+        conn.close()
+    except Exception:
+        row = None
+
+    if not row:
+        await callback.answer("Ссылка для смены пароля устарела или уже использована", show_alert=True)
+        return
+
+    await state.set_state(OrderFlow.waiting_new_password)
+    await state.update_data(reset_token=token, reset_uname=row["tg_username"])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer("Введите новый пароль (минимум 6 символов):")
+    await callback.answer()
+
+
+@router.message(OrderFlow.waiting_new_password)
+async def handle_new_password_input(message: Message, state: FSMContext) -> None:
+    register_admin_if_matched(message.from_user)
+    new_pwd = (message.text or "").strip()
+    if len(new_pwd) < 6:
+        await message.answer("Пароль должен быть не короче 6 символов. Введите другой пароль:")
+        return
+
+    data = await state.get_data()
+    token = data.get("reset_token", "")
+    uname = data.get("reset_uname", "")
+    pwd_hash = hashlib.sha256(f"hq-work-commercial-v1:{new_pwd}".encode("utf-8")).hexdigest()
+
+    try:
+        conn = sqlite3.connect(str(OBHOD_DB_PATH))
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE lower(tg_username) = ? OR lower(email) = ?",
+            (pwd_hash, uname, uname),
+        )
+        conn.execute("UPDATE password_resets SET status = 'done' WHERE token = ?", (token,))
+        conn.commit()
+        conn.close()
+    except Exception as exc:
+        logger.warning("Password reset DB update failed: %s", exc)
+        await message.answer("Не удалось обновить пароль. Попробуйте позже.")
+        return
+
+    await state.clear()
+    await message.answer(
+        f"✅ Пароль для @{uname} успешно изменён! Теперь вы можете войти в OBHOD SPACE.",
         reply_markup=main_keyboard(),
     )
 

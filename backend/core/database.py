@@ -63,6 +63,19 @@ class Database:
                         approved_at REAL NOT NULL
                     );
 
+                    CREATE TABLE IF NOT EXISTS tg_chat_links (
+                        tg_username TEXT PRIMARY KEY,
+                        chat_id INTEGER NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS password_resets (
+                        token TEXT PRIMARY KEY,
+                        tg_username TEXT NOT NULL,
+                        status TEXT DEFAULT 'pending',
+                        created_at REAL NOT NULL
+                    );
+
                     CREATE TABLE IF NOT EXISTS activity_logs (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         ts REAL NOT NULL,

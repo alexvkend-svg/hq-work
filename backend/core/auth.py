@@ -4,6 +4,7 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import httpx
@@ -49,6 +50,39 @@ def is_operator_username(raw: str) -> bool:
 class RevokeSubRequest(BaseModel):
     operator: str
     tg_username: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    tg_username: str
+
+
+def _read_tg_bot_token() -> str:
+    env_tok = os.environ.get("BOT_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    tg_env = Path(__file__).resolve().parent.parent.parent / "tg_bot" / ".env"
+    if tg_env.exists():
+        for line in tg_env.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("BOT_TOKEN="):
+                return line.split("=", 1)[1].strip()
+    return ""
+
+
+def _lookup_tg_chat_id(uname: str) -> Optional[int]:
+    row = db.fetchone("SELECT chat_id FROM tg_chat_links WHERE tg_username = ?", (uname,))
+    if row and row.get("chat_id"):
+        return int(row["chat_id"])
+    state_file = Path(__file__).resolve().parent.parent.parent / "tg_bot" / "bot_state.json"
+    if state_file.exists():
+        try:
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            for section in ("users", "admins"):
+                cid = (data.get(section) or {}).get(uname)
+                if isinstance(cid, int):
+                    return cid
+        except Exception:
+            pass
+    return None
 
 
 class LicenseActivateRequest(BaseModel):
@@ -357,3 +391,57 @@ async def operator_revoke_subscription(payload: RevokeSubRequest) -> Dict[str, A
         (uname, uname),
     )
     return {"ok": True, "revoked": uname}
+
+
+@router.post("/forgot-password")
+async def forgot_password(payload: ForgotPasswordRequest) -> Dict[str, Any]:
+    uname = normalize_tg_username(payload.tg_username)
+    if not uname or len(uname) < 3 or " " in uname:
+        raise HTTPException(status_code=400, detail="Введите корректный юзернейм Telegram")
+
+    user = db.fetchone(
+        "SELECT * FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
+        (uname, uname),
+    )
+    if not user:
+        raise HTTPException(status_code=404, detail="Аккаунт с таким юзернеймом не найден")
+
+    chat_id = _lookup_tg_chat_id(uname)
+    if not chat_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Сначала напишите /start боту @obhodpaybot в Telegram, чтобы получать уведомления",
+        )
+
+    bot_token = _read_tg_bot_token()
+    if not bot_token:
+        raise HTTPException(status_code=500, detail="BOT_TOKEN не настроен")
+
+    token = uuid.uuid4().hex[:12]
+    db.execute(
+        "INSERT OR REPLACE INTO password_resets (token, tg_username, status, created_at) VALUES (?, ?, 'pending', ?)",
+        (token, uname, time.time()),
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.post(
+                f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                json={
+                    "chat_id": chat_id,
+                    "text": (
+                        f"🔐 Вы забыли пароль от аккаунта @{uname} в OBHOD SPACE?\n"
+                        f"Нажмите кнопку ниже, чтобы задать новый пароль:"
+                    ),
+                    "reply_markup": {
+                        "inline_keyboard": [
+                            [{"text": "🔑 Изменить пароль", "callback_data": f"pwdreset:{token}"}]
+                        ]
+                    },
+                },
+            )
+            r.raise_for_status()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Не удалось отправить уведомление в Telegram: {str(exc)[:80]}")
+
+    return {"ok": True, "message": "Уведомление отправлено в Telegram (@obhodpaybot)"}

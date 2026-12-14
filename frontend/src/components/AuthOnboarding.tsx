@@ -193,6 +193,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
   const [error, setError] = useState('')
+  const [infoMsg, setInfoMsg] = useState('')
 
   const [pendingUser, setPendingUser] = useState<UserProfile | null>(null)
   const [selectedModules, setSelectedModules] = useState<string[]>(['content', 'orders', 'tools'])
@@ -212,8 +213,28 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
     }
   }, [])
 
+  const handleForgotPassword = async () => {
+    setError('')
+    setInfoMsg('')
+    const clean = tgUsername.trim()
+    if (!clean) {
+      setError('Введите ваш юзернейм Telegram, чтобы сбросить пароль')
+      return
+    }
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: JSON.stringify({ tg_username: clean }),
+      })
+      setInfoMsg(res.message || 'Уведомление отправлено в Telegram (@obhodpaybot)')
+    } catch (err: any) {
+      setError(err.message || 'Не удалось отправить запрос в Telegram')
+    }
+  }
+
   const handleAuth = async () => {
     setError('')
+    setInfoMsg('')
     try {
       if (!engineReady) {
         const ok = await waitForBackend(8000)
@@ -351,17 +372,35 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
               </div>
             )}
 
+            {infoMsg && (
+              <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2">
+                {infoMsg}
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode(mode === 'login' ? 'register' : 'login')
-                  setError('')
-                }}
-                className="text-xs text-zinc-400 hover:text-zinc-200"
-              >
-                {mode === 'login' ? 'Создать аккаунт' : 'Уже есть аккаунт'}
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode(mode === 'login' ? 'register' : 'login')
+                    setError('')
+                    setInfoMsg('')
+                  }}
+                  className="text-xs text-zinc-400 hover:text-zinc-200"
+                >
+                  {mode === 'login' ? 'Создать аккаунт' : 'Уже есть аккаунт'}
+                </button>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={handleForgotPassword}
+                    className="text-xs text-zinc-500 hover:text-zinc-300"
+                  >
+                    Забыли пароль?
+                  </button>
+                )}
+              </div>
 
               <button type="submit" className="hidden" aria-hidden="true" />
               <MorphButton
