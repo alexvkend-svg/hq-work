@@ -147,3 +147,9 @@ body,
 .app-no-drag {
   -webkit-app-region: no-drag;
 }
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}

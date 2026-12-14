@@ -172,7 +172,7 @@ export const CatMascotOverlay: React.FC = () => {
     let lastMunchAt = 0;
 
     const frame = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const dt = Math.min(0.033, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
       const c = catRef.current;
@@ -185,24 +185,18 @@ export const CatMascotOverlay: React.FC = () => {
           c.mouseSpeed = Math.hypot(c.mouseVel.x, c.mouseVel.y);
         }
 
-        // Realtime card rect tracking while riding/airborne/grabbed/climbing/splatted/hunting
-        const needsRealtimeScan =
+        // Throttle DOM surface scans: ~30Hz only when airborne/grabbed, ~6Hz when perched/idle
+        const needsFastScan =
           c.state === 'grabbed' ||
           c.state === 'falling' ||
           c.state === 'jump' ||
           c.state === 'wall_splat' ||
           c.state === 'wall_slide' ||
           c.state === 'climb_background' ||
-          c.state === 'vengeance' ||
-          c.state === 'return_viewport' ||
-          c.state === 'snow_play' ||
-          c.state === 'carrying_mouse' ||
-          c.state === 'rat_chase' ||
-          c.state === 'sneak_attack' ||
-          c.perchedNodeId !== null ||
-          Boolean(c.trophyPile && c.trophyPile.nodeId);
+          c.state === 'return_viewport';
+        const scanInterval = needsFastScan ? 33 : 160;
 
-        if (needsRealtimeScan || now - lastSurfaceScanRef.current >= 120) {
+        if (now - lastSurfaceScanRef.current >= scanInterval) {
           surfacesRef.current = scanWorkspaceSurfaces();
           lastSurfaceScanRef.current = now;
         }

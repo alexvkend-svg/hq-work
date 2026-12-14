@@ -938,7 +938,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     const mouseX = e.clientX - rect.left
     const mouseY = e.clientY - rect.top
     const factor = e.deltaY < 0 ? 1.09 : 0.91
-    const nextZoom = Math.min(2.5, Math.max(0.04, zoom * factor))
+    const nextZoom = Math.round(Math.min(2.5, Math.max(0.04, zoom * factor)) * 100) / 100
     const scaleRatio = nextZoom / zoom
     setPan({
       x: mouseX - (mouseX - pan.x) * scaleRatio,
@@ -1130,7 +1130,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           zoom < 0.85 ? 'hq-low-zoom' : ''
         }`}
         style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transform: `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${Number(zoom.toFixed(2))})`,
           willChange: 'auto',
         }}
       >

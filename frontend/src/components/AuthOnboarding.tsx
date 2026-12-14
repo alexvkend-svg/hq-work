@@ -266,7 +266,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
   }
 
   return (
-    <div className="relative w-full h-full bg-[#09090B] flex items-center justify-center p-6">
+    <div className="relative w-full h-full bg-[#09090B] flex items-center justify-center p-6 select-none">
       <div className="fixed bottom-4 right-5 font-mono-num text-[10px] tracking-[0.22em] text-zinc-500/80 uppercase pointer-events-none select-none">
         by OBHOD STUDIO
       </div>
@@ -303,7 +303,13 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
         </div>
 
         {!pendingUser ? (
-          <div className="p-6 space-y-3.5">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              handleAuth()
+            }}
+            className="p-6 space-y-3.5"
+          >
             {mode === 'register' && (
               <div>
                 <label className="block text-[11px] text-zinc-400 mb-1">Имя или никнейм</label>
@@ -311,7 +317,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Alex Mercer"
-                  className="w-full bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
+                  className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
                 />
               </div>
             )}
@@ -323,7 +329,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@domain.com"
-                className="w-full bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
+                className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
               />
             </div>
 
@@ -334,7 +340,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
+                className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-white/25"
               />
             </div>
 
@@ -349,7 +355,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
                     value={licenseKey}
                     onChange={(e) => setLicenseKey(e.target.value)}
                     placeholder="HQW-PRO-XXXX-XXXX"
-                    className="w-full bg-[#09090B] border border-white/10 rounded-lg pl-8 pr-3 py-2 font-mono-num text-xs text-zinc-100 focus:outline-none focus:border-white/25"
+                    className="w-full select-text bg-[#09090B] border border-white/10 rounded-lg pl-8 pr-3 py-2 font-mono-num text-xs text-zinc-100 focus:outline-none focus:border-white/25"
                   />
                 </div>
               </div>
@@ -373,12 +379,13 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) =>
                 {mode === 'login' ? 'Создать аккаунт' : 'Уже есть аккаунт'}
               </button>
 
+              <button type="submit" className="hidden" aria-hidden="true" />
               <MorphButton
                 label={mode === 'login' ? 'Войти' : 'Продолжить'}
                 onAction={handleAuth}
               />
             </div>
-          </div>
+          </form>
         ) : (
           <div className="p-6 space-y-4">
             <div className="flex items-center justify-between text-xs bg-[#09090B] border border-white/[0.07] rounded-lg px-3 py-2">

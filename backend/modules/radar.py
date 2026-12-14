@@ -757,15 +757,14 @@ class RadarService:
                 await self._broadcaster({"type": "radar:update", "data": payload})
             return payload
 
-        # Purge legacy corporate job channel rows from cache
+        # Purge legacy corporate job channel rows and any RU-site rows mistakenly cached under KZ
         db.execute("DELETE FROM orders_cache WHERE source = ?", ("@it_kz_jobs",))
+        db.execute(
+            "DELETE FROM orders_cache WHERE country = 'KZ' AND source IN ('FL.ru', 'FL.ru Web', 'Habr Freelance')"
+        )
 
         async with httpx.AsyncClient(timeout=9.0, follow_redirects=True) as client:
             tasks = []
-            if "KZ" in countries:
-                tasks.append(_fetch_fl_rss(client, country="KZ", category=5, kz_filter=True))
-                tasks.append(_fetch_fl_rss(client, country="KZ", category=2, kz_filter=True))
-                tasks.append(_fetch_habr(client, country="KZ", kz_filter=True))
             if "RU" in countries:
                 tasks.append(_fetch_habr(client, country="RU", kz_filter=False))
                 tasks.append(_fetch_fl_rss(client, country="RU", category=5, kz_filter=False))

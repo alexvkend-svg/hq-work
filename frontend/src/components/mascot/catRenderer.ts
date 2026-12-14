@@ -2932,20 +2932,20 @@ export function renderCatScene(
     ctx.restore();
   }
 
-  // 8. Subtle purr vibration & landing_shake fur tremor
+  // 8. Subtle purr vibration & landing_shake fur tremor (gentle, no jarring jitter)
   const purrJitterX =
     cat.purrIntensity > 0.15
-      ? Math.sin(nowSec * 56) * cat.purrIntensity * 0.85
+      ? Math.sin(nowSec * 36) * cat.purrIntensity * 0.22
       : 0;
   const purrJitterY =
     cat.purrIntensity > 0.15
-      ? Math.cos(nowSec * 48) * cat.purrIntensity * 0.45
+      ? Math.cos(nowSec * 30) * cat.purrIntensity * 0.12
       : 0;
 
   const isShaking = cat.state === 'landing_shake' || cat.shakeTimer > 0;
   const shakeEnv = isShaking ? clamp(cat.shakeTimer / 0.48, 0, 1) : 0;
-  const shakeX = isShaking ? Math.sin(nowSec * 64) * 3.0 * shakeEnv : 0;
-  const shakeRot = isShaking ? Math.sin(nowSec * 58) * 0.09 * shakeEnv : 0;
+  const shakeX = isShaking ? Math.sin(nowSec * 42) * 1.2 * shakeEnv : 0;
+  const shakeRot = isShaking ? Math.sin(nowSec * 38) * 0.03 * shakeEnv : 0;
 
   // 9. Verlet spiky tail anchored 100% to pelvis (+ micro purr/shake offset so it never separates!)
   const hideBackTail = isLying && cat.liePose === 'curled';
