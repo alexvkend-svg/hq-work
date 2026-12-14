@@ -262,12 +262,19 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
     rows = db.fetchall(
         "SELECT id, email, tg_username, full_name, tier, created_at FROM users ORDER BY created_at DESC"
     )
-    approved_rows = db.fetchall("SELECT tg_username FROM approved_tg_users")
+    approved_rows = db.fetchall(
+        "SELECT tg_username, order_id, approved_by, approved_at FROM approved_tg_users ORDER BY approved_at DESC"
+    )
     approved_set = {normalize_tg_username(r["tg_username"]) for r in approved_rows}
+
     accounts = []
+    seen_unames = set()
     for r in rows:
         uname = normalize_tg_username(r.get("tg_username") or r["email"])
         tier = (r.get("tier") or "trial").lower()
+        if tier == "revoked":
+            continue
+        seen_unames.add(uname)
         accounts.append(
             {
                 "id": r["id"],
@@ -275,10 +282,29 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
                 "full_name": r["full_name"],
                 "tier": tier,
                 "is_operator": uname in OPERATOR_USERNAMES,
-                "has_subscription": tier != "revoked" and (uname in approved_set or uname in OPERATOR_USERNAMES or tier in ("pro", "team")),
+                "has_subscription": uname in approved_set or uname in OPERATOR_USERNAMES or tier in ("pro", "team"),
                 "created_at": r["created_at"],
             }
         )
+
+    for ar in approved_rows:
+        uname = normalize_tg_username(ar["tg_username"])
+        if not uname or uname in seen_unames:
+            continue
+        seen_unames.add(uname)
+        accounts.append(
+            {
+                "id": f"tg:{uname}",
+                "tg_username": uname,
+                "full_name": "Одобрен в боте (TG)",
+                "tier": "pro",
+                "is_operator": uname in OPERATOR_USERNAMES,
+                "has_subscription": True,
+                "created_at": ar.get("approved_at") or 0,
+            }
+        )
+
+    accounts.sort(key=lambda a: a.get("created_at") or 0, reverse=True)
     return {"ok": True, "accounts": accounts}
 
 
@@ -286,17 +312,32 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
 async def operator_user_weekly(target_user_id: str, operator: str = "") -> Dict[str, Any]:
     if not is_operator_username(operator):
         raise HTTPException(status_code=403, detail="Доступ только для операторов")
+
+    from modules.tracker import tracker_service
+
+    if target_user_id.startswith("tg:"):
+        uname = normalize_tg_username(target_user_id[3:])
+        approved = db.fetchone("SELECT * FROM approved_tg_users WHERE tg_username = ?", (uname,))
+        if not approved:
+            raise HTTPException(status_code=404, detail="Пользователь не найден")
+        account = {
+            "id": target_user_id,
+            "email": uname,
+            "tg_username": uname,
+            "full_name": "Одобрен в боте (TG)",
+            "tier": "pro",
+            "is_operator": uname in OPERATOR_USERNAMES,
+        }
+        return {"ok": True, "account": account, "review": tracker_service.get_weekly_review()}
+
     user = db.fetchone("SELECT * FROM users WHERE id = ?", (target_user_id,))
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
-    from modules.tracker import tracker_service
-
-    review = tracker_service.get_weekly_review()
     return {
         "ok": True,
         "account": _serialize_user(user),
-        "review": review,
+        "review": tracker_service.get_weekly_review(),
     }
 
 
@@ -312,7 +353,7 @@ async def operator_revoke_subscription(payload: RevokeSubRequest) -> Dict[str, A
 
     db.execute("DELETE FROM approved_tg_users WHERE tg_username = ?", (uname,))
     db.execute(
-        "UPDATE users SET tier = 'revoked' WHERE lower(tg_username) = ? OR lower(email) = ?",
+        "DELETE FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
         (uname, uname),
     )
     return {"ok": True, "revoked": uname}

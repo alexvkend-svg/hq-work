@@ -114,8 +114,10 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
         }),
       })
       sound.playClick()
-      onNotify(`Подписка отозвана у @${selected.tg_username}`)
-      setSelected((prev) => (prev ? { ...prev, tier: 'revoked', has_subscription: false } : null))
+      onNotify(`Подписка отозвана и аккаунт @${selected.tg_username} удалён`)
+      setAccounts((prev) => prev.filter((a) => a.tg_username !== selected.tg_username))
+      setSelected(null)
+      setWeekly(null)
       await fetchAccounts()
     } catch (err: any) {
       onNotify(err.message || 'Ошибка отзыва подписки')
