@@ -54,9 +54,9 @@ NICHE_KEYWORDS = {
 }
 
 TELEGRAM_CHANNELS_BY_COUNTRY = {
-    "KZ": ["freelance_kz", "kz_freelance", "zakazy_kz", "freelance_birzha_kz"],
-    "RU": ["freelance_ru_orders", "dev_orders_cis", "work_for_it"],
-    "BY": ["freelance_by", "it_belarus_jobs"],
+    "KZ": ["vakankz", "freelancekazkz"],
+    "RU": ["freelance_ru_orders", "dev_orders_cis", "work_for_it", "normrabota", "theyseeku"],
+    "BY": ["JobsBelarus", "pratsa_vakansii", "freelance_by"],
     "GLOBAL": ["remote_dev_jobs", "remotedevjobs", "freelance_remote_jobs"],
 }
 
@@ -858,7 +858,7 @@ class RadarService:
         self.last_sources = sources_status
         self.scanning = False
 
-        payload = {"orders": matched[:60], "sources": sources_status, "scanned_at": now}
+        payload = {"countries": countries, "orders": matched[:60], "sources": sources_status, "scanned_at": now}
         if self._broadcaster:
             await self._broadcaster({"type": "radar:update", "data": payload})
         return payload

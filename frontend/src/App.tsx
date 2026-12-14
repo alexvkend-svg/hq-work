@@ -435,7 +435,20 @@ export const App: React.FC = () => {
           }
         }
         if (msg.type === 'radar:update') {
-          setRadarOrders(msg.data.orders || [])
+          const updatedCountries: string[] = (msg.data.countries || []).map((c: string) =>
+            String(c).toUpperCase(),
+          )
+          const incoming: RadarOrder[] = msg.data.orders || []
+          if (updatedCountries.length > 0) {
+            setRadarOrders((prev) => {
+              const kept = prev.filter(
+                (o) => !updatedCountries.includes((o.country || '').toUpperCase()),
+              )
+              return [...incoming, ...kept]
+            })
+          } else if (incoming.length > 0) {
+            setRadarOrders(incoming)
+          }
           setRadarSources(msg.data.sources || [])
         }
       },

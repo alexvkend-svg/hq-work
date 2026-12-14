@@ -145,16 +145,6 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
     }
   }, [storageKey, niches, keywords, stopWords, minBudget, channels])
 
-  useEffect(() => {
-    apiRequest<{ orders: RadarOrder[]; sources: RadarSourceStatus[] }>('/api/radar/orders')
-      .then((res) => onOrdersUpdate(res.orders || [], res.sources || []))
-      .catch(() => {})
-  }, [])
-
-  const toggleItem = (list: string[], val: string, setter: (next: string[]) => void) => {
-    setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val])
-  }
-
   const runScan = async () => {
     const res = await apiRequest<{ orders: RadarOrder[]; sources: RadarSourceStatus[] }>('/api/radar/scan', {
       method: 'POST',
@@ -173,6 +163,38 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
     const otherOrders = orders.filter((o) => (o.country || '').toUpperCase() !== region)
     setRegionSources(res.sources || [])
     onOrdersUpdate([...regionOrders, ...otherOrders], res.sources || [])
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    apiRequest<{ orders: RadarOrder[]; sources: RadarSourceStatus[] }>('/api/radar/orders')
+      .then((res) => {
+        if (cancelled) return
+        const cached = res.orders || []
+        const forRegion = cached.filter((o) => (o.country || '').toUpperCase() === region)
+        if (forRegion.length > 0) {
+          const otherOrders = orders.filter((o) => (o.country || '').toUpperCase() !== region)
+          onOrdersUpdate([...forRegion, ...otherOrders], res.sources || [])
+        } else {
+          runScan().catch(() => {})
+        }
+      })
+      .catch(() => {
+        if (!cancelled) runScan().catch(() => {})
+      })
+
+    const timer = window.setInterval(() => {
+      runScan().catch(() => {})
+    }, 180000)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [region])
+
+  const toggleItem = (list: string[], val: string, setter: (next: string[]) => void) => {
+    setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val])
   }
 
   const openUrl = (url: string) => {
@@ -321,22 +343,14 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
             Нажми «Скан» для поиска онлайн-заказов
           </div>
         ) : (
-          visibleOrders.slice(0, 20).map((ord, idx) => {
+          visibleOrders.slice(0, 20).map((ord) => {
             const cleanTitle = cleanCardText(ord.title, true) || ord.title
             const cleanSummary = getCleanSummary(cleanTitle, ord.description || '')
             const budgetBadge = getBudgetBadge(ord.budget, region)
 
             return (
-              <motion.div
+              <div
                 key={ord.id}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  type: 'spring',
-                  stiffness: 380,
-                  damping: 30,
-                  delay: Math.min(idx * 0.025, 0.25),
-                }}
                 className="bg-[#09090B]/90 hover:bg-[#141419] border border-white/[0.08] hover:border-white/[0.15] rounded-lg p-2.5 transition-colors"
               >
                 {/* Top row: Source / Region tag + Prominent Budget Badge */}
@@ -396,7 +410,7 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
                     </motion.button>
                   </div>
                 </div>
-              </motion.div>
+              </div>
             )
           })
         )}
