@@ -4,8 +4,10 @@ import { Player, PlayerRef } from '@remotion/player'
 import {
   Download,
   Film,
+  Headphones,
   Loader2,
   Monitor,
+  Music2,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react'
 import { api, RenderStatus, SearchTrackItem, TrackLoadedResponse } from '../../modules/lyric_studio/api'
 import { ScenarioEditor } from '../../modules/lyric_studio/components/ScenarioEditor'
+import { MusicQuizStudio } from '../../modules/lyric_studio/quiz/MusicQuizStudio'
 import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
 import { AspectRatio, LyricWord, Scenario } from '../../modules/lyric_studio/types/scenario'
 import {
@@ -29,6 +32,7 @@ import { sound } from '../../services/sound'
 const SPRING = { type: 'spring' as const, stiffness: 380, damping: 30, mass: 0.8 }
 
 type EditorTab = 'lyrics' | 'widgets' | 'pushes' | 'design'
+type StudioMode = 'lyric' | 'quiz'
 
 interface LyricWorkspaceNodeCardProps {
   node: WorkspaceNode
@@ -67,6 +71,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
   onCloseBranch,
 }) => {
   const playerRef = useRef<PlayerRef | null>(null)
+  const [studioMode, setStudioMode] = useState<StudioMode>('lyric')
   const [platform, setPlatform] = useState<'ytmusic' | 'soundcloud' | 'url'>('ytmusic')
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
@@ -246,6 +251,19 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
     onCloseBranch(node.id)
   }
 
+  const handleSwitchMode = (nextMode: StudioMode) => {
+    if (nextMode === studioMode) return
+    sound.playClick()
+    if (studioMode === 'lyric') {
+      try {
+        playerRef.current?.pause()
+      } catch {
+        // ignore
+      }
+    }
+    setStudioMode(nextMode)
+  }
+
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
     const q = query.trim()
@@ -409,8 +427,73 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      {/* Top Toolbar: Source · Search · Найти · MP3/WAV · 9:16/16:9 · Close (×) */}
-      <div className="flex flex-wrap items-center gap-1.5 relative shrink-0 pb-2 border-b border-white/[0.07]">
+      {/* Top Mode Switcher: [ Лирик-видео ] | [ Угадай трек (Quiz) ] + Close (×) */}
+      <div className="flex items-center justify-between gap-2 shrink-0 pb-2 border-b border-white/[0.08]">
+        <div
+          role="tablist"
+          aria-label="Режим студии"
+          className="inline-flex items-center rounded-xl bg-[#09090B] border border-white/[0.11] p-0.5 gap-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioMode === 'lyric'}
+            data-testid="studio-mode-lyric"
+            onClick={() => handleSwitchMode('lyric')}
+            className={`h-7 px-3 rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-all ${
+              studioMode === 'lyric'
+                ? 'bg-zinc-100 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
+            }`}
+          >
+            <Music2 className="w-3 h-3" />
+            <span>Лирик-видео</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioMode === 'quiz'}
+            data-testid="studio-mode-quiz"
+            onClick={() => handleSwitchMode('quiz')}
+            className={`h-7 px-3 rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-all ${
+              studioMode === 'quiz'
+                ? 'bg-zinc-100 text-zinc-950 shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
+            }`}
+          >
+            <Headphones className="w-3 h-3" />
+            <span>Угадай трек (Quiz)</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {studioMode === 'quiz' && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] font-mono-num text-[9.5px] text-zinc-400">
+              <span>9:16</span>
+              <span className="text-zinc-600">•</span>
+              <span>1080×1920</span>
+              <span className="text-zinc-600">•</span>
+              <span>Web Audio DSP</span>
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="lyric-studio-close"
+            onClick={handleCloseSafe}
+            title="Закрыть студию"
+            className="h-7 w-7 rounded-lg bg-[#18181B] hover:bg-rose-500/25 border border-white/10 flex items-center justify-center text-zinc-400 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {studioMode === 'quiz' ? (
+        <MusicQuizStudio onExportDone={onRenderDone} />
+      ) : (
+        <>
+          {/* Top Toolbar: Source · Search · Найти · MP3/WAV · 9:16/16:9 */}
+          <div className="flex flex-wrap items-center gap-1.5 relative shrink-0 pb-2 border-b border-white/[0.07]">
         <form onSubmit={handleSearch} className="flex-1 min-w-[260px] flex items-center gap-1.5">
           <select
             value={platform}
@@ -467,16 +550,6 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
           })}
         </div>
 
-        <button
-          type="button"
-          data-testid="lyric-studio-close"
-          onClick={handleCloseSafe}
-          title="Закрыть студию"
-          className="h-7 w-7 rounded-lg bg-[#18181B] hover:bg-rose-500/25 border border-white/10 flex items-center justify-center text-zinc-400 hover:text-white"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-
         {/* Search Results Dropdown */}
         <AnimatePresence>
           {results.length > 0 && (
@@ -485,7 +558,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
               transition={SPRING}
-              className="absolute left-0 right-0 top-9 z-30 rounded-xl bg-[#111114]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 max-h-52 overflow-y-auto space-y-1"
+              className="absolute left-0 right-0 top-9 z-30 rounded-xl bg-[#111114]/[0.98] backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 max-h-52 overflow-y-auto space-y-1"
             >
               <div className="flex items-center justify-between px-2 py-0.5 text-[9.5px] font-mono-num text-zinc-500">
                 <span>РЕЗУЛЬТАТЫ ПОИСКА</span>
@@ -823,6 +896,8 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
           </button>
         </div>
       </div>
+        </>
+      )}
     </div>
   )
 }
