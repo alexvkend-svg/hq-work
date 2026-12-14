@@ -328,7 +328,7 @@ async def operator_user_weekly(target_user_id: str, operator: str = "") -> Dict[
             "tier": "pro",
             "is_operator": uname in OPERATOR_USERNAMES,
         }
-        return {"ok": True, "account": account, "review": tracker_service.get_weekly_review()}
+        return {"ok": True, "account": account, "review": tracker_service.build_weekly_review()}
 
     user = db.fetchone("SELECT * FROM users WHERE id = ?", (target_user_id,))
     if not user:
@@ -337,7 +337,7 @@ async def operator_user_weekly(target_user_id: str, operator: str = "") -> Dict[
     return {
         "ok": True,
         "account": _serialize_user(user),
-        "review": tracker_service.get_weekly_review(),
+        "review": tracker_service.build_weekly_review(),
     }
 
 
