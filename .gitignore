@@ -28,6 +28,7 @@ generated_media/
 !.env.example
 config.json
 **/config.json
+tg_bot/bot_state.json
 
 # Databases
 *.db

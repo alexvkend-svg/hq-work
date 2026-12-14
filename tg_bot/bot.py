@@ -1,0 +1,332 @@
+import asyncio
+import json
+import logging
+import os
+import uuid
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+)
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+ADMIN_USERNAMES = {"jesplo", "sizhqa"}
+
+STATE_FILE = BASE_DIR / "bot_state.json"
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger("tg_sub_bot")
+
+
+class OrderFlow(StatesGroup):
+    waiting_receipt = State()
+    waiting_tg_username = State()
+
+
+def _load_store() -> Dict:
+    if STATE_FILE.exists():
+        try:
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"admins": {}, "orders": {}}
+
+
+def _save_store(store: Dict) -> None:
+    STATE_FILE.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+store = _load_store()
+
+# Optional fallback: comma-separated numeric chat_ids in ADMIN_CHAT_IDS env
+for raw_id in os.getenv("ADMIN_CHAT_IDS", "").split(","):
+    clean = raw_id.strip()
+    if clean.lstrip("-").isdigit():
+        store["admins"][f"id:{clean}"] = int(clean)
+_save_store(store)
+
+
+def register_admin_if_matched(user) -> None:
+    if not user or not user.username:
+        return
+    uname = user.username.lstrip("@").lower()
+    if uname in ADMIN_USERNAMES:
+        if store["admins"].get(uname) != user.id:
+            store["admins"][uname] = user.id
+            _save_store(store)
+            logger.info("Registered admin @%s -> chat_id=%s", uname, user.id)
+
+
+def get_admin_chat_ids() -> List[int]:
+    ids: List[int] = []
+    for k, v in store.get("admins", {}).items():
+        if isinstance(v, int) and v not in ids:
+            ids.append(v)
+    return ids
+
+
+def main_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Купить"), KeyboardButton(text="Получить подписку")],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def admin_review_keyboard(order_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Одобрить", callback_data=f"approve:{order_id}"),
+                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{order_id}"),
+            ]
+        ]
+    )
+
+
+router = Router()
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext) -> None:
+    register_admin_if_matched(message.from_user)
+    await state.clear()
+    await message.answer(
+        "Добро пожаловать! Выберите действие:",
+        reply_markup=main_keyboard(),
+    )
+
+
+@router.message(F.text.casefold().in_({"купить", "1. купить", "1 купить"}))
+async def handle_buy(message: Message, state: FSMContext) -> None:
+    register_admin_if_matched(message.from_user)
+    await state.clear()
+    await message.answer("информация о покупке", reply_markup=main_keyboard())
+
+
+@router.message(F.text.casefold().in_({"получить подписку", "2. получить подписку", "2 получить подписку"}))
+async def handle_get_subscription(message: Message, state: FSMContext) -> None:
+    register_admin_if_matched(message.from_user)
+    await state.set_state(OrderFlow.waiting_receipt)
+    await message.answer("предъявите чек")
+
+
+@router.message(OrderFlow.waiting_receipt)
+async def handle_receipt(message: Message, state: FSMContext, bot: Bot) -> None:
+    register_admin_if_matched(message.from_user)
+    if not message.from_user:
+        return
+
+    admin_ids = get_admin_chat_ids()
+    if not admin_ids:
+        await message.answer(
+            "Администраторы (@jesplo, @sizhqa) ещё не запустили бота (/start). Попробуйте чуть позже."
+        )
+        return
+
+    order_id = uuid.uuid4().hex[:10]
+    buyer_id = message.from_user.id
+    buyer_uname = f"@{message.from_user.username}" if message.from_user.username else "без @username"
+    buyer_name = message.from_user.full_name or "Покупатель"
+
+    store["orders"][order_id] = {
+        "buyer_id": buyer_id,
+        "buyer_chat_id": message.chat.id,
+        "buyer_username": buyer_uname,
+        "buyer_name": buyer_name,
+        "status": "pending",
+        "admin_messages": [],
+    }
+
+    caption = (
+        f"🧾 Новый чек на проверку (#{order_id})\n"
+        f"Покупатель: {buyer_name} ({buyer_uname}, ID: {buyer_id})"
+    )
+
+    sent_refs = []
+    for admin_id in admin_ids:
+        try:
+            if message.photo:
+                sent = await bot.send_photo(
+                    chat_id=admin_id,
+                    photo=message.photo[-1].file_id,
+                    caption=caption,
+                    reply_markup=admin_review_keyboard(order_id),
+                )
+            elif message.document:
+                sent = await bot.send_document(
+                    chat_id=admin_id,
+                    document=message.document.file_id,
+                    caption=caption,
+                    reply_markup=admin_review_keyboard(order_id),
+                )
+            else:
+                text_body = message.text or message.caption or "[вложение]"
+                sent = await bot.send_message(
+                    chat_id=admin_id,
+                    text=f"{caption}\n\nЧек:\n{text_body}",
+                    reply_markup=admin_review_keyboard(order_id),
+                )
+            sent_refs.append({"chat_id": admin_id, "message_id": sent.message_id})
+        except Exception as exc:
+            logger.warning("Failed to forward receipt to admin %s: %s", admin_id, exc)
+
+    store["orders"][order_id]["admin_messages"] = sent_refs
+    _save_store(store)
+
+    await state.clear()
+    await message.answer("Чек отправлен на проверку. Ожидайте решения.", reply_markup=main_keyboard())
+
+
+@router.callback_query(F.data.startswith("approve:"))
+async def handle_approve(callback: CallbackQuery, bot: Bot, state: FSMContext) -> None:
+    register_admin_if_matched(callback.from_user)
+    order_id = (callback.data or "").split(":", 1)[1]
+    order = store["orders"].get(order_id)
+    if not order:
+        await callback.answer("Заявка не найдена", show_alert=True)
+        return
+    if order["status"] != "pending":
+        await callback.answer(f"Уже обработано ({order['status']})", show_alert=True)
+        return
+
+    order["status"] = "approved"
+    _save_store(store)
+
+    admin_tag = f"@{callback.from_user.username}" if callback.from_user and callback.from_user.username else "админом"
+    for ref in order.get("admin_messages", []):
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=ref["chat_id"],
+                message_id=ref["message_id"],
+                reply_markup=None,
+            )
+            await bot.send_message(
+                chat_id=ref["chat_id"],
+                text=f"✅ Заявка #{order_id} одобрена ({admin_tag}). Ожидаем @username покупателя.",
+            )
+        except Exception:
+            pass
+
+    # Put buyer into waiting_tg_username state
+    buyer_key = StorageKey(
+        bot_id=bot.id,
+        chat_id=order["buyer_chat_id"],
+        user_id=order["buyer_id"],
+    )
+    buyer_ctx = FSMContext(storage=state.storage, key=buyer_key)
+    await buyer_ctx.set_state(OrderFlow.waiting_tg_username)
+    await buyer_ctx.update_data(order_id=order_id)
+
+    await bot.send_message(
+        chat_id=order["buyer_chat_id"],
+        text="Оплата одобрена! Отправьте ваш @username в Telegram для получения подписки:",
+    )
+    await callback.answer("Одобрено")
+
+
+@router.callback_query(F.data.startswith("reject:"))
+async def handle_reject(callback: CallbackQuery, bot: Bot, state: FSMContext) -> None:
+    register_admin_if_matched(callback.from_user)
+    order_id = (callback.data or "").split(":", 1)[1]
+    order = store["orders"].get(order_id)
+    if not order:
+        await callback.answer("Заявка не найдена", show_alert=True)
+        return
+    if order["status"] != "pending":
+        await callback.answer(f"Уже обработано ({order['status']})", show_alert=True)
+        return
+
+    order["status"] = "rejected"
+    _save_store(store)
+
+    admin_tag = f"@{callback.from_user.username}" if callback.from_user and callback.from_user.username else "админом"
+    for ref in order.get("admin_messages", []):
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=ref["chat_id"],
+                message_id=ref["message_id"],
+                reply_markup=None,
+            )
+            await bot.send_message(
+                chat_id=ref["chat_id"],
+                text=f"❌ Заявка #{order_id} отклонена ({admin_tag}).",
+            )
+        except Exception:
+            pass
+
+    buyer_key = StorageKey(
+        bot_id=bot.id,
+        chat_id=order["buyer_chat_id"],
+        user_id=order["buyer_id"],
+    )
+    buyer_ctx = FSMContext(storage=state.storage, key=buyer_key)
+    await buyer_ctx.clear()
+
+    await bot.send_message(chat_id=order["buyer_chat_id"], text="увы нет")
+    await callback.answer("Отклонено")
+
+
+@router.message(OrderFlow.waiting_tg_username)
+async def handle_buyer_username(message: Message, state: FSMContext, bot: Bot) -> None:
+    register_admin_if_matched(message.from_user)
+    tg_username = (message.text or "").strip()
+    if not tg_username:
+        await message.answer("Пожалуйста, отправьте текстом ваш @username в Telegram.")
+        return
+
+    data = await state.get_data()
+    order_id = data.get("order_id", "—")
+    buyer_id = message.from_user.id if message.from_user else 0
+
+    for admin_id in get_admin_chat_ids():
+        try:
+            await bot.send_message(
+                chat_id=admin_id,
+                text=(
+                    f"👤 Покупатель по заявке #{order_id} (ID: {buyer_id}) "
+                    f"отправил юз Telegram: {tg_username}"
+                ),
+            )
+        except Exception as exc:
+            logger.warning("Failed to forward username to admin %s: %s", admin_id, exc)
+
+    await state.clear()
+    await message.answer("Спасибо! Ваш юз отправлен администраторам.", reply_markup=main_keyboard())
+
+
+@router.message()
+async def fallback_handler(message: Message) -> None:
+    register_admin_if_matched(message.from_user)
+    await message.answer("Выберите действие на клавиатуре:", reply_markup=main_keyboard())
+
+
+async def main() -> None:
+    if not BOT_TOKEN:
+        raise RuntimeError("Не задан BOT_TOKEN в c:\\hqos\\tg_bot\\.env")
+    bot = Bot(token=BOT_TOKEN)
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(router)
+    logger.info("Telegram subscription bot started.")
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
