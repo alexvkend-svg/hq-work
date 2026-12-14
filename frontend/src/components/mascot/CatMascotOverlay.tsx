@@ -95,6 +95,7 @@ export const CatMascotOverlay: React.FC = () => {
     const cat = createInitialCat(initialVw, initialVh);
     catRef.current = cat;
 
+    // Strictly lazy AudioContext: constructor stores initial muted state without creating AudioContext
     const audio = new CatAudioEngine(readSavedMuted());
     audioRef.current = audio;
 
@@ -132,7 +133,6 @@ export const CatMascotOverlay: React.FC = () => {
       const vx = prev.t > 0 ? (e.clientX - prev.x) / dtSec : 0;
       const vy = prev.t > 0 ? (e.clientY - prev.y) / dtSec : 0;
 
-      // Smooth pointer velocity to avoid single-event jitter
       c.mouse.x = e.clientX;
       c.mouse.y = e.clientY;
       c.mouseVel.x = c.mouseVel.x * 0.45 + vx * 0.55;
@@ -162,6 +162,14 @@ export const CatMascotOverlay: React.FC = () => {
     let lastTime = performance.now();
     let prevState = cat.state;
     let prevEyeReactTimer = cat.eyeReactTimer;
+    let prevSlapComboCount = cat.slapComboCount;
+    let prevSwatHigh = false;
+    let prevGuardingTrophy = cat.guardingTrophy;
+    let prevLatestScratch =
+      cat.scratchMarks.length > 0
+        ? cat.scratchMarks[cat.scratchMarks.length - 1]
+        : null;
+    let lastMunchAt = 0;
 
     const frame = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
@@ -169,7 +177,6 @@ export const CatMascotOverlay: React.FC = () => {
 
       const c = catRef.current;
       if (c) {
-        // Decay pointer speed gently when mouse rests still
         const idleSinceMove = now - lastPointerRef.current.t;
         if (!isGrabbingRef.current && idleSinceMove > 65) {
           const decay = Math.pow(0.04, dt);
@@ -178,32 +185,75 @@ export const CatMascotOverlay: React.FC = () => {
           c.mouseSpeed = Math.hypot(c.mouseVel.x, c.mouseVel.y);
         }
 
-        // Scan workspace card rects every frame while riding/airborne/grabbed, else every ~120ms
+        // Realtime card rect tracking while riding/airborne/grabbed/climbing/splatted/hunting
         const needsRealtimeScan =
           c.state === 'grabbed' ||
           c.state === 'falling' ||
           c.state === 'jump' ||
-          c.perchedNodeId !== null;
+          c.state === 'wall_splat' ||
+          c.state === 'wall_slide' ||
+          c.state === 'climb_background' ||
+          c.state === 'vengeance' ||
+          c.state === 'return_viewport' ||
+          c.state === 'snow_play' ||
+          c.state === 'carrying_mouse' ||
+          c.state === 'rat_chase' ||
+          c.state === 'sneak_attack' ||
+          c.perchedNodeId !== null ||
+          Boolean(c.trophyPile && c.trophyPile.nodeId);
+
         if (needsRealtimeScan || now - lastSurfaceScanRef.current >= 120) {
           surfacesRef.current = scanWorkspaceSurfaces();
           lastSurfaceScanRef.current = now;
         }
 
-        // Step physics & AI
         stepCatSimulation(c, dt, vw, vh, surfacesRef.current);
 
-        // Sync audio cues (purr continuous + one-shot swat / hiss triggers)
+        // Sync lazy Web Audio cues cleanly
         const eng = audioRef.current;
         if (eng) {
           eng.updatePurr(c.purrIntensity);
+
+          if (c.state === 'wall_splat' && prevState !== 'wall_splat') {
+            eng.playSplat();
+          }
+
+          if (c.guardingTrophy && !prevGuardingTrophy) {
+            eng.playHiss();
+          }
+
+          const latestScratch =
+            c.scratchMarks.length > 0
+              ? c.scratchMarks[c.scratchMarks.length - 1]
+              : null;
+          if (
+            c.state === 'climb_background' &&
+            latestScratch !== null &&
+            latestScratch !== prevLatestScratch
+          ) {
+            eng.playScratch();
+          }
+          prevLatestScratch = latestScratch;
+
+          if (c.state === 'eating_mouse' && now - lastMunchAt > 360) {
+            eng.playMunch();
+            lastMunchAt = now;
+          }
 
           const enteredRatSwat =
             c.state === 'rat_swat' && prevState !== 'rat_swat';
           const enteredEyeReact =
             c.state === 'eye_react' &&
             (prevState !== 'eye_react' || c.eyeReactTimer > prevEyeReactTimer + 0.08);
+          const vengeanceSlapTick =
+            c.state === 'vengeance' && c.slapComboCount > prevSlapComboCount;
+          const swatHigh = c.swatProgress > 0.52;
+          const otherSwatPulse =
+            swatHigh &&
+            !prevSwatHigh &&
+            (c.state === 'snow_play' || c.state === 'sneak_attack');
 
-          if (enteredRatSwat) {
+          if (enteredRatSwat || vengeanceSlapTick || otherSwatPulse) {
             eng.playSwat();
           } else if (enteredEyeReact) {
             if (c.eyeReactKind === 'startled_hiss') {
@@ -215,11 +265,15 @@ export const CatMascotOverlay: React.FC = () => {
               eng.playSwat();
             }
           }
+          prevSwatHigh = swatHigh;
         }
+
         prevState = c.state;
         prevEyeReactTimer = c.eyeReactTimer;
+        prevSlapComboCount = c.slapComboCount;
+        prevGuardingTrophy = c.guardingTrophy;
 
-        // Render full-viewport high-DPI canvas
+        // Render full-viewport high-DPI canvas at consistent screen-space scale
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, vw, vh);
         renderCatScene(ctx, c, now / 1000);
@@ -286,14 +340,9 @@ export const CatMascotOverlay: React.FC = () => {
       const cat = catRef.current;
       if (!cat) return;
 
+      // Always stop propagation & default on the cat silhouette to lock workspace camera
       e.stopPropagation();
       e.preventDefault();
-
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer capture is unavailable
-      }
 
       const now = performance.now();
       lastPointerRef.current = { x: e.clientX, y: e.clientY, t: now };
@@ -304,7 +353,13 @@ export const CatMascotOverlay: React.FC = () => {
       cat.mouseSpeed = 0;
 
       const zone = startCatGrab(cat, e.clientX, e.clientY);
+      // Only capture pointer when an actual ragdoll grab started (eye-poke click triggers vengeance and returns 'none')
       if (zone !== 'none') {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unavailable
+        }
         isGrabbingRef.current = true;
         grabPointerIdRef.current = e.pointerId;
         cat.grabPoint.x = e.clientX;
@@ -424,8 +479,8 @@ export const CatMascotOverlay: React.FC = () => {
       <button
         ref={pillRef}
         type="button"
-        title={muted ? 'Включить мурлыканье кота' : 'Выключить мурлыканье кота'}
-        aria-label={muted ? 'Unmute cat purr' : 'Mute cat purr'}
+        title={muted ? 'Включить звуки кота' : 'Выключить звуки кота'}
+        aria-label={muted ? 'Unmute cat audio' : 'Mute cat audio'}
         onPointerDown={(e) => {
           e.stopPropagation();
         }}

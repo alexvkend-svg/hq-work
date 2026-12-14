@@ -1,8 +1,11 @@
+import { getCatPelvisWorld } from './catPhysics';
 import {
   CatRuntime,
   LiePose,
   RatEntity,
+  ScratchMark,
   TailNode,
+  TrophyPile,
   Vec2,
 } from './catTypes';
 
@@ -31,7 +34,9 @@ type EyeMood =
   | 'angry'
   | 'startled'
   | 'hunt'
-  | 'limp';
+  | 'limp'
+  | 'dizzy'
+  | 'yawn';
 
 interface HeadOptions {
   hx: number;
@@ -46,6 +51,9 @@ interface HeadOptions {
   openHiss?: boolean;
   happyMouth?: boolean;
   upsideDown?: boolean;
+  yawnAmount?: number;
+  carryingMouse?: boolean;
+  munchPhase?: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -65,7 +73,7 @@ function makeFurGradient(
 }
 
 /**
- * Draws a jagged scruffy fur silhouette around an ellipse or path segment,
+ * Draws a jagged scruffy fur silhouette around an ellipse,
  * adding deterministic spiky tufts that visibly flare when furPuff > 0.
  */
 function traceScruffyBlob(
@@ -86,10 +94,8 @@ function traceScruffyBlob(
   for (let i = 0; i < total; i++) {
     const a = (i / total) * Math.PI * 2;
     const isPeak = i % 2 === 0;
-    // Deterministic hash for organic disheveled tuft lengths
     const hash = Math.sin(i * 12.9898 + seed * 78.233) * 43758.5453;
     const frac = hash - Math.floor(hash);
-    // Keep underside slightly cleaner while back/shoulders/cheeks are spikier
     const topBias = Math.sin(a) < 0.25 ? 1.15 : 0.65;
     const spike = isPeak
       ? (1.8 + frac * 3.1) * puffAmp * topBias
@@ -108,7 +114,6 @@ function traceScruffyBlob(
     const curr = pts[i];
     const next = pts[(i + 1) % pts.length];
     if (i % 2 === 0) {
-      // Crisp tuft tip into slightly curved valley
       ctx.lineTo(next.x, next.y);
     } else {
       const mx = (curr.x + next.x) * 0.5;
@@ -121,7 +126,7 @@ function traceScruffyBlob(
 }
 
 /**
- * Draws a few extra crisp bristling spine/haunch/elbow tufts on top of a silhouette.
+ * Draws extra crisp bristling spine/haunch/cheek tufts.
  */
 function drawExtraTufts(
   ctx: CanvasRenderingContext2D,
@@ -150,6 +155,195 @@ function drawExtraTufts(
     ctx.fill();
     ctx.stroke();
   }
+}
+
+/**
+ * Draws a cute round full-belly bulge when `cat.fullBelly > 0.04` (after eating a mouse!).
+ */
+function drawFullBellyBulge(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  fullBelly: number
+): void {
+  if (fullBelly <= 0.04) return;
+  const amp = clamp(fullBelly, 0, 1);
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + amp * 2.4, rx * (0.76 + amp * 0.28), ry * (0.65 + amp * 0.62), 0, 0, Math.PI * 2);
+  ctx.fillStyle = FUR_BELLY;
+  ctx.fill();
+  ctx.strokeStyle = FUR_RIM;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Draws fading pale-silver claw scratch marks left on the dark workspace background
+ * during `climb_background`.
+ */
+function drawScratchMarks(
+  ctx: CanvasRenderingContext2D,
+  marks: ScratchMark[]
+): void {
+  if (!marks || marks.length === 0) return;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  for (const m of marks) {
+    if (m.life <= 0 || m.maxLife <= 0) continue;
+    const alpha = clamp(m.life / m.maxLife, 0, 1);
+    const tilt = m.side * 0.16;
+
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    ctx.rotate(tilt);
+
+    for (let i = -1; i <= 1; i++) {
+      const ox = i * 3.4;
+      const len = i === 0 ? 15 : 12;
+      const grad = ctx.createLinearGradient(ox, -len * 0.5, ox, len * 0.5);
+      grad.addColorStop(0, `rgba(235, 240, 255, ${(alpha * 0.52).toFixed(3)})`);
+      grad.addColorStop(0.65, `rgba(205, 212, 232, ${(alpha * 0.28).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(205, 212, 232, 0)');
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = i === 0 ? 1.35 : 1.05;
+      ctx.beginPath();
+      ctx.moveTo(ox, -len * 0.5);
+      ctx.quadraticCurveTo(ox + m.side * 1.4, 0, ox - m.side * 0.5, len * 0.5);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws a single tiny limp caught mouse (used in trophy pile, cat jaws, and eating pose).
+ */
+function drawLimpMouse(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rot: number,
+  scale = 1,
+  tailSway = 0
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  if (scale !== 1) ctx.scale(scale, scale);
+
+  // Limp dangling pink tail
+  ctx.beginPath();
+  ctx.moveTo(-7.5, 0);
+  ctx.quadraticCurveTo(-13.5, 2.5 + tailSway, -18.5, 5.5 - tailSway * 0.6);
+  ctx.strokeStyle = '#c88293';
+  ctx.lineWidth = 1.4;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Plump limp dark-gray mouse body
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 8.2, 4.4, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#575c6d';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+  ctx.lineWidth = 0.85;
+  ctx.stroke();
+
+  // Round mouse ears
+  ctx.beginPath();
+  ctx.arc(3.6, -3.5, 2.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#62687b';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(3.7, -3.4, 1.3, 0, Math.PI * 2);
+  ctx.fillStyle = '#b97b8c';
+  ctx.fill();
+
+  // Tiny pink nose
+  ctx.beginPath();
+  ctx.arc(8.1, 0.3, 1.05, 0, Math.PI * 2);
+  ctx.fillStyle = '#de96a9';
+  ctx.fill();
+
+  // Cute tiny knocked-out 'x' eye
+  ctx.strokeStyle = '#121319';
+  ctx.lineWidth = 0.85;
+  ctx.beginPath();
+  ctx.moveTo(4.8, -1.2);
+  ctx.lineTo(6.3, 0.3);
+  ctx.moveTo(6.3, -1.2);
+  ctx.lineTo(4.8, 0.3);
+  ctx.stroke();
+
+  // Tiny limp feet
+  ctx.strokeStyle = '#b97b8c';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-3, 3.6);
+  ctx.lineTo(-4.2, 6.2);
+  ctx.moveTo(3, 3.6);
+  ctx.lineTo(4.2, 6.0);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Draws the persistent mouse trophy stash on a floor or card corner,
+ * with a subtle protective aura when the cat is guarding it!
+ */
+function drawTrophyPile(
+  ctx: CanvasRenderingContext2D,
+  pile: TrophyPile | null,
+  guarding: boolean,
+  nowSec: number
+): void {
+  if (!pile || pile.mice.length === 0) return;
+
+  ctx.save();
+
+  // Soft contact shadow under stash
+  const shadowRx = clamp(14 + pile.mice.length * 1.8, 14, 30);
+  ctx.beginPath();
+  ctx.ellipse(pile.x, pile.y - 0.5, shadowRx, 3.2, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+  ctx.fill();
+
+  // Subtle protective warning aura when user hovers near the cat's stash!
+  if (guarding) {
+    const pulse = 0.55 + Math.sin(nowSec * 10) * 0.25;
+    const grad = ctx.createRadialGradient(
+      pile.x,
+      pile.y - 6,
+      4,
+      pile.x,
+      pile.y - 6,
+      shadowRx + 14
+    );
+    grad.addColorStop(0, `rgba(214, 232, 131, ${(0.18 * pulse).toFixed(3)})`);
+    grad.addColorStop(0.65, `rgba(235, 105, 105, ${(0.12 * pulse).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(235, 105, 105, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(pile.x, pile.y - 6, shadowRx + 14, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (const m of pile.mice) {
+    drawLimpMouse(ctx, pile.x + m.ox, pile.y - 4 + m.oy, m.rot, 0.88, 0);
+  }
+
+  ctx.restore();
 }
 
 /**
@@ -185,7 +379,6 @@ function drawVerletTail(
     const frac = i / (nodes.length - 1);
     const baseRadius = (5.4 - frac * 2.1) * puffMult;
 
-    // Alternating jagged spiky fur tufts along the tail spine
     const jagL =
       i > 0 && i < nodes.length - 1
         ? (i % 2 === 1 ? 2.6 : 0.7) * (1 + furPuff * 0.9)
@@ -205,7 +398,6 @@ function drawVerletTail(
     });
   }
 
-  // Ragged spiky tip
   const last = nodes[nodes.length - 1];
   const prev = nodes[nodes.length - 2];
   let tipDx = last.x - prev.x;
@@ -267,6 +459,12 @@ function drawVerletTail(
   ctx.lineWidth = 2.2;
   ctx.lineCap = 'round';
   ctx.stroke();
+
+  // Seamless pelvis socket fur tuft at tail[0] so root joins hindquarters cleanly
+  ctx.beginPath();
+  ctx.arc(nodes[0].x, nodes[0].y, 4.8 * puffMult, 0, Math.PI * 2);
+  ctx.fillStyle = FUR_MID;
+  ctx.fill();
   ctx.restore();
 }
 
@@ -324,9 +522,9 @@ function drawLimb(
     ctx.fill();
   }
 
-  // Paw pad / rounded mitten tip
+  // Rounded paw tip
   ctx.beginPath();
-  ctx.ellipse(px + 1.2, py, thickness * 0.62, thickness * 0.44, 0, 0, Math.PI * 2);
+  ctx.ellipse(px + 1.0, py, thickness * 0.62, thickness * 0.44, 0, 0, Math.PI * 2);
   ctx.fillStyle = isBack ? FUR_LIMB_BACK : FUR_LIGHT;
   ctx.fill();
   ctx.strokeStyle = isBack ? 'rgba(255,255,255,0.08)' : FUR_RIM;
@@ -378,18 +576,16 @@ function drawEar(
   ctx.beginPath();
   ctx.moveTo(-w * 0.85, 2.5);
   if (hasNotch && side === -1) {
-    // Crisp unmistakable V-notch cut into the outer left edge
     ctx.lineTo(-w * 0.55, -h * 0.36);
-    ctx.lineTo(-w * 0.08, -h * 0.44); // inner V vertex
+    ctx.lineTo(-w * 0.08, -h * 0.44);
     ctx.lineTo(-w * 0.42, -h * 0.62);
     ctx.lineTo(0, -h);
     ctx.lineTo(w * 0.88, 2.2);
   } else if (hasNotch && side === 1) {
-    // Crisp unmistakable V-notch cut into outer edge when ear is on +1 side
     ctx.lineTo(-w * 0.85, 2.5);
     ctx.lineTo(0, -h);
     ctx.lineTo(w * 0.42, -h * 0.62);
-    ctx.lineTo(w * 0.08, -h * 0.44); // inner V vertex
+    ctx.lineTo(w * 0.08, -h * 0.44);
     ctx.lineTo(w * 0.55, -h * 0.36);
     ctx.lineTo(w * 0.88, 2.2);
   } else {
@@ -427,8 +623,38 @@ function drawEar(
 }
 
 /**
+ * Draws a spinning dizzy spiral pupil inside an eye when `cat.dizzyTimer > 0`.
+ */
+function drawDizzySpiral(
+  ctx: CanvasRenderingContext2D,
+  nowSec: number,
+  dir: number
+): void {
+  ctx.save();
+  ctx.rotate(nowSec * 9.5 * dir);
+  ctx.beginPath();
+  const turns = 2.15;
+  const steps = 26;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const ang = t * Math.PI * 2 * turns;
+    const r = t * 3.8;
+    const sx = Math.cos(ang) * r;
+    const sy = Math.sin(ang) * r;
+    if (i === 0) ctx.moveTo(sx, sy);
+    else ctx.lineTo(sx, sy);
+  }
+  ctx.strokeStyle = '#08090d';
+  ctx.lineWidth = 1.15;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
  * Draws one large tired pale yellow-green eye with dark under-eye bag,
- * pupil tracking, catchlights, and expressive lids.
+ * pupil tracking (aligned 1:1 with catPhysics' inner-pupil hitboxes!),
+ * dizzy spiral mode, catchlights, and expressive lids.
  */
 function drawEye(
   ctx: CanvasRenderingContext2D,
@@ -439,12 +665,13 @@ function drawEye(
   isLeftViewer: boolean,
   mood: EyeMood,
   cat: CatRuntime,
-  facing: 1 | -1
+  facing: 1 | -1,
+  nowSec: number
 ): void {
   ctx.save();
   ctx.translate(ex, ey);
 
-  // Dark under-eye bag (always subtly present — signature tired look!)
+  // Dark under-eye bag (signature tired look!)
   ctx.beginPath();
   ctx.ellipse(0, ry * 0.72, rx * 0.92, ry * 0.42, 0, 0.08 * Math.PI, 0.92 * Math.PI);
   ctx.fillStyle = EYE_BAG_SHADOW;
@@ -456,8 +683,8 @@ function drawEye(
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Happy closed squint arcs (^ ^) when petted
-  if (mood === 'happy') {
+  // Happy or yawning closed squint arcs (^ ^)
+  if (mood === 'happy' || mood === 'yawn') {
     ctx.beginPath();
     ctx.moveTo(-rx * 0.85, 1.2);
     ctx.quadraticCurveTo(0, -ry * 0.85, rx * 0.85, 1.2);
@@ -473,7 +700,7 @@ function drawEye(
   const forceClosed =
     mood === 'sleep' || (mood === 'one_eye_doze' && isLeftViewer);
 
-  if (forceClosed || cat.blinkAmount > 0.88) {
+  if (forceClosed || (cat.blinkAmount > 0.88 && mood !== 'dizzy')) {
     ctx.beginPath();
     ctx.moveTo(-rx * 0.85, 0.5);
     ctx.quadraticCurveTo(0, ry * 0.55, rx * 0.85, 0.5);
@@ -503,53 +730,61 @@ function drawEye(
   ctx.fillStyle = 'rgba(22, 26, 14, 0.22)';
   ctx.fillRect(-rx, -ry, rx * 2, ry * 0.55);
 
-  // Pupil tracking offset (convert world facing so local +x aligns with facing)
-  const px = clamp(cat.pupilX * facing, -1, 1) * (rx * 0.36);
-  const py = clamp(cat.pupilY, -1, 1) * (ry * 0.34);
+  if (mood === 'dizzy') {
+    // Swirling spiral pupils!
+    drawDizzySpiral(ctx, nowSec, isLeftViewer ? 1 : -1);
+  } else {
+    // Pupil tracking offset matching catPhysics computePupilsFromHead (1.8 / 1.65)
+    const px = clamp(cat.pupilX * facing, -1, 1) * 1.8;
+    const py = clamp(cat.pupilY, -1, 1) * 1.65;
 
-  let dilation = cat.pupilDilation;
-  if (mood === 'startled') dilation = Math.max(dilation, 1.42);
-  else if (mood === 'hunt') dilation = Math.max(dilation, 1.32);
-  else if (mood === 'angry') dilation = Math.min(dilation, 0.42);
-  else if (mood === 'limp') dilation = 0.85;
+    let dilation = cat.pupilDilation;
+    if (mood === 'startled') dilation = Math.max(dilation, 1.48);
+    else if (mood === 'hunt') dilation = Math.max(dilation, 1.34);
+    else if (mood === 'angry') dilation = Math.min(dilation, 0.42);
+    else if (mood === 'limp') dilation = 0.85;
 
-  // Vertical slit -> big dilated circle
-  const pupilRx = clamp(1.35 + (dilation - 0.5) * 2.55, 0.85, rx * 0.66);
-  const pupilRy = clamp(ry * (0.64 + (dilation - 0.8) * 0.14), ry * 0.52, ry * 0.78);
+    const pupilRx = clamp(1.35 + (dilation - 0.5) * 2.55, 0.85, rx * 0.68);
+    const pupilRy = clamp(ry * (0.64 + (dilation - 0.8) * 0.14), ry * 0.52, ry * 0.8);
 
-  ctx.beginPath();
-  ctx.ellipse(px, py, pupilRx, pupilRy, 0, 0, Math.PI * 2);
-  ctx.fillStyle = '#06070a';
-  ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(px, py, pupilRx, pupilRy, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#06070a';
+    ctx.fill();
 
-  // Crisp tiny white catchlights
-  ctx.beginPath();
-  ctx.arc(px - pupilRx * 0.35 - 0.7, py - pupilRy * 0.36, 1.25, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.fill();
+    // Crisp tiny white catchlights
+    ctx.beginPath();
+    ctx.arc(px - pupilRx * 0.35 - 0.7, py - pupilRy * 0.36, 1.25, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
 
-  ctx.beginPath();
-  ctx.arc(px + pupilRx * 0.38, py + pupilRy * 0.32, 0.55, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
-  ctx.fill();
+    ctx.beginPath();
+    ctx.arc(px + pupilRx * 0.38, py + pupilRy * 0.32, 0.55, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.fill();
+  }
 
   // Heavy tired top eyelid / angry slanted lid / blink curtain
   let lidDrop = 0.28 + cat.eyeSquint * 0.46;
-  if (mood === 'startled') lidDrop = 0.04;
+  if (mood === 'startled' || mood === 'dizzy') lidDrop = 0.04;
   else if (mood === 'hunt') lidDrop = 0.14;
   else if (mood === 'one_eye_doze') lidDrop = 0.48;
   else if (mood === 'limp') lidDrop = 0.44;
   else if (mood === 'angry') lidDrop = 0.38;
 
-  lidDrop = clamp(Math.max(lidDrop, cat.blinkAmount * 0.96), 0.02, 0.96);
+  lidDrop = clamp(
+    Math.max(lidDrop, mood === 'dizzy' ? 0 : cat.blinkAmount * 0.96),
+    0.02,
+    0.96
+  );
   const lidY = -ry + ry * 2 * lidDrop;
 
+  // Inward angry brow slant (\ /) inside ctx.scale(facing, 1)
   const isBackEye = isLeftViewer === (facing === 1);
   const angrySlant = isBackEye ? -2.4 : 2.4;
 
   ctx.beginPath();
   if (mood === 'angry') {
-    // Angry inward slant (\ /): inner nose corners lower (+2.4), outer corners higher (-2.4)
     ctx.moveTo(-rx - 2, -ry - 2);
     ctx.lineTo(rx + 2, -ry - 2);
     ctx.lineTo(rx + 2, lidY - angrySlant);
@@ -578,7 +813,7 @@ function drawEye(
   ctx.stroke();
 
   // Lower tired lid nudge when squinting
-  if (cat.eyeSquint > 0.25 && mood !== 'startled') {
+  if (cat.eyeSquint > 0.25 && mood !== 'startled' && mood !== 'dizzy') {
     const botLidY = ry - ry * 0.28 * cat.eyeSquint;
     ctx.fillStyle = FUR_MID;
     ctx.fillRect(-rx - 1, botLidY, rx * 2 + 2, ry);
@@ -599,7 +834,7 @@ function drawEye(
 /**
  * Draws the scruffy head: disheveled crown/cheek tufts, notched left ear,
  * huge tired yellow-green eyes with dark under-eye bags, twitchy whiskers,
- * dark nose, and expressive mouth.
+ * dark nose, expressive mouth (including big yawn & dangling mouse in jaws!).
  */
 function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
   const {
@@ -614,6 +849,9 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
     airplaneEars = false,
     openHiss = false,
     happyMouth = false,
+    yawnAmount = 0,
+    carryingMouse = false,
+    munchPhase = 0,
   } = opts;
 
   ctx.save();
@@ -624,13 +862,11 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
   const puff = cat.furPuff;
   const rx = 14.5;
   const ry = 12.2;
+  const earsFlat = airplaneEars || cat.annoyedTimer > 0.08 || cat.guardingTrophy;
 
-  // Determine which ear is the viewer-left ear so the iconic V-notch is always clear!
-  // Inside ctx.scale(facing, 1), local x = -1 is viewer-left when facing === 1,
-  // and local x = +1 is viewer-left when facing === -1.
   const leftNotchOnBackEar = facing === 1;
 
-  // Back ear (slightly behind)
+  // Back ear
   drawEar(
     ctx,
     -6.8,
@@ -639,7 +875,7 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
     -1,
     leftNotchOnBackEar,
     cat.earFlickAmount,
-    airplaneEars,
+    earsFlat,
     puff
   );
 
@@ -652,7 +888,7 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
     1,
     !leftNotchOnBackEar,
     cat.earFlickAmount,
-    airplaneEars,
+    earsFlat,
     puff
   );
 
@@ -682,34 +918,37 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
 
   // Subtle dark face-center depth shading
   ctx.beginPath();
-  ctx.ellipse(1.2, 2.2, 9.5, 7.6, 0, 0, Math.PI * 2);
+  ctx.ellipse(2.2, 2.2, 9.5, 7.6, 0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(7, 8, 12, 0.34)';
   ctx.fill();
 
-  // Huge tired pale yellow-green eyes!
-  const eyeY = -0.7;
-  const eyeOffsetX = 1.6; // slightly shifted forward in 3/4 view
+  // Huge tired pale yellow-green eyes aligned 1:1 with catPhysics computePupilsFromHead!
+  const eyeY = -0.8;
+  const eyeOffsetX = 3.2;
+  const effectiveMood: EyeMood = yawnAmount > 0.35 ? 'yawn' : mood;
   drawEye(
     ctx,
-    eyeOffsetX - 5.9,
+    eyeOffsetX - 5.7,
     eyeY,
-    5.15,
-    5.05,
+    5.1,
+    5.0,
     facing === 1,
-    mood,
+    effectiveMood,
     cat,
-    facing
+    facing,
+    nowSec
   );
   drawEye(
     ctx,
     eyeOffsetX + 5.7,
     eyeY,
-    5.05,
-    4.95,
+    5.0,
+    4.9,
     facing === -1,
-    mood,
+    effectiveMood,
     cat,
-    facing
+    facing,
+    nowSec
   );
 
   // Tiny dark nose
@@ -725,9 +964,48 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
   ctx.fillStyle = 'rgba(255,255,255,0.22)';
   ctx.fillRect(noseX - 0.6, noseY - 0.6, 1.0, 0.55);
 
-  // Expressive mouth
-  if (openHiss) {
-    // Open fanged hiss mouth
+  // Expressive mouth (yawn > hiss > munch > happy > startled > tired)
+  if (yawnAmount > 0.15) {
+    const yw = 2.6 + yawnAmount * 3.4;
+    const yh = 1.6 + yawnAmount * 4.2;
+    ctx.beginPath();
+    ctx.ellipse(noseX, noseY + 3.6 + yawnAmount * 1.4, yw, yh, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#6b2738';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    // Cute curled pink tongue inside big yawn
+    ctx.beginPath();
+    ctx.ellipse(
+      noseX,
+      noseY + 5.2 + yawnAmount * 1.6,
+      yw * 0.62,
+      yh * 0.42,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fillStyle = '#c96f85';
+    ctx.fill();
+
+    // Tiny upper fangs
+    ctx.fillStyle = '#f6f7fb';
+    ctx.beginPath();
+    ctx.moveTo(noseX - yw * 0.55, noseY + 1.9);
+    ctx.lineTo(noseX - yw * 0.35, noseY + 4.0);
+    ctx.lineTo(noseX - yw * 0.15, noseY + 2.0);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(noseX + yw * 0.15, noseY + 2.0);
+    ctx.lineTo(noseX + yw * 0.35, noseY + 4.0);
+    ctx.lineTo(noseX + yw * 0.55, noseY + 1.9);
+    ctx.closePath();
+    ctx.fill();
+  } else if (openHiss) {
     ctx.beginPath();
     ctx.ellipse(noseX, noseY + 4.3, 4.4, 3.2, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#5c1f2c';
@@ -736,7 +1014,6 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
     ctx.lineWidth = 0.9;
     ctx.stroke();
 
-    // Two crisp tiny white fangs
     ctx.fillStyle = '#f6f7fb';
     ctx.beginPath();
     ctx.moveTo(noseX - 2.6, noseY + 2.0);
@@ -751,8 +1028,13 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
     ctx.lineTo(noseX + 2.6, noseY + 2.0);
     ctx.closePath();
     ctx.fill();
+  } else if (munchPhase > 0) {
+    const chomp = Math.abs(Math.sin(munchPhase));
+    ctx.beginPath();
+    ctx.ellipse(noseX, noseY + 3.4, 2.6, 0.8 + chomp * 2.0, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#5a2430';
+    ctx.fill();
   } else if (happyMouth) {
-    // Happy :3 curve
     ctx.beginPath();
     ctx.moveTo(noseX - 3.6, noseY + 2.4);
     ctx.quadraticCurveTo(noseX - 1.8, noseY + 4.6, noseX, noseY + 2.3);
@@ -761,17 +1043,15 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
     ctx.lineWidth = 1.15;
     ctx.lineCap = 'round';
     ctx.stroke();
-  } else if (mood === 'startled') {
-    // Tiny surprised 'o' mouth
+  } else if (mood === 'startled' || mood === 'dizzy') {
     ctx.beginPath();
-    ctx.ellipse(noseX, noseY + 3.6, 1.7, 2.0, 0, 0, Math.PI * 2);
+    ctx.ellipse(noseX, noseY + 3.6, 1.8, 2.2, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#2d1c24';
     ctx.fill();
     ctx.strokeStyle = 'rgba(220,220,232,0.38)';
     ctx.lineWidth = 0.85;
     ctx.stroke();
   } else {
-    // Tired deadpan flat-ish cat mouth
     ctx.beginPath();
     ctx.moveTo(noseX, noseY + 1.4);
     ctx.lineTo(noseX, noseY + 2.7);
@@ -781,6 +1061,19 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
     ctx.lineWidth = 1.0;
     ctx.lineCap = 'round';
     ctx.stroke();
+  }
+
+  // Caught limp mouse dangling from cat's jaws during `carrying_mouse`!
+  if (carryingMouse) {
+    const sway = Math.sin(nowSec * 9 + cat.walkPhase) * 0.14;
+    drawLimpMouse(
+      ctx,
+      noseX + 3.5,
+      noseY + 6.5,
+      0.42 + sway,
+      0.92,
+      Math.sin(nowSec * 11) * 2.4
+    );
   }
 
   // Expressive wispy whiskers (3 per cheek with independent subtle sine twitch)
@@ -814,28 +1107,45 @@ function drawCatHead(ctx: CanvasRenderingContext2D, opts: HeadOptions): void {
 }
 
 /**
- * Determines the eye mood for standard non-grabbed poses.
+ * Resolves eye mood across all states (including dizzy, spin, vengeance, sleep, yawn, trophy guard).
  */
 function resolveEyeMood(cat: CatRuntime): EyeMood {
+  if (cat.dizzyTimer > 0.05) return 'dizzy';
+  if (cat.state === 'stretch_yawn' && cat.yawnAmount > 0.35) return 'yawn';
   if (cat.state === 'petted') return 'happy';
-  if (cat.state === 'eye_react') {
-    if (cat.eyeReactKind === 'startled_hiss' || cat.eyeReactKind === 'grumpy_glare') {
-      return 'angry';
-    }
-    return 'angry';
-  }
-  if (cat.state === 'rat_stalk' || cat.state === 'rat_chase' || cat.state === 'rat_swat') {
+  if (cat.state === 'vengeance' || cat.guardingTrophy) return 'angry';
+  if (cat.state === 'eye_react') return 'angry';
+  if (cat.annoyedTimer > 0.15) return 'angry';
+  if (
+    cat.state === 'rat_stalk' ||
+    cat.state === 'rat_chase' ||
+    cat.state === 'rat_swat' ||
+    cat.state === 'sneak_attack' ||
+    cat.state === 'snow_play' ||
+    cat.state === 'jump_prep'
+  ) {
     return 'hunt';
+  }
+  if (cat.state === 'sleep') {
+    if (cat.liePose === 'one_eye_doze') return 'one_eye_doze';
+    return 'sleep';
   }
   if (cat.state === 'perch_lie') {
     if (cat.liePose === 'one_eye_doze') return 'one_eye_doze';
-    if (cat.liePose === 'curled' || cat.liePose === 'flat_belly' || cat.liePose === 'belly_up') {
+    if (
+      cat.liePose === 'curled' ||
+      cat.liePose === 'flat_belly' ||
+      cat.liePose === 'belly_up'
+    ) {
       return 'sleep';
     }
     return 'tired';
   }
-  if (cat.state === 'falling') return 'startled';
+  if (cat.state === 'falling' || cat.state === 'wall_splat') return 'startled';
   if (cat.state === 'grabbed') {
+    if (Math.abs(cat.spinAngVel) > 4.5 || cat.centrifugalPull > 0.45) {
+      return 'startled';
+    }
     if (cat.grabZone === 'tail') return 'angry';
     if (cat.grabZone === 'butt') return 'startled';
     if (cat.grabZone === 'scruff') return 'limp';
@@ -845,42 +1155,103 @@ function resolveEyeMood(cat: CatRuntime): EyeMood {
 }
 
 /**
- * Renders the 6 distinct `perch_lie` poses!
+ * Draws orbiting tiny yellow/white dizzy stars above the cat's head while `cat.dizzyTimer > 0`.
  */
-function renderPerchLie(
+function drawDizzyStars(
+  ctx: CanvasRenderingContext2D,
+  cat: CatRuntime,
+  headWorld: Vec2,
+  nowSec: number
+): void {
+  if (cat.dizzyTimer <= 0.04) return;
+  const alpha = clamp(cat.dizzyTimer / 0.4, 0, 1);
+  const cx = headWorld.x;
+  const cy = headWorld.y - 16;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Faint dizzy orbit ring
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 17, 5.2, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(214, 232, 131, 0.22)';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  const starCount = 4;
+  for (let i = 0; i < starCount; i++) {
+    const ang = nowSec * 5.2 + (i * Math.PI * 2) / starCount;
+    const sx = cx + Math.cos(ang) * 17;
+    const sy = cy + Math.sin(ang) * 5.2;
+    const size = 2.6 + (Math.sin(ang) + 1) * 0.9;
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(nowSec * 3 + i);
+    ctx.beginPath();
+    for (let p = 0; p < 8; p++) {
+      const r = p % 2 === 0 ? size : size * 0.36;
+      const a = (p * Math.PI) / 4;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (p === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = i % 2 === 0 ? '#e6f48c' : '#ffffff';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Renders the 6 distinct `perch_lie` / `sleep` poses with full belly & slow breathing!
+ */
+function renderPerchLieOrSleep(
   ctx: CanvasRenderingContext2D,
   cat: CatRuntime,
   nowSec: number
 ): { headWorld: Vec2 } {
   const pose: LiePose = cat.liePose;
-  const breath = Math.sin(cat.breathPhase) * 1.15;
+  const breathAmp = cat.state === 'sleep' ? 1.45 : 1.15;
+  const breath = Math.sin(cat.breathPhase) * breathAmp;
   const puff = cat.furPuff;
   const mood = resolveEyeMood(cat);
+  const full = cat.fullBelly;
   let localHead: Vec2 = { x: 14, y: -14 };
 
   if (pose === 'curled') {
-    // Compact sleeping curled ball
-    traceScruffyBlob(ctx, 0, -12.0 - breath * 0.4, 20.5, 12.0 + breath * 0.45, 14, puff, 11.2);
+    traceScruffyBlob(
+      ctx,
+      0,
+      -12.0 - breath * 0.4,
+      20.5 + full * 2.2,
+      12.0 + breath * 0.45 + full * 1.6,
+      14,
+      puff,
+      11.2
+    );
     ctx.fillStyle = makeFurGradient(ctx, -25, 0);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Tucked sleeping head nestled inside curl
-    localHead = { x: 10.5, y: -14.5 - breath * 0.25 };
+    localHead = { x: 11.5, y: -14.0 - breath * 0.25 };
     drawCatHead(ctx, {
       hx: localHead.x,
       hy: localHead.y,
       rot: 0.22,
       scale: 0.94,
-      mood: 'sleep',
+      mood: cat.state === 'sleep' ? 'sleep' : mood,
       facing: cat.facing,
       cat,
       nowSec,
+      happyMouth: cat.purrIntensity > 0.25,
     });
 
-    // Little tucked paw under cheek
     ctx.beginPath();
     ctx.ellipse(16.5, -2.5, 4.6, 2.7, -0.1, 0, Math.PI * 2);
     ctx.fillStyle = FUR_LIGHT;
@@ -889,7 +1260,6 @@ function renderPerchLie(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Subtle wrapped tail accent across front of curled ball
     ctx.beginPath();
     ctx.moveTo(-14, -5);
     ctx.quadraticCurveTo(0, 1.5, 13, -3.5);
@@ -901,17 +1271,22 @@ function renderPerchLie(
     ctx.lineWidth = 1;
     ctx.stroke();
   } else if (pose === 'flat_belly') {
-    // Exhausted pancake sploot! Stretched completely flat along the card edge
-    // Hind splooted paws stretched far behind
-    drawLimb(ctx, -18, -5.5, -31, -2.2, -1, 4.4, true, puff);
-    drawLimb(ctx, -16, -4.5, -28.5, -1.8, -1, 4.6, false, puff);
-
-    // Front stretched paws reaching forward
+    drawLimb(ctx, -19, -6.0, -32, -2.2, -1, 4.4, true, puff);
+    drawLimb(ctx, -17, -5.0, -29.5, -1.8, -1, 4.6, false, puff);
     drawLimb(ctx, 13, -4.5, 30, -2.0, 1, 4.4, true, puff);
 
-    // Long flat pancake body
-    traceScruffyBlob(ctx, -1, -7.2 - breath * 0.3, 23.0, 7.2 + breath * 0.4, 15, puff, 19.4, 0.85);
-    ctx.fillStyle = makeFurGradient(ctx, -16, 0);
+    traceScruffyBlob(
+      ctx,
+      -2.0,
+      -8.2 - breath * 0.3,
+      24.5,
+      7.8 + breath * 0.4 + full * 2.0,
+      15,
+      puff,
+      19.4,
+      0.85
+    );
+    ctx.fillStyle = makeFurGradient(ctx, -17, 0);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
@@ -919,37 +1294,43 @@ function renderPerchLie(
 
     drawLimb(ctx, 14, -4.2, 32.5, -1.8, 1, 4.7, false, puff);
 
-    // Head resting low/flat near surface
-    localHead = { x: 20.5, y: -12.5 };
+    localHead = { x: 20.5, y: -12.8 };
     drawCatHead(ctx, {
       hx: localHead.x,
       hy: localHead.y,
       rot: 0.14,
       scale: 0.94,
-      mood: 'sleep',
+      mood: cat.state === 'sleep' ? 'sleep' : mood,
       facing: cat.facing,
       cat,
       nowSec,
+      happyMouth: cat.purrIntensity > 0.25,
     });
   } else if (pose === 'chin_paws') {
-    // Elongated relaxed lying body with chin resting right on crossed front paws
-    traceScruffyBlob(ctx, -2, -10.2 - breath * 0.35, 22.0, 9.8 + breath * 0.4, 14, puff, 23.1);
+    traceScruffyBlob(
+      ctx,
+      -2.5,
+      -10.2 - breath * 0.35,
+      23.0,
+      9.8 + breath * 0.4 + full * 1.8,
+      14,
+      puff,
+      23.1
+    );
     ctx.fillStyle = makeFurGradient(ctx, -21, 0);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Tucked back haunch
     ctx.beginPath();
-    ctx.ellipse(-18, -6.0, 8.2, 5.5, -0.15, 0, Math.PI * 2);
+    ctx.ellipse(-19.5, -8.5, 8.2, 6.2, -0.12, 0, Math.PI * 2);
     ctx.fillStyle = FUR_MID;
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Crossed front paws neatly stacked under chin
     ctx.save();
     ctx.fillStyle = FUR_LIMB_BACK;
     ctx.strokeStyle = FUR_RIM;
@@ -966,27 +1347,34 @@ function renderPerchLie(
     ctx.stroke();
     ctx.restore();
 
-    // Head resting chin right onto paws
-    localHead = { x: 20.2, y: -13.8 };
+    localHead = { x: 20.6, y: -13.2 };
     drawCatHead(ctx, {
       hx: localHead.x,
       hy: localHead.y,
       rot: 0.1,
-      mood: 'tired',
+      mood,
       facing: cat.facing,
       cat,
       nowSec,
+      happyMouth: cat.purrIntensity > 0.25,
     });
   } else if (pose === 'loaf') {
-    // Iconic neat tucked cat loaf (zero paws visible!)
-    traceScruffyBlob(ctx, -1, -12.5 - breath * 0.35, 21.5, 12.0 + breath * 0.45, 15, puff, 31.7);
+    traceScruffyBlob(
+      ctx,
+      -1.5,
+      -12.5 - breath * 0.35,
+      22.0 + full * 2.0,
+      12.0 + breath * 0.45 + full * 1.8,
+      15,
+      puff,
+      31.7
+    );
     ctx.fillStyle = makeFurGradient(ctx, -26, 0);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Subtle tucked chest crease where paws fold under
     ctx.beginPath();
     ctx.moveTo(7, -1.2);
     ctx.quadraticCurveTo(13, -4.2, 18, -1.4);
@@ -994,69 +1382,90 @@ function renderPerchLie(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Upright head perched neatly over loaf
-    localHead = { x: 15.0, y: -20.8 - breath * 0.3 };
+    localHead = { x: 15.8, y: -20.0 - breath * 0.3 };
     drawCatHead(ctx, {
       hx: localHead.x,
       hy: localHead.y,
       rot: 0.03,
-      mood: 'tired',
+      mood,
       facing: cat.facing,
       cat,
       nowSec,
+      happyMouth: cat.purrIntensity > 0.25,
     });
   } else if (pose === 'belly_up') {
-    // Flipped on back showing scruffy tummy & all 4 paws curled up in the air!
     const pawTwitch = Math.sin(nowSec * 3.1) * 1.4;
 
-    // Back-side paws raised in air
     drawLimb(ctx, -11, -13, -14 + pawTwitch, -25.0, 1, 4.2, true, puff);
     drawLimb(ctx, 8, -13, 11 - pawTwitch, -24.5, -1, 4.2, true, puff);
 
-    // Upside-down scruffy torso resting along the spine on the surface
-    traceScruffyBlob(ctx, -1, -9.5 - breath * 0.35, 22, 9.2 + breath * 0.4, 15, puff, 41.2);
+    traceScruffyBlob(
+      ctx,
+      -1.5,
+      -9.5 - breath * 0.35,
+      23.2,
+      9.4 + breath * 0.4 + full * 2.6,
+      15,
+      puff,
+      41.2
+    );
     ctx.fillStyle = makeFurGradient(ctx, -20, 0);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Slightly lighter scruffy tummy fur patch facing upward
+    // Extra plump food-coma tummy patch facing upward!
     ctx.beginPath();
-    ctx.ellipse(-1, -13.0 - breath * 0.3, 13.5, 4.8, 0, 0, Math.PI * 2);
+    ctx.ellipse(
+      -1,
+      -13.2 - breath * 0.3 - full * 1.8,
+      13.5 + full * 3.2,
+      4.8 + full * 2.8,
+      0,
+      0,
+      Math.PI * 2
+    );
     ctx.fillStyle = FUR_BELLY;
     ctx.fill();
 
-    // Front-side curled paws sticking adorably up into the air
     drawLimb(ctx, -8, -13.5, -10.5 - pawTwitch * 0.7, -26.5, 1, 4.6, false, puff);
     drawLimb(ctx, 10, -13.5, 14.5 + pawTwitch * 0.7, -26.0, -1, 4.6, false, puff);
 
-    // Upside-down sleepy head lolled slightly backward
-    localHead = { x: 19.0, y: -13.5 };
+    localHead = { x: 19.6, y: -13.0 };
     drawCatHead(ctx, {
       hx: localHead.x,
       hy: localHead.y,
       rot: Math.PI - 0.32,
       scale: 0.94,
-      mood: 'sleep',
+      mood: cat.state === 'sleep' ? 'sleep' : mood,
       facing: cat.facing,
       cat,
       nowSec,
       upsideDown: true,
+      happyMouth: cat.purrIntensity > 0.25,
     });
   } else {
-    // one_eye_doze: side-resting relaxed posture with one eye closed, one eye lazily open!
-    traceScruffyBlob(ctx, -1, -10.8 - breath * 0.35, 22, 10.6 + breath * 0.4, 14, puff, 52.8);
+    // one_eye_doze
+    traceScruffyBlob(
+      ctx,
+      -2.0,
+      -10.8 - breath * 0.35,
+      23.8,
+      10.6 + breath * 0.4 + full * 1.6,
+      14,
+      puff,
+      52.8
+    );
     ctx.fillStyle = makeFurGradient(ctx, -22, 0);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // One lazy extended paw in front
     drawLimb(ctx, 13, -5.5, 25.5, -2.0, 1, 4.5, false, puff);
 
-    localHead = { x: 19.5, y: -14.8 - breath * 0.2 };
+    localHead = { x: 20.5, y: -13.5 - breath * 0.2 };
     drawCatHead(ctx, {
       hx: localHead.x,
       hy: localHead.y,
@@ -1065,22 +1474,39 @@ function renderPerchLie(
       facing: cat.facing,
       cat,
       nowSec,
+      happyMouth: cat.purrIntensity > 0.25,
     });
   }
 
-  // Tiny drifting 'z' when deeply asleep
-  if (pose === 'curled' || pose === 'flat_belly' || pose === 'belly_up') {
-    const zPhase = (nowSec * 0.55) % 1;
-    const zAlpha = Math.sin(zPhase * Math.PI) * 0.55;
+  // Drifting 'z' when deeply asleep (especially in `sleep` state!)
+  const isDeepSleep =
+    cat.state === 'sleep' ||
+    pose === 'curled' ||
+    pose === 'flat_belly' ||
+    pose === 'belly_up';
+  if (isDeepSleep && pose !== 'one_eye_doze') {
+    const zPhase = (nowSec * 0.5) % 1;
+    const zAlpha = Math.sin(zPhase * Math.PI) * 0.58;
     ctx.save();
-    ctx.scale(cat.facing, 1); // unflip text so 'z' reads properly!
+    ctx.scale(cat.facing, 1);
     ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
     ctx.fillStyle = `rgba(214, 232, 131, ${zAlpha.toFixed(3)})`;
     ctx.fillText(
       'z',
       localHead.x * cat.facing + 6 + zPhase * 7,
-      localHead.y - 12 - zPhase * 14
+      localHead.y - 12 - zPhase * 15
     );
+    if (cat.state === 'sleep') {
+      const z2 = (nowSec * 0.5 + 0.48) % 1;
+      const a2 = Math.sin(z2 * Math.PI) * 0.42;
+      ctx.font = '600 8.5px ui-sans-serif, system-ui, sans-serif';
+      ctx.fillStyle = `rgba(214, 232, 131, ${a2.toFixed(3)})`;
+      ctx.fillText(
+        'z',
+        localHead.x * cat.facing + 2 + z2 * 10,
+        localHead.y - 16 - z2 * 18
+      );
+    }
     ctx.restore();
   }
 
@@ -1093,7 +1519,7 @@ function renderPerchLie(
 }
 
 /**
- * Renders seated poses (`tidy`, `slouched`, `groom`), `petted`, `grumpy_glare`, `landing_shake`.
+ * Renders seated poses (`tidy`, `slouched`, `groom`), `petted`, `eye_react`, `eating_mouse`, `landing_shake`.
  */
 function renderSeatedOrReactive(
   ctx: CanvasRenderingContext2D,
@@ -1104,37 +1530,38 @@ function renderSeatedOrReactive(
   const puff = cat.furPuff;
   const mood = resolveEyeMood(cat);
   const isPetted = cat.state === 'petted';
+  const isEating = cat.state === 'eating_mouse';
   const isHiss =
-    cat.state === 'eye_react' && cat.eyeReactKind === 'startled_hiss';
+    (cat.state === 'eye_react' && cat.eyeReactKind === 'startled_hiss') ||
+    cat.guardingTrophy;
   const isGlare =
     cat.state === 'eye_react' && cat.eyeReactKind === 'grumpy_glare';
   const isSlouched = cat.state === 'idle_sit' && cat.sitPose === 'slouched';
   const isGroom = cat.state === 'idle_sit' && cat.sitPose === 'groom';
 
-  if (isHiss) {
-    // Classic arched Halloween-cat back + bristled spiky fur + airplane ears + fangs!
+  if (isHiss && !isEating) {
+    // Arched Halloween-cat back + bristled spiky fur + airplane ears + fangs!
     drawLimb(ctx, -14, -18, -17, -2, -1, 4.7, true, puff);
     drawLimb(ctx, 12, -18, 15, -2, 1, 4.7, true, puff);
 
-    // High arched spiky body
     ctx.save();
+    const archBoost = Math.max(0, cat.spineArch) * 8 + puff * 6;
     ctx.beginPath();
     ctx.moveTo(-18, -15);
-    ctx.quadraticCurveTo(-2, -46 - puff * 6, 15, -18);
+    ctx.quadraticCurveTo(-2, -44 - archBoost, 15, -18);
     ctx.quadraticCurveTo(2, -22, -18, -15);
     ctx.closePath();
-    ctx.fillStyle = makeFurGradient(ctx, -46, -12);
+    ctx.fillStyle = makeFurGradient(ctx, -48, -12);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM_STRONG;
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // Bristling spine spikes along the arch
     const archTufts = [];
     for (let i = 0; i < 7; i++) {
       const t = i / 6;
       const ax = -15 + t * 28;
-      const ay = -18 - Math.sin(t * Math.PI) * (16 + puff * 4);
+      const ay = -18 - Math.sin(t * Math.PI) * (16 + archBoost * 0.65);
       const ang = -Math.PI * 0.5 + (t - 0.5) * 1.1;
       archTufts.push({ x: ax, y: ay, angle: ang, len: 6.5, width: 3.4 });
     }
@@ -1144,7 +1571,7 @@ function renderSeatedOrReactive(
     drawLimb(ctx, -11, -17, -13, -2, -1, 5.0, false, puff);
     drawLimb(ctx, 10, -17, 12, -2, 1, 5.0, false, puff);
 
-    const localHead = { x: 16.5, y: -27.5 };
+    const localHead = { x: 16.5, y: -28.0 };
     drawCatHead(ctx, {
       hx: localHead.x,
       hy: localHead.y,
@@ -1163,11 +1590,14 @@ function renderSeatedOrReactive(
     };
   }
 
-  // Seated body geometry
-  const leanY = isPetted ? -2.6 : isSlouched ? 2.2 : isGlare ? 1.5 : 0;
-  const leanX = isPetted ? 2.2 : isSlouched ? 2.8 : 0;
+  // Smooth procedural crouch/slouch blend
+  const crouchDip = cat.poseCrouch * 3.5;
+  const leanY =
+    (isPetted ? -2.4 : isEating ? 5.5 : isSlouched ? 3.0 : isGlare ? 1.5 : 0) +
+    crouchDip;
+  const leanX = isPetted ? 2.0 : isEating ? 5.2 : isSlouched ? 2.5 : 0;
 
-  // Back haunch & hind foot tucked neatly
+  // Back haunch tucked neatly
   ctx.beginPath();
   ctx.ellipse(-10.5, -9.5, 10.5, 9.5, -0.2, 0, Math.PI * 2);
   ctx.fillStyle = FUR_DARK;
@@ -1176,13 +1606,14 @@ function renderSeatedOrReactive(
   ctx.lineWidth = 1.1;
   ctx.stroke();
 
-  // Seated pear-shaped scruffy torso
+  // Seated pear-shaped scruffy torso (plumps visibly with cat.fullBelly!)
+  const bellyBoost = cat.fullBelly * 3.6;
   traceScruffyBlob(
     ctx,
-    -2.5 + leanX * 0.35,
-    -15.5 + leanY * 0.5 - breath * 0.35,
-    13.2,
-    14.5 + breath * 0.35,
+    -2.5 + leanX * 0.35 + bellyBoost * 0.4,
+    -15.5 + leanY * 0.45 - breath * 0.35,
+    13.2 + bellyBoost,
+    14.5 + breath * 0.35 + bellyBoost * 0.4,
     14,
     puff,
     7.4
@@ -1192,6 +1623,9 @@ function renderSeatedOrReactive(
   ctx.strokeStyle = FUR_RIM;
   ctx.lineWidth = 1.15;
   ctx.stroke();
+
+  // Visible cute round full belly front bulge
+  drawFullBellyBulge(ctx, 4.5 + bellyBoost * 0.5, -10.5, 8.5, 7.2, cat.fullBelly);
 
   // Back spine tufts
   drawExtraTufts(
@@ -1205,31 +1639,59 @@ function renderSeatedOrReactive(
   );
 
   // Back front-leg
-  drawLimb(ctx, 5.5, -16 + leanY * 0.4, 7.2 + (isSlouched ? 2 : 0), -2.0, 1, 4.4, true, puff);
+  drawLimb(
+    ctx,
+    5.5,
+    -16 + leanY * 0.4,
+    7.2 + (isSlouched || isEating ? 2.5 : 0),
+    -2.0,
+    1,
+    4.4,
+    true,
+    puff
+  );
 
-  // Front leg (or grooming lifted paw!)
+  // Mouse being eaten on the floor right in front of paws!
+  if (isEating) {
+    const remaining = clamp(1 - cat.eatProgress * 0.82, 0.18, 1);
+    drawLimpMouse(ctx, 18.5, -3.5, 0.1, remaining * 0.9, 0);
+
+    // Tiny cute nom-crumb flecks floating while munching
+    const chomp = (nowSec * 3.4) % 1;
+    ctx.save();
+    ctx.fillStyle = `rgba(214, 232, 131, ${(Math.sin(chomp * Math.PI) * 0.55).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(16 + chomp * 5, -9 - chomp * 8, 1.2, 0, Math.PI * 2);
+    ctx.arc(21 - chomp * 4, -8 - chomp * 10, 0.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Front leg (or grooming paw-licking animation!)
+  const isSwatting =
+    cat.state === 'rat_swat' ||
+    (cat.state === 'eye_react' &&
+      (cat.eyeReactKind === 'single_slap' || cat.eyeReactKind === 'double_bat'));
+
   if (isGroom) {
-    const lick = Math.sin(nowSec * 7.5);
+    const lick = Math.sin(nowSec * 8.2);
     drawLimb(
       ctx,
       6.5,
       -17,
-      14.5 + lick * 1.4,
-      -24.5 + Math.abs(lick) * 2.2,
+      15.5 + lick * 1.8,
+      -25.5 + Math.abs(lick) * 2.4,
       -1,
       4.5,
       false,
       puff
     );
-  } else if (
-    cat.state !== 'rat_swat' &&
-    !(cat.state === 'eye_react' && (cat.eyeReactKind === 'single_slap' || cat.eyeReactKind === 'double_bat'))
-  ) {
+  } else if (!isSwatting) {
     drawLimb(
       ctx,
       4.2,
       -16 + leanY * 0.4,
-      4.5 + (isSlouched ? 3.5 : 1.0),
+      4.5 + (isSlouched || isEating ? 4.2 : 1.0),
       -2.0,
       1,
       4.7,
@@ -1239,32 +1701,44 @@ function renderSeatedOrReactive(
   }
 
   // Head
-  const groomNod = isGroom ? Math.sin(nowSec * 7.5) * 0.14 : 0;
+  const groomNod = isGroom ? Math.sin(nowSec * 8.2) * 0.15 : 0;
+  const eatBob = isEating ? Math.sin(nowSec * 14) * 2.2 : 0;
   const localHead = {
-    x: 8.5 + leanX,
-    y: -35.2 + leanY - breath * 0.35 + (isGroom ? 3.5 : 0),
+    x: 9.0 + leanX,
+    y: -35.0 + leanY - breath * 0.35 + (isGroom ? 4.5 : 0) + eatBob,
   };
 
   drawCatHead(ctx, {
     hx: localHead.x,
     hy: localHead.y,
-    rot: (isSlouched ? 0.16 : isPetted ? -0.14 : isGlare ? 0.08 : 0.02) + groomNod,
-    mood: isGroom ? 'happy' : mood,
+    rot:
+      (isEating
+        ? 0.42 + Math.sin(nowSec * 14) * 0.08
+        : isSlouched
+          ? 0.16
+          : isPetted
+            ? -0.14
+            : isGlare
+              ? 0.08
+              : 0.02) + groomNod,
+    mood: isGroom || isEating ? 'happy' : mood,
     facing: cat.facing,
     cat,
     nowSec,
     airplaneEars: isGlare,
     happyMouth: isPetted || cat.purrIntensity > 0.35,
+    munchPhase: isEating ? nowSec * 14 : 0,
   });
 
   return {
     headWorld: { x: cat.x + localHead.x * cat.facing, y: cat.y + localHead.y },
-    shoulderWorld: { x: cat.x + 7.5 * cat.facing, y: cat.y - 19 + leanY * 0.4 },
+    shoulderWorld: { x: cat.x + 8.0 * cat.facing, y: cat.y - 19 + leanY * 0.4 },
   };
 }
 
 /**
- * Renders quadruped locomotion & hunting poses (`idle_stand`, `walk`, `run`, `jump`, `falling`, `rat_stalk`, `rat_chase`).
+ * Renders quadruped locomotion, `stretch_yawn`, `sneak_attack`, `vengeance`,
+ * `snow_play`, `carrying_mouse`, `return_viewport`, `jump`, `falling`.
  */
 function renderQuadruped(
   ctx: CanvasRenderingContext2D,
@@ -1276,48 +1750,103 @@ function renderQuadruped(
   const mood = resolveEyeMood(cat);
   const st = cat.state;
 
-  const isStalk = st === 'rat_stalk';
-  const isRun = st === 'run' || st === 'rat_chase';
-  const isWalk = st === 'walk';
-  const isAir = st === 'jump' || st === 'falling';
+  const isStretch = st === 'stretch_yawn';
+  const isJumpPrep = st === 'jump_prep';
+  const isEdgeLook = st === 'edge_look';
+  const isSneak = st === 'sneak_attack' && cat.sneakPhase !== 'pounce';
+  const isStalk = st === 'rat_stalk' || isSneak;
+  const isVengeance = st === 'vengeance';
+  const isSnowPlay = st === 'snow_play';
+  const isPounce = st === 'sneak_attack' && cat.sneakPhase === 'pounce';
+  const isFast =
+    st === 'run' ||
+    st === 'rat_chase' ||
+    st === 'return_viewport' ||
+    (isVengeance && Math.abs(cat.vx) > 95);
+  const isWalk =
+    st === 'walk' ||
+    st === 'carrying_mouse' ||
+    (isVengeance && Math.abs(cat.vx) > 8 && Math.abs(cat.vx) <= 95) ||
+    (isSnowPlay && Math.abs(cat.vx) > 8);
+  const isAir = st === 'jump' || st === 'falling' || isPounce;
 
   const wp = cat.walkPhase;
-  let bodyY = -19.5 - breath * 0.35;
+  // Smooth procedural crouch, bob & bow blending aligned 1:1 with getCatPelvisWorld(cat)!
+  const isMoving =
+    st === 'walk' ||
+    st === 'run' ||
+    st === 'rat_chase' ||
+    st === 'return_viewport' ||
+    st === 'vengeance' ||
+    st === 'carrying_mouse' ||
+    st === 'snow_play';
+  const physicsBob = isMoving && Math.abs(cat.vx) > 8 ? Math.sin(wp * 2) * 1.6 : 0;
+  const crouchDrop = cat.poseCrouch * 5.0;
+  const bowDip = isStretch ? Math.max(0, -cat.spineArch) * 8.0 : 0;
+  const archLift = !isStretch ? cat.spineArch * 4.5 : Math.max(0, cat.spineArch) * 7.0;
+  const wiggleX = cat.buttWiggle * 3.8;
+  const wiggleY = Math.abs(cat.buttWiggle) * 2.2;
+
+  let bodyY = -20.0 + physicsBob - bowDip * 0.4 + crouchDrop - breath * 0.3;
   let bodyRot = 0;
   let headX = 20.0;
-  let headY = -29.8 - breath * 0.3;
+  let headY = -29.0 + physicsBob * 0.7 + bowDip + crouchDrop - breath * 0.3;
   let headRot = 0;
 
-  if (isStalk) {
-    // Low crouched stalk with subtle predatory butt wiggle!
-    const wiggle = Math.sin(nowSec * 19) * 1.6;
-    bodyY = -13.5 + wiggle * 0.35;
-    bodyRot = 0.08;
+  if (isStretch) {
+    // Classic cat front-bow big stretch + wide yawn!
+    bodyY = -19.5 - bowDip * 0.35 - archLift * 0.35;
+    bodyRot = bowDip * 0.036;
+    headX = 21.5 + bowDip * 0.3;
+    headY = -27.5 + bowDip * 0.95;
+    headRot = -0.18 * cat.yawnAmount;
+  } else if (isJumpPrep) {
+    // Coiled ballistic takeoff anticipation crouch (haunches loaded, gaze locked on target!)
+    bodyY = -20.0 + crouchDrop + 1.2;
+    bodyRot = -0.12;
+    headX = 21.5;
+    headY = -24.5 + crouchDrop * 0.7;
+    headRot = -0.16;
+  } else if (isEdgeLook) {
+    // Cautious card-edge peek downward before jumping/dropping
+    const peekBob = Math.sin(nowSec * 5.5) * 0.8;
+    bodyY = -19.5 + crouchDrop;
+    bodyRot = 0.09;
     headX = 22.8;
-    headY = -18.0;
-    headRot = 0.05;
-  } else if (isRun) {
-    bodyY = -19.8 + Math.sin(wp * 2) * 2.4;
+    headY = -25.0 + crouchDrop + peekBob;
+    headRot = 0.34;
+  } else if (isStalk) {
+    bodyY = -14.5 - wiggleY * 0.65;
+    bodyRot = 0.08 + wiggleY * 0.025;
+    headX = 22.8;
+    headY = -17.5;
+    headRot = 0.04;
+  } else if (isFast) {
+    bodyY = -20.0 + physicsBob;
     bodyRot = Math.cos(wp) * 0.14;
     headX = 22.2;
-    headY = -28.5 + Math.sin(wp * 2) * 1.6;
+    headY = -28.5 + physicsBob * 0.8;
     headRot = -0.05;
   } else if (isWalk) {
-    bodyY = -19.5 + Math.abs(Math.sin(wp)) * -1.4;
+    bodyY = -20.0 + physicsBob + crouchDrop * 0.5;
     bodyRot = Math.sin(wp) * 0.04;
     headX = 20.0;
-    headY = -29.5 + Math.sin(wp * 2) * 0.7;
-  } else if (st === 'jump') {
+    headY = -29.0 + physicsBob * 0.7 + crouchDrop * 0.5;
+  } else if (st === 'jump' || isPounce) {
     bodyY = -20.5;
-    bodyRot = clamp(cat.vy * 0.00085, -0.42, 0.38);
-    headX = 22.0;
-    headY = -29.5;
+    bodyRot = clamp(cat.vy * 0.00085, -0.44, 0.38);
+    headX = 22.2;
+    headY = -29.0;
     headRot = -bodyRot * 0.45;
   } else if (st === 'falling') {
-    bodyY = -21;
+    bodyY = -20.5;
     bodyRot = clamp(cat.vy * 0.00045, -0.25, 0.3);
     headX = 20.0;
     headY = -29.0;
+  } else if (isSnowPlay) {
+    const lookUp = clamp((cat.y - 30 - cat.snowTargetPos.y) * 0.005, -0.1, 0.42);
+    headRot = -lookUp;
+    headY = -30.5;
   }
 
   ctx.save();
@@ -1329,12 +1858,34 @@ function renderQuadruped(
   let fly = -bodyY - 2;
   let frx = 15;
   let fry = -bodyY - 2;
-  let blx = -13;
+  let blx = -15;
   let bly = -bodyY - 2;
-  let brx = -10;
+  let brx = -12;
   let bry = -bodyY - 2;
 
-  if (isWalk) {
+  if (isStretch) {
+    const ext = clamp(bowDip / 8.0 + cat.yawnAmount * 0.5, 0, 1.2);
+    flx = 14 + ext * 16;
+    fly = -bodyY - 2;
+    frx = 16 + ext * 18;
+    fry = -bodyY - 2;
+    blx = -17 - ext * 4;
+    bly = -bodyY - 2;
+    brx = -13 - ext * 3;
+    bry = -bodyY - 2;
+  } else if (isJumpPrep) {
+    // Coiled legs loaded like a spring right before ballistic jump
+    flx = 15;
+    frx = 18;
+    blx = -19;
+    brx = -15;
+  } else if (isEdgeLook) {
+    // Cautious front paw perched right at card edge
+    flx = 15;
+    frx = 19;
+    blx = -16;
+    brx = -12;
+  } else if (isWalk) {
     const stride = 8.5;
     const lift = 4.2;
     const s1 = Math.sin(wp);
@@ -1345,80 +1896,89 @@ function renderQuadruped(
     fly = -bodyY - 2 - Math.max(0, -Math.cos(wp)) * lift;
     frx = 12 + s2 * stride;
     fry = -bodyY - 2 - Math.max(0, -Math.cos(wp + Math.PI)) * lift;
-    blx = -12 + s3 * stride;
+    blx = -14 + s3 * stride;
     bly = -bodyY - 2 - Math.max(0, -Math.cos(wp + Math.PI * 0.55)) * lift;
-    brx = -12 + s4 * stride;
+    brx = -14 + s4 * stride;
     bry = -bodyY - 2 - Math.max(0, -Math.cos(wp + Math.PI * 1.55)) * lift;
-  } else if (isRun) {
-    // Galloping bound cycle
+  } else if (isFast) {
     const f = Math.sin(wp);
     const b = Math.sin(wp + Math.PI * 0.85);
     flx = 14 + f * 13;
     fly = -bodyY - 2 - Math.max(0, -Math.cos(wp)) * 7.5;
     frx = 11 + Math.sin(wp + 0.45) * 12;
     fry = -bodyY - 2 - Math.max(0, -Math.cos(wp + 0.45)) * 7.0;
-    blx = -14 + b * 13;
+    blx = -15 + b * 13;
     bly = -bodyY - 2 - Math.max(0, -Math.cos(wp + Math.PI * 0.85)) * 7.5;
-    brx = -11 + Math.sin(wp + Math.PI * 0.85 + 0.45) * 12;
+    brx = -12 + Math.sin(wp + Math.PI * 0.85 + 0.45) * 12;
     bry = -bodyY - 2 - Math.max(0, -Math.cos(wp + Math.PI * 0.85 + 0.45)) * 7.0;
   } else if (isStalk) {
     const step = Math.sin(wp * 0.8) * 4;
     flx = 13 + step;
     frx = 16 - step;
-    blx = -15 - step * 0.7;
-    brx = -11 + step * 0.7;
-  } else if (st === 'jump') {
-    // Stretched airborne leap!
+    blx = -17 - step * 0.7 + wiggleX * 0.5;
+    brx = -13 + step * 0.7 - wiggleX * 0.5;
+  } else if (st === 'jump' || isPounce) {
     flx = 24;
     fly = 6;
     frx = 27;
     fry = 3;
-    blx = -25;
+    blx = -26;
     bly = 8;
-    brx = -21;
+    brx = -22;
     bry = 11;
   } else if (st === 'falling') {
-    // Righting-reflex splayed paws reaching downward
     const flail = Math.sin(nowSec * 16) * 2.4;
     flx = 16 + flail;
     fly = 17;
     frx = 12 - flail;
     fry = 18;
-    blx = -16 - flail;
+    blx = -18 - flail;
     bly = 17;
-    brx = -11 + flail;
+    brx = -13 + flail;
     bry = 18;
   }
 
   // Far-side limbs
-  drawLimb(ctx, -11, 2, blx, bly, -1, 4.5, true, puff);
-  drawLimb(ctx, 11, 2, flx, fly, 1, 4.5, true, puff);
+  drawLimb(ctx, -13 + wiggleX * 0.3, 2 - wiggleY * 0.4, blx, bly, -1, 4.5, true, puff);
+  drawLimb(ctx, 11, 2, flx, fly, 1, 4.5, true, puff, isStretch);
 
-  // Scruffy elongated quadruped body
-  const bodyRx = isRun || isAir ? 19.5 : 17.5;
-  const bodyRy = isStalk ? 7.8 : 9.4;
-  traceScruffyBlob(ctx, 0, 0, bodyRx, bodyRy, 15, puff, 15.6);
+  // Scruffy elongated quadruped body extending cleanly to hindquarters pelvis socket (-22..-23)!
+  const bodyCx = -2.2 + wiggleX * 0.15;
+  const bodyRx = isFast || isAir || isStretch ? 22.0 : 21.0;
+  const bodyRy = (isStalk ? 8.0 : 9.5) + cat.fullBelly * 2.0;
+  traceScruffyBlob(ctx, bodyCx, -archLift * 0.25, bodyRx, bodyRy, 16, puff, 15.6);
   ctx.fillStyle = makeFurGradient(ctx, -bodyRy - 3, bodyRy + 3);
   ctx.fill();
   ctx.strokeStyle = FUR_RIM;
   ctx.lineWidth = 1.15;
   ctx.stroke();
 
+  // Rounded scruffy rump/haunch cap anchored right over getCatPelvisWorld (-22..-23)
+  ctx.beginPath();
+  ctx.ellipse(-18.5 + wiggleX * 0.25, 0.5 - wiggleY * 0.35, 7.6, 6.6, -0.1, 0, Math.PI * 2);
+  ctx.fillStyle = FUR_MID;
+  ctx.fill();
+
+  // Cute round belly underneath if recently fed
+  drawFullBellyBulge(ctx, 0, 5.5, 11.5, 5.5, cat.fullBelly);
+
   // Spine & haunch tufts
   drawExtraTufts(
     ctx,
     [
-      { x: -10, y: -bodyRy + 0.8, angle: -Math.PI * 0.62, len: 4.8, width: 3.1 },
-      { x: -2, y: -bodyRy + 0.5, angle: -Math.PI * 0.55, len: 5.0, width: 3.2 },
+      { x: -12 + wiggleX * 0.3, y: -bodyRy + 0.8 - wiggleY * 0.4, angle: -Math.PI * 0.62, len: 4.8, width: 3.1 },
+      { x: -3, y: -bodyRy + 0.5, angle: -Math.PI * 0.55, len: 5.0, width: 3.2 },
       { x: 6, y: -bodyRy + 0.8, angle: -Math.PI * 0.48, len: 4.5, width: 3.0 },
-      { x: -bodyRx + 1.5, y: 1.5, angle: Math.PI * 0.9, len: 4.6, width: 3.0 },
+      { x: bodyCx - bodyRx + 1.5 + wiggleX * 0.4, y: 1.5 - wiggleY * 0.4, angle: Math.PI * 0.9, len: 4.6, width: 3.0 },
     ],
     puff
   );
 
   // Near-side limbs
-  drawLimb(ctx, -10, 2.5, brx, bry, -1, 4.8, false, puff);
-  drawLimb(ctx, 11, 2.5, frx, fry, 1, 4.8, false, puff);
+  drawLimb(ctx, -12 + wiggleX * 0.3, 2.5 - wiggleY * 0.4, brx, bry, -1, 4.8, false, puff);
+  if (cat.swatProgress <= 0.05) {
+    drawLimb(ctx, 11, 2.5, frx, fry, 1, 4.8, false, puff, isStretch);
+  }
 
   ctx.restore();
 
@@ -1431,7 +1991,10 @@ function renderQuadruped(
     facing: cat.facing,
     cat,
     nowSec,
-    airplaneEars: isStalk || st === 'falling',
+    airplaneEars: isStalk || st === 'falling' || isVengeance,
+    openHiss: isVengeance && cat.slapComboCount > 0,
+    yawnAmount: isStretch ? cat.yawnAmount : 0,
+    carryingMouse: cat.carryingMouse || st === 'carrying_mouse',
   });
 
   return {
@@ -1441,36 +2004,265 @@ function renderQuadruped(
 }
 
 /**
- * Renders all 4 Ragdoll Grab Visualizations (`scruff`, `tail`, `butt`, `torso`)!
+ * Renders vertical wall impact (`wall_splat`) & friction slide (`wall_slide`)
+ * flattened against left/right wall or card side!
+ */
+function renderWallSplatOrSlide(
+  ctx: CanvasRenderingContext2D,
+  cat: CatRuntime,
+  nowSec: number,
+  pelvis: Vec2
+): { headWorld: Vec2 } {
+  const side = cat.splatSide; // -1 = left wall, +1 = right wall
+  const isSplat = cat.state === 'wall_splat';
+  const puff = Math.max(cat.furPuff, 0.55);
+  const squashX = isSplat ? 0.72 : 0.82;
+  const slideWiggle = isSplat
+    ? Math.sin(nowSec * 45) * 1.4 * clamp(cat.splatTimer / 0.62, 0, 1)
+    : Math.sin(nowSec * 14) * 0.8;
+
+  // Tail hard-anchored right to exact pelvis socket
+  drawVerletTail(ctx, cat.tail, puff, pelvis);
+
+  ctx.save();
+  ctx.translate(cat.x + side * 1.5 + slideWiggle, cat.y);
+
+  // Impact shock lines radiating from wall contact on initial splat!
+  if (isSplat && cat.splatTimer > 0.28) {
+    const impactAlpha = clamp((cat.splatTimer - 0.28) / 0.34, 0, 1);
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 255, 255, ${(impactAlpha * 0.45).toFixed(3)})`;
+    ctx.lineWidth = 1.3;
+    ctx.lineCap = 'round';
+    for (let i = -2; i <= 2; i++) {
+      const ang = (side === 1 ? Math.PI : 0) + i * 0.34;
+      const r0 = 14;
+      const r1 = 24 + (1 - impactAlpha) * 8;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * r0, -24 + Math.sin(ang) * r0);
+      ctx.lineTo(Math.cos(ang) * r1, -24 + Math.sin(ang) * r1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Subtle vertical claw friction streaks during wall_slide
+  if (!isSplat) {
+    ctx.strokeStyle = 'rgba(220, 226, 242, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(side * 6, -42);
+    ctx.lineTo(side * 6, -58);
+    ctx.moveTo(side * 9, -36);
+    ctx.lineTo(side * 9, -52);
+    ctx.stroke();
+  }
+
+  // Splayed limbs pressed flat against the wall
+  const pawSpread = isSplat ? 1.0 : 0.72;
+  drawLimb(ctx, -4, -30, -14 * pawSpread, -46, -1, 4.4, true, puff, true);
+  drawLimb(ctx, 4, -30, 14 * pawSpread, -44, 1, 4.4, false, puff, true);
+  drawLimb(ctx, -4, -12, -13 * pawSpread, -2, -1, 4.5, true, puff, true);
+  drawLimb(ctx, 4, -12, 13 * pawSpread, -4, 1, 4.5, false, puff, true);
+
+  // Vertically flattened scruffy torso pressed into the wall + seamless rump cap over pelvis
+  ctx.save();
+  ctx.scale(squashX, 1.08);
+  traceScruffyBlob(ctx, 0, -22, 13.5, 17.8, 15, puff, 91.4);
+  ctx.fillStyle = makeFurGradient(ctx, -40, -4);
+  ctx.fill();
+  ctx.strokeStyle = FUR_RIM_STRONG;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.ellipse(-side * 3.5, -7, 7.2, 5.4, 0, 0, Math.PI * 2);
+  ctx.fillStyle = FUR_MID;
+  ctx.fill();
+
+  // Flattened head looking slightly away from wall with dizzy swirling pupils!
+  ctx.save();
+  ctx.scale(cat.facing, 1);
+  const headLocalX = -side * 3 * cat.facing;
+  const headLocalY = -40;
+  drawCatHead(ctx, {
+    hx: headLocalX,
+    hy: headLocalY,
+    rot: -side * 0.16 * cat.facing,
+    mood: cat.dizzyTimer > 0.05 ? 'dizzy' : 'startled',
+    facing: cat.facing,
+    cat,
+    nowSec,
+    airplaneEars: true,
+  });
+  ctx.restore();
+
+  ctx.restore();
+
+  return {
+    headWorld: { x: cat.x - side * 3, y: cat.y - 40 },
+  };
+}
+
+/**
+ * Renders vertical background claw-climbing (`climb_background`) upward OR downward
+ * with alternating scrambling paws, hooked claws, effort wobble, and glued Verlet tail!
+ */
+function renderBackgroundClimb(
+  ctx: CanvasRenderingContext2D,
+  cat: CatRuntime,
+  nowSec: number,
+  pelvis: Vec2
+): { headWorld: Vec2 } {
+  const puff = cat.furPuff;
+  const cp = cat.climbPhase;
+  const wobble = Math.sin(cp) * 2.5;
+  const climbingDown = cat.vy > 10;
+  const leftReach = Math.sin(cp);
+  const rightReach = Math.sin(cp + Math.PI);
+
+  // Trailing Verlet tail hard-anchored to pelvis socket
+  drawVerletTail(ctx, cat.tail, puff, pelvis);
+
+  ctx.save();
+  ctx.translate(cat.x, cat.y);
+
+  // Alternating reaching upper/lower claws hooked onto dark background!
+  const reachDir = climbingDown ? -1 : 1;
+  const flY = -35 - Math.max(0, leftReach) * 10 * reachDir;
+  const frY = -35 - Math.max(0, rightReach) * 10 * reachDir;
+  const blY = -12 - Math.max(0, rightReach) * 8 * reachDir;
+  const brY = -12 - Math.max(0, leftReach) * 8 * reachDir;
+
+  drawLimb(ctx, -7 + wobble * 0.4, -30, -14 + wobble * 0.2, flY, -1, 4.6, false, puff, true);
+  drawLimb(ctx, 7 + wobble * 0.4, -30, 14 + wobble * 0.2, frY, 1, 4.6, false, puff, true);
+  drawLimb(ctx, -6 - wobble * 0.3, -10, -13 - wobble * 0.2, blY, -1, 4.7, true, puff, true);
+  drawLimb(ctx, 6 - wobble * 0.3, -10, 13 - wobble * 0.2, brY, 1, 4.7, true, puff, true);
+
+  // Vertically stretched scrambling torso extending cleanly to pelvis at (-wobble*0.6, -5)
+  traceScruffyBlob(ctx, wobble * 0.4, -21.5, 11.4, 17.5, 14, puff + 0.15, 104.2);
+  ctx.fillStyle = makeFurGradient(ctx, -39, -4);
+  ctx.fill();
+  ctx.strokeStyle = FUR_RIM;
+  ctx.lineWidth = 1.15;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.ellipse(-wobble * 0.55, -6, 6.8, 5.2, 0, 0, Math.PI * 2);
+  ctx.fillStyle = FUR_MID;
+  ctx.fill();
+
+  // Head looking upward (or cautiously peeking downward when descending!)
+  ctx.save();
+  ctx.scale(cat.facing, 1);
+  drawCatHead(ctx, {
+    hx: wobble * cat.facing,
+    hy: climbingDown ? -39.5 : -42,
+    rot: (climbingDown ? 0.22 : 0) + wobble * 0.04 * cat.facing,
+    mood: cat.climbForVengeance ? 'angry' : climbingDown ? 'tired' : 'hunt',
+    facing: cat.facing,
+    cat,
+    nowSec,
+    airplaneEars: cat.climbForVengeance,
+    openHiss: cat.climbForVengeance,
+  });
+  ctx.restore();
+
+  ctx.restore();
+
+  return {
+    headWorld: { x: cat.x + wobble, y: cat.y - (climbingDown ? 39.5 : 42) },
+  };
+}
+
+/**
+ * Draws circular centrifugal motion blur streaks around `grabPoint` when spinning fast!
+ */
+function drawSpinMotionStreaks(
+  ctx: CanvasRenderingContext2D,
+  gp: Vec2,
+  ang: number,
+  spinAngVel: number,
+  radius: number
+): void {
+  const speed = Math.abs(spinAngVel);
+  if (speed <= 6) return;
+
+  const intensity = clamp((speed - 6) / 14, 0, 1);
+  const dir = Math.sign(spinAngVel) || 1;
+  // Angle in canvas coords matching dx = sin(ang), dy = cos(ang) -> canvasAngle = Math.PI/2 - ang
+  const headCanvasAng = Math.PI * 0.5 - ang;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const r = radius + (i - 1) * 9;
+    const sweep = (0.65 + intensity * 0.85) * (1 - i * 0.12);
+    const start = headCanvasAng + dir * (0.18 + i * 0.14);
+    const end = start + dir * sweep;
+    ctx.beginPath();
+    ctx.arc(gp.x, gp.y, Math.max(12, r), start, end, dir < 0);
+    ctx.strokeStyle =
+      i === 1
+        ? `rgba(214, 232, 131, ${(intensity * 0.34).toFixed(3)})`
+        : `rgba(255, 255, 255, ${(intensity * 0.24).toFixed(3)})`;
+    ctx.lineWidth = i === 1 ? 1.8 : 1.15;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Renders all 4 Ragdoll Grab Visualizations (`scruff`, `tail`, `butt`, `torso`),
+ * including full unwrapped 360° centrifugal spin, stretched limbs, and motion streaks!
  */
 function renderGrabbedRagdoll(
   ctx: CanvasRenderingContext2D,
   cat: CatRuntime,
-  nowSec: number
+  nowSec: number,
+  pelvis: Vec2
 ): { headWorld: Vec2 } {
   const zone = cat.grabZone;
   const gp = cat.grabPoint;
-  const puff = cat.furPuff;
+  const puff = cat.furPuff + cat.centrifugalPull * 0.45;
   const swing = cat.limbSwing;
   const ang = cat.ragdollAngle;
+  const stretchScale = 1 + cat.centrifugalStretch * 0.24;
+  const isFastSpin = Math.abs(cat.spinAngVel) > 4.8 || cat.centrifugalPull > 0.45;
 
-  // Draw tail first for scruff/butt/torso (for tail grab, draw stretched tail pinned right to grabPoint!)
-  drawVerletTail(ctx, cat.tail, puff);
+  drawVerletTail(ctx, cat.tail, puff, pelvis);
 
   if (zone === 'scruff') {
-    // ── SCRUFF GRAB: Visibly stretched triangular scruff fur/skin pinch pulling up to grabPoint! ──
-    const stretch = clamp(cat.scruffStretch || 18, 12, 30);
-    const neckX = gp.x;
-    const neckY = gp.y + stretch;
+    const stretch = clamp(cat.scruffStretch || 18, 12, 34);
+    const dx = Math.sin(ang);
+    const dy = Math.cos(ang);
+    const neckX = gp.x + dx * stretch;
+    const neckY = gp.y + dy * stretch;
 
-    // Stretched triangular scruff skin & ruffled fur pinch from neck straight up to cursor
+    // Spin streaks when swinging cat around in 360° circles!
+    drawSpinMotionStreaks(ctx, gp, ang, cat.spinAngVel, stretch + 24);
+
+    // Visibly stretched triangular scruff fur/skin pinch oriented along unwrapped ragdollAngle
     ctx.save();
+    const perpX = dy;
+    const perpY = -dx;
     ctx.beginPath();
-    ctx.moveTo(gp.x - 2.8, gp.y);
-    ctx.lineTo(gp.x + 2.8, gp.y);
-    ctx.quadraticCurveTo(gp.x + 5.8, gp.y + stretch * 0.55, neckX + 10.5, neckY + 2);
-    ctx.lineTo(neckX - 10.5, neckY + 2);
-    ctx.quadraticCurveTo(gp.x - 5.8, gp.y + stretch * 0.55, gp.x - 2.8, gp.y);
+    ctx.moveTo(gp.x - perpX * 2.8, gp.y - perpY * 2.8);
+    ctx.lineTo(gp.x + perpX * 2.8, gp.y + perpY * 2.8);
+    ctx.quadraticCurveTo(
+      (gp.x + neckX) * 0.5 + perpX * 5.6,
+      (gp.y + neckY) * 0.5 + perpY * 5.6,
+      neckX + perpX * 10.5,
+      neckY + perpY * 10.5
+    );
+    ctx.lineTo(neckX - perpX * 10.5, neckY - perpY * 10.5);
+    ctx.quadraticCurveTo(
+      (gp.x + neckX) * 0.5 - perpX * 5.6,
+      (gp.y + neckY) * 0.5 - perpY * 5.6,
+      gp.x - perpX * 2.8,
+      gp.y - perpY * 2.8
+    );
     ctx.closePath();
     ctx.fillStyle = FUR_MID;
     ctx.fill();
@@ -1478,62 +2270,72 @@ function renderGrabbedRagdoll(
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Pinch crease lines & tiny ruffled tufts at cursor pinch point
+    // Pinch crease lines at cursor pinch point
     ctx.beginPath();
-    ctx.moveTo(gp.x - 4, gp.y + 3);
-    ctx.lineTo(gp.x, gp.y - 2.5);
-    ctx.lineTo(gp.x + 4, gp.y + 3);
+    ctx.moveTo(gp.x - perpX * 4 + dx * 3, gp.y - perpY * 4 + dy * 3);
+    ctx.lineTo(gp.x - dx * 2, gp.y - dy * 2);
+    ctx.lineTo(gp.x + perpX * 4 + dx * 3, gp.y + perpY * 4 + dy * 3);
     ctx.strokeStyle = FUR_RIM_STRONG;
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.restore();
 
-    // Hanging vertical limp body beneath neck pivot (rotate by -ang to match dx=sin(ang), dy=cos(ang))
+    // Hanging vertical limp / centrifugally stretched body beneath neck pivot
     ctx.save();
     ctx.translate(neckX, neckY);
     ctx.rotate(-ang);
-    ctx.scale(cat.facing, 1);
+    ctx.scale(cat.facing, stretchScale);
 
-    // Back limp paws hanging straight down
-    drawLimb(ctx, -4, 10, -7 + swing * 4, 28, 1, 4.3, true, puff);
-    drawLimb(ctx, -2, 26, -5 + swing * 5.5, 44, -1, 4.4, true, puff);
+    const limbExtra = cat.centrifugalStretch * 7;
+    drawLimb(ctx, -4, 10, -7 + swing * 4, 28 + limbExtra, 1, 4.3, true, puff);
+    drawLimb(ctx, -2, 26, -5 + swing * 5.5, 44 + limbExtra, -1, 4.4, true, puff);
 
-    // Elongated vertically hanging torso (centered at +18 matching physics bodyCenter)
-    traceScruffyBlob(ctx, -1, 18, 10.8, 18.0, 14, puff, 61.3);
-    ctx.fillStyle = makeFurGradient(ctx, 0, 36);
+    traceScruffyBlob(ctx, -1, 18.5, 10.8, 18.5, 14, puff, 61.3);
+    ctx.fillStyle = makeFurGradient(ctx, 0, 37);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Front limp vertical paws dangling loosely
-    drawLimb(ctx, 5, 10, 4 + swing * 4.5, 29, 1, 4.6, false, puff);
-    drawLimb(ctx, 4, 26, 3 + swing * 6, 45, -1, 4.6, false, puff);
+    // Rounded haunch cap overlapping exact pelvis socket (-3, 35)
+    ctx.beginPath();
+    ctx.ellipse(-2.5, 34, 7.6, 5.5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = FUR_MID;
+    ctx.fill();
 
-    // Head drooped slightly forward in classic scruff-paralyzed vacant stare
+    drawLimb(ctx, 5, 10, 4 + swing * 4.5, 29 + limbExtra, 1, 4.6, false, puff);
+    drawLimb(ctx, 4, 26, 3 + swing * 6, 45 + limbExtra, -1, 4.6, false, puff);
+
     drawCatHead(ctx, {
-      hx: 5.5,
-      hy: -3.5,
+      hx: 5.0,
+      hy: -3.8,
       rot: 0.24 + swing * 0.08,
-      mood: 'limp',
+      mood: isFastSpin ? 'startled' : 'limp',
       facing: cat.facing,
       cat,
       nowSec,
+      airplaneEars: isFastSpin,
     });
     ctx.restore();
 
     return {
-      headWorld: { x: neckX + 5.5 * cat.facing, y: neckY - 3.5 },
+      headWorld: {
+        x: neckX + cat.facing * 5 * dy - dx * 4,
+        y: neckY - 4 * dy - cat.facing * 4 * dx,
+      },
     };
   }
 
   if (zone === 'tail') {
-    // ── TAIL GRAB: Cat hangs upside-down from Verlet tail[0], glaring annoyedly & kicking paws! ──
-    const rump = cat.tail.length > 0 ? cat.tail[0] : { x: cat.x, y: cat.y - 16 };
+    // Hard-anchor rump directly to getCatPelvisWorld (rigidly coupled to tail[0]!)
+    const rump = pelvis;
     const kick = Math.sin(nowSec * 22) * 5.5 + swing * 5;
     const tailSwing = ang - Math.PI;
+    const hangDist = Math.hypot(rump.x - gp.x, rump.y - gp.y);
 
-    // Small cursor pinch highlight on grabbed tail node
+    // 360° centrifugal spin streaks when helicopter-spinning by tail!
+    drawSpinMotionStreaks(ctx, gp, tailSwing, cat.spinAngVel, hangDist + 26);
+
     const grabNode =
       cat.tail[clamp(cat.tailGrabIdx, 0, Math.max(0, cat.tail.length - 1))] || gp;
     ctx.save();
@@ -1546,32 +2348,80 @@ function renderGrabbedRagdoll(
 
     ctx.save();
     ctx.translate(rump.x, rump.y);
-    // Rotate by -tailSwing so (0, +L) maps to (sin(tailSwing)*L, cos(tailSwing)*L) matching physics!
     ctx.rotate(-tailSwing);
-    ctx.scale(cat.facing, 1);
+    ctx.scale(cat.facing, stretchScale);
 
-    // Frantically flailing far limbs
-    drawLimb(ctx, -3, 8, -14 - kick, 13 + kick * 0.4, -1, 4.4, true, puff, true);
-    drawLimb(ctx, 2, 24, -11 + kick, 34 - kick * 0.5, 1, 4.4, true, puff, true);
+    const limbExtra = cat.centrifugalStretch * 8;
+    const flailSpread = isFastSpin ? 0.35 : 1.0;
 
-    // Inverted torso hanging below rump (centered at +20 matching physics bodyCenter)
-    traceScruffyBlob(ctx, 0, 19, 11.2, 16.5, 14, puff + 0.35, 71.2);
+    drawLimb(
+      ctx,
+      -3,
+      8,
+      (-14 - kick) * flailSpread,
+      15 + kick * 0.4 + limbExtra,
+      -1,
+      4.4,
+      true,
+      puff,
+      true
+    );
+    drawLimb(
+      ctx,
+      2,
+      24,
+      (-11 + kick) * flailSpread,
+      36 - kick * 0.5 + limbExtra,
+      1,
+      4.4,
+      true,
+      puff,
+      true
+    );
+
+    traceScruffyBlob(ctx, 0, 18.5, 11.2, 18.5, 14, puff + 0.35, 71.2);
     ctx.fillStyle = makeFurGradient(ctx, 0, 36);
     ctx.fill();
     ctx.strokeStyle = FUR_RIM;
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Frantically flailing near limbs with tiny claws out!
-    drawLimb(ctx, 3, 9, 15 + kick, 14 - kick * 0.4, 1, 4.6, false, puff, true);
-    drawLimb(ctx, 4, 24, 14 - kick, 36 + kick * 0.5, -1, 4.6, false, puff, true);
+    // Seamless rump cap right at (0, 2) joining tail[0] with zero gap
+    ctx.beginPath();
+    ctx.ellipse(0, 2.5, 7.6, 5.4, 0, 0, Math.PI * 2);
+    ctx.fillStyle = FUR_MID;
+    ctx.fill();
 
-    // Upside-down glaring annoyed head with flattened airplane ears!
+    drawLimb(
+      ctx,
+      3,
+      9,
+      (15 + kick) * flailSpread,
+      16 - kick * 0.4 + limbExtra,
+      1,
+      4.6,
+      false,
+      puff,
+      true
+    );
+    drawLimb(
+      ctx,
+      4,
+      24,
+      (14 - kick) * flailSpread,
+      38 + kick * 0.5 + limbExtra,
+      -1,
+      4.6,
+      false,
+      puff,
+      true
+    );
+
     drawCatHead(ctx, {
       hx: 4,
       hy: 34,
       rot: Math.PI + 0.14 - swing * 0.1,
-      mood: 'angry',
+      mood: isFastSpin ? 'startled' : 'angry',
       facing: cat.facing,
       cat,
       nowSec,
@@ -1580,24 +2430,23 @@ function renderGrabbedRagdoll(
 
     ctx.restore();
 
+    const sdx = Math.sin(tailSwing);
+    const sdy = Math.cos(tailSwing);
     return {
       headWorld: {
-        x: rump.x + Math.sin(tailSwing) * 34 + cat.facing * 4,
-        y: rump.y + Math.cos(tailSwing) * 34,
+        x: rump.x + sdx * (34 + cat.centrifugalStretch * 7) + cat.facing * 4 * sdy,
+        y: rump.y + sdy * (34 + cat.centrifugalStretch * 7) - cat.facing * 4 * sdx,
       },
     };
   }
 
   if (zone === 'butt') {
-    // ── BUTT GRAB: Hindquarters pinned at grabPoint, body hanging head-down with wide confused eyes! ──
     const buttY = gp.y + 4;
     ctx.save();
     ctx.translate(gp.x, buttY);
-    // Rotate by -ang so (0, +L) lands at (sin(ang)*L, cos(ang)*L) matching physics!
     ctx.rotate(-ang);
     ctx.scale(cat.facing, 1);
 
-    // Pinched haunch tuft right under cursor
     ctx.beginPath();
     ctx.ellipse(0, 0, 10.5, 8.5, 0, 0, Math.PI * 2);
     ctx.fillStyle = FUR_MID;
@@ -1606,11 +2455,9 @@ function renderGrabbedRagdoll(
     ctx.lineWidth = 1.1;
     ctx.stroke();
 
-    // Hind paws kicked slightly back
     drawLimb(ctx, -5, 3, -14, 10 + swing * 2.5, -1, 4.4, true, puff);
     drawLimb(ctx, 5, 3, 13, 11 - swing * 2.5, 1, 4.6, false, puff);
 
-    // Sagging head-down torso (centered at +16 matching physics bodyCenter)
     traceScruffyBlob(ctx, 1, 16, 11.2, 15.8, 14, puff, 83.4);
     ctx.fillStyle = makeFurGradient(ctx, 0, 32);
     ctx.fill();
@@ -1618,11 +2465,9 @@ function renderGrabbedRagdoll(
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Front paws dangling helplessly straight down toward floor
     drawLimb(ctx, -1, 24, -4 + swing * 5, 45, 1, 4.3, true, puff);
     drawLimb(ctx, 6, 24, 8 + swing * 5.5, 46, -1, 4.6, false, puff);
 
-    // Head hanging downward with HUGE wide confused startled eyes!
     drawCatHead(ctx, {
       hx: 3,
       hy: 31,
@@ -1643,7 +2488,7 @@ function renderGrabbedRagdoll(
     };
   }
 
-  // ── TORSO GRAB: Pinched around midsection, head & hindquarters sagging like a draped noodle cat! ──
+  // Torso grab: draped noodle cat with hindquarters reaching pelvis at (-21, 6 - sinA*6)
   const sinA = Math.sin(ang);
   const bodyX = gp.x + sinA * 5;
   const bodyY = gp.y + 4;
@@ -1654,18 +2499,16 @@ function renderGrabbedRagdoll(
 
   const sag = 8.0 + Math.abs(swing) * 1.4;
 
-  // Dangling far limbs
-  drawLimb(ctx, -13, sag * 0.65, -16 + swing * 5, sag + 22, -1, 4.4, true, puff);
+  drawLimb(ctx, -15, sag * 0.65, -18 + swing * 5, sag + 22, -1, 4.4, true, puff);
   drawLimb(ctx, 12, sag * 0.55, 14 + swing * 5, sag + 22, 1, 4.4, true, puff);
 
-  // Draped U-curved sagging torso
   ctx.beginPath();
-  ctx.moveTo(-18, sag + 2);
-  ctx.quadraticCurveTo(-8, -9.5, 0, -8.5);
+  ctx.moveTo(-22, sag + 1);
+  ctx.quadraticCurveTo(-10, -9.5, 0, -8.5);
   ctx.quadraticCurveTo(8, -9.5, 18, sag);
   ctx.quadraticCurveTo(15, sag + 11, 8, 8);
-  ctx.quadraticCurveTo(0, 5.5, -8, 8.5);
-  ctx.quadraticCurveTo(-15, sag + 11, -18, sag + 2);
+  ctx.quadraticCurveTo(0, 5.5, -9, 8.5);
+  ctx.quadraticCurveTo(-17, sag + 11, -22, sag + 1);
   ctx.closePath();
   ctx.fillStyle = makeFurGradient(ctx, -10, sag + 12);
   ctx.fill();
@@ -1673,22 +2516,19 @@ function renderGrabbedRagdoll(
   ctx.lineWidth = 1.15;
   ctx.stroke();
 
-  // Scruffy tufts on sagging back/hips
   drawExtraTufts(
     ctx,
     [
-      { x: -12, y: -3, angle: -2.1, len: 4.5, width: 3.1 },
+      { x: -14, y: -3, angle: -2.1, len: 4.5, width: 3.1 },
       { x: 0, y: -8.5, angle: -1.57, len: 4.8, width: 3.2 },
       { x: 11, y: -3, angle: -1.0, len: 4.5, width: 3.1 },
     ],
     puff
   );
 
-  // Dangling near limbs
-  drawLimb(ctx, -10, sag * 0.7, -12 + swing * 5.5, sag + 24, -1, 4.7, false, puff);
+  drawLimb(ctx, -12, sag * 0.7, -14 + swing * 5.5, sag + 24, -1, 4.7, false, puff);
   drawLimb(ctx, 14, sag * 0.6, 17 + swing * 5.5, sag + 24, 1, 4.7, false, puff);
 
-  // Drooping head on front side
   drawCatHead(ctx, {
     hx: 18,
     hy: sag - 3,
@@ -1707,15 +2547,23 @@ function renderGrabbedRagdoll(
 }
 
 /**
- * Draws the reaching paw swat + tiny white claw flash & motion arc toward `cat.swatTarget`!
+ * Draws the reaching paw swat + claw slash arcs for:
+ * `rat_swat`, `eye_react` (`single_slap` / `double_bat`), `vengeance` 3-hit combo,
+ * `sneak_attack` pounce-slap, and playful `snow_play` snowflake bat!
  */
 function drawSwatPaw(
   ctx: CanvasRenderingContext2D,
   cat: CatRuntime,
   shoulderWorld: Vec2
 ): void {
+  const isVengeanceCombo = cat.state === 'vengeance';
+  const isSnowBat = cat.state === 'snow_play';
+  const isSneakPounce = cat.state === 'sneak_attack' && cat.sneakPhase === 'pounce';
   const isSwatState =
     cat.state === 'rat_swat' ||
+    isVengeanceCombo ||
+    isSnowBat ||
+    isSneakPounce ||
     (cat.state === 'eye_react' &&
       (cat.eyeReactKind === 'single_slap' || cat.eyeReactKind === 'double_bat'));
 
@@ -1723,20 +2571,24 @@ function drawSwatPaw(
 
   const isDouble =
     cat.state === 'eye_react' && cat.eyeReactKind === 'double_bat';
-  // catPhysics already shapes swatProgress as 0->1->0 (or double pulse 0->1->0->1->0)
   const reach = clamp(cat.swatProgress, 0, 1);
 
   if (reach <= 0.04) return;
 
-  const dx = cat.swatTarget.x - shoulderWorld.x;
-  const dy = cat.swatTarget.y - shoulderWorld.y;
+  const target = isSnowBat ? cat.snowTargetPos : cat.swatTarget;
+  const dx = target.x - shoulderWorld.x;
+  const dy = target.y - shoulderWorld.y;
   const dist = Math.hypot(dx, dy) || 1;
-  const maxArm = 48;
+  const maxArm = isVengeanceCombo ? 54 : 48;
   const clampedDist = Math.min(dist, maxArm) * reach;
 
-  const lateralSwing = isDouble
-    ? Math.sin(cat.stateTimer * 26) * 6.5 * reach
-    : Math.sin(cat.stateTimer * 14) * 4.5 * reach;
+  // Alternate swipe direction per hit during vengeance 3-hit combo!
+  const comboSign = isVengeanceCombo && cat.slapComboCount % 2 === 1 ? -1 : 1;
+  const lateralSwing = isVengeanceCombo
+    ? Math.sin(cat.stateTimer * 32) * 8.5 * reach * comboSign
+    : isDouble
+      ? Math.sin(cat.stateTimer * 26) * 6.5 * reach
+      : Math.sin(cat.stateTimer * 14) * 4.5 * reach;
   const nx = -dy / dist;
   const ny = dx / dist;
 
@@ -1750,28 +2602,34 @@ function drawSwatPaw(
     shoulderWorld.y,
     px,
     py,
-    cat.facing,
+    cat.facing * comboSign,
     5.0,
     false,
     cat.furPuff,
-    reach > 0.45
+    !isSnowBat && reach > 0.42
   );
 
-  // Crisp white claw slash motion arc at peak swat!
-  if (reach > 0.62) {
-    const slashAlpha = (reach - 0.62) / 0.38;
+  // Fierce claw slash motion arcs at peak swat (extra crisp & bold on vengeance combo!)
+  if (reach > 0.56) {
+    const slashAlpha = (reach - 0.56) / 0.44;
     const ang = Math.atan2(dy, dx);
-    ctx.strokeStyle = `rgba(244, 246, 255, ${(slashAlpha * 0.78).toFixed(3)})`;
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = isSnowBat
+      ? `rgba(220, 240, 255, ${(slashAlpha * 0.55).toFixed(3)})`
+      : isVengeanceCombo
+        ? `rgba(255, 248, 224, ${(slashAlpha * 0.92).toFixed(3)})`
+        : `rgba(244, 246, 255, ${(slashAlpha * 0.78).toFixed(3)})`;
+    ctx.lineWidth = isVengeanceCombo ? 1.75 : 1.4;
     ctx.lineCap = 'round';
-    for (let s = -1; s <= 1; s++) {
+    const arcCount = isSnowBat ? 1 : 3;
+    for (let s = 0; s < arcCount; s++) {
+      const offset = (s - (arcCount - 1) * 0.5) * 2.8;
       ctx.beginPath();
       ctx.arc(
         px + Math.cos(ang) * 3,
         py + Math.sin(ang) * 3,
-        7.5 + s * 2.4,
-        ang - 0.65,
-        ang + 0.65
+        (isVengeanceCombo ? 9.5 : 7.5) + offset,
+        ang - 0.72,
+        ang + 0.72
       );
       ctx.stroke();
     }
@@ -1801,7 +2659,6 @@ function drawPurrEffects(
 
     ctx.strokeStyle = `rgba(214, 232, 131, ${alpha.toFixed(3)})`;
     ctx.lineWidth = 1.15;
-    // Subtle concentric arcs on left & right of neck/head
     ctx.beginPath();
     ctx.arc(cx, cy, radius, -0.55, 0.55);
     ctx.stroke();
@@ -1811,7 +2668,6 @@ function drawPurrEffects(
     ctx.stroke();
   }
 
-  // Floating subtle "фррр~" indicator
   const bob = Math.sin(cat.purrWavePhase * 2.2) * 2.5;
   const textAlpha = clamp(intensity * 0.85, 0, 0.85);
   ctx.font = '600 10.5px ui-sans-serif, system-ui, -apple-system, sans-serif';
@@ -1847,12 +2703,10 @@ function drawSpeechBubble(
   const by = Math.max(10, headWorld.y - 46);
   const tipX = clamp(headWorld.x, bx + 10, bx + boxW - 10);
 
-  // Subtle shadow
   ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
   ctx.shadowBlur = 12;
   ctx.shadowOffsetY = 4;
 
-  // Rounded dark Liquid Glass pill
   ctx.beginPath();
   ctx.moveTo(bx + r, by);
   ctx.lineTo(bx + boxW - r, by);
@@ -1876,7 +2730,6 @@ function drawSpeechBubble(
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Subtle top glass specular highlight
   ctx.beginPath();
   ctx.moveTo(bx + r + 2, by + 1);
   ctx.lineTo(bx + boxW - r - 2, by + 1);
@@ -1884,7 +2737,6 @@ function drawSpeechBubble(
   ctx.lineWidth = 0.8;
   ctx.stroke();
 
-  // Crisp text
   ctx.fillStyle = '#ececf4';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1893,8 +2745,7 @@ function drawSpeechBubble(
 }
 
 /**
- * Renders the scurrying dark-gray mouse/rat with round ears, tiny bright eye,
- * scurrying feet, and animated curved pink tail!
+ * Renders the scurrying dark-gray mouse/rat at crisp screen-space scale.
  */
 function drawRat(ctx: CanvasRenderingContext2D, rat: RatEntity): void {
   if (!rat.active) return;
@@ -2009,38 +2860,71 @@ function drawRat(ctx: CanvasRenderingContext2D, rat: RatEntity): void {
 }
 
 /**
- * Main scene renderer for the OBHOD Space scruffy black cat mascot & scurrying rat.
+ * Main scene renderer for the OBHOD Space scruffy black cat mascot,
+ * fading background scratch marks, persistent mouse trophy stash, and scurrying rat.
  */
 export function renderCatScene(
   ctx: CanvasRenderingContext2D,
   cat: CatRuntime,
   nowSec: number
 ): void {
-  // 1. Render scurrying rat (if active)
+  // 1. Background fading claw scratch marks (always behind everything!)
+  drawScratchMarks(ctx, cat.scratchMarks);
+
+  // 2. Persistent mouse trophy pile on floor/card corner
+  drawTrophyPile(ctx, cat.trophyPile, cat.guardingTrophy, nowSec);
+
+  // 3. Active scurrying rat prey
   if (cat.rat.active) {
     drawRat(ctx, cat.rat);
   }
 
-  // 2. Grabbed ragdoll path (world-space pivot around grabPoint / tail)
+  // Single source of truth pelvis socket for 100% glued tail[0] alignment
+  const pelvis = getCatPelvisWorld(cat);
+
+  // 4. Grabbed ragdoll path (includes 360° centrifugal spin & motion streaks)
   if (cat.state === 'grabbed') {
-    const { headWorld } = renderGrabbedRagdoll(ctx, cat, nowSec);
+    const { headWorld } = renderGrabbedRagdoll(ctx, cat, nowSec, pelvis);
+    drawDizzyStars(ctx, cat, headWorld, nowSec);
     drawPurrEffects(ctx, cat, headWorld);
     drawSpeechBubble(ctx, cat, headWorld);
     return;
   }
 
-  // 3. Soft contact shadow when grounded / perched
-  const isAirborne = cat.state === 'jump' || cat.state === 'falling';
+  // 5. Wall splat & wall slide path
+  if (cat.state === 'wall_splat' || cat.state === 'wall_slide') {
+    const { headWorld } = renderWallSplatOrSlide(ctx, cat, nowSec, pelvis);
+    drawDizzyStars(ctx, cat, headWorld, nowSec);
+    drawSpeechBubble(ctx, cat, headWorld);
+    return;
+  }
+
+  // 6. Background claw-climbing path
+  if (cat.state === 'climb_background') {
+    const { headWorld } = renderBackgroundClimb(ctx, cat, nowSec, pelvis);
+    drawDizzyStars(ctx, cat, headWorld, nowSec);
+    drawSpeechBubble(ctx, cat, headWorld);
+    return;
+  }
+
+  // 7. Soft contact shadow when grounded / perched
+  const isAirborne =
+    cat.state === 'jump' ||
+    cat.state === 'falling' ||
+    (cat.state === 'sneak_attack' && cat.sneakPhase === 'pounce');
+  const isLying = cat.state === 'perch_lie' || cat.state === 'sleep';
   if (!isAirborne) {
     ctx.save();
     const shadowW =
-      cat.state === 'perch_lie' && cat.liePose === 'flat_belly'
+      isLying && cat.liePose === 'flat_belly'
         ? 29
-        : cat.state === 'perch_lie'
+        : isLying
           ? 23
-          : cat.state === 'idle_sit' || cat.state === 'petted'
+          : cat.state === 'idle_sit' ||
+              cat.state === 'petted' ||
+              cat.state === 'eating_mouse'
             ? 17
-            : 21;
+            : 22;
     ctx.beginPath();
     ctx.ellipse(cat.x, cat.y - 0.5, shadowW, 3.2, 0, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
@@ -2048,13 +2932,7 @@ export function renderCatScene(
     ctx.restore();
   }
 
-  // 4. Verlet spiky tail (drawn behind body for normal poses; skipped in curled pose where tail wraps front)
-  const hideBackTail = cat.state === 'perch_lie' && cat.liePose === 'curled';
-  if (!hideBackTail) {
-    drawVerletTail(ctx, cat.tail, cat.furPuff);
-  }
-
-  // 5. Subtle purr vibration & landing_shake fur tremor
+  // 8. Subtle purr vibration & landing_shake fur tremor
   const purrJitterX =
     cat.purrIntensity > 0.15
       ? Math.sin(nowSec * 56) * cat.purrIntensity * 0.85
@@ -2069,28 +2947,40 @@ export function renderCatScene(
   const shakeX = isShaking ? Math.sin(nowSec * 64) * 3.0 * shakeEnv : 0;
   const shakeRot = isShaking ? Math.sin(nowSec * 58) * 0.09 * shakeEnv : 0;
 
+  // 9. Verlet spiky tail anchored 100% to pelvis (+ micro purr/shake offset so it never separates!)
+  const hideBackTail = isLying && cat.liePose === 'curled';
+  if (!hideBackTail) {
+    drawVerletTail(ctx, cat.tail, cat.furPuff, {
+      x: pelvis.x + purrJitterX + shakeX,
+      y: pelvis.y + purrJitterY,
+    });
+  }
+
+  // Consistent screen-space scale (1.0 default, unaffected by canvas zoom)
+  const screenScale = cat.scale > 0 ? cat.scale : 1.0;
+
   ctx.save();
   ctx.translate(cat.x + purrJitterX + shakeX, cat.y + purrJitterY);
   if (shakeRot !== 0) ctx.rotate(shakeRot);
-  ctx.scale(cat.facing * cat.squashX, cat.squashY);
+  ctx.scale(cat.facing * cat.squashX * screenScale, cat.squashY * screenScale);
 
   let headWorld: Vec2 = { x: cat.x + 12 * cat.facing, y: cat.y - 26 };
   let shoulderWorld: Vec2 = { x: cat.x + 8 * cat.facing, y: cat.y - 18 };
 
-  if (cat.state === 'perch_lie') {
-    const res = renderPerchLie(ctx, cat, nowSec);
+  if (isLying) {
+    const res = renderPerchLieOrSleep(ctx, cat, nowSec);
     headWorld = res.headWorld;
   } else if (
     cat.state === 'idle_sit' ||
     cat.state === 'petted' ||
     cat.state === 'eye_react' ||
-    cat.state === 'rat_swat' ||
-    cat.state === 'landing_shake'
+    cat.state === 'eating_mouse'
   ) {
     const res = renderSeatedOrReactive(ctx, cat, nowSec);
     headWorld = res.headWorld;
     shoulderWorld = res.shoulderWorld;
   } else {
+    // Matches getCatPelvisWorld quadruped branch (walk, run, stand, jump_prep, edge_look, rat_swat, landing_shake, etc.)
     const res = renderQuadruped(ctx, cat, nowSec);
     headWorld = res.headWorld;
     shoulderWorld = res.shoulderWorld;
@@ -2110,10 +3000,11 @@ export function renderCatScene(
 
   ctx.restore();
 
-  // 6. World-space reaching paw swat + claw flash (for eye_react slaps & rat_swat)
+  // 10. World-space reaching paw swat + claw slash arcs
   drawSwatPaw(ctx, cat, shoulderWorld);
 
-  // 7. Purr waves + "фррр~" + Dark Liquid Glass speech bubble
+  // 11. Dizzy orbiting stars, purr waves/"фррр~", and Liquid Glass speech bubble
+  drawDizzyStars(ctx, cat, headWorld, nowSec);
   drawPurrEffects(ctx, cat, headWorld);
   drawSpeechBubble(ctx, cat, headWorld);
 }
