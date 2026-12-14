@@ -41,8 +41,10 @@ import { QuizAssetStore, renderQuizFrame } from './QuizCanvasRenderer'
 import {
   createDefaultQuizConfig,
   createSampleRound,
+  getQuizRoundsSpanSec,
   getQuizTotalDurationSec,
   getScenarioMeta,
+  GUESS_DURATION_SEC,
   loadPersistedQuizState,
   MAX_QUIZ_ROUNDS,
   MIN_QUIZ_ROUNDS,
@@ -55,8 +57,9 @@ import {
   QuizDifficulty,
   QuizRound,
   QuizScenarioId,
-  ROUND_GUESS_SEC,
-  ROUND_TOTAL_SEC,
+  resolveQuizTimeline,
+  ROUND_DURATION_SEC,
+  ROUND_STEP_SEC,
   savePersistedQuizState,
   saveTelegramHandle,
 } from './quizTypes'
@@ -168,7 +171,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
   const exportCancelRef = useRef<(() => void) | null>(null)
 
   const totalDurationSec = useMemo(
-    () => (previewMode === 'round' ? ROUND_TOTAL_SEC : getQuizTotalDurationSec(config.rounds.length)),
+    () => (previewMode === 'round' ? ROUND_DURATION_SEC : getQuizTotalDurationSec(config.rounds.length)),
     [previewMode, config.rounds.length],
   )
   const totalDurationRef = useRef(totalDurationSec)
@@ -260,51 +263,47 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
     }))
   }, [])
 
-  // Sync audio playback to active round during live playback
+  // Sync audio playback (with Wet/Dry DSP -> Clean Reveal lifecycle) to active timeline position
   const syncLiveAudioForTime = useCallback((tSec: number) => {
     const engine = audioEngineRef.current
     if (!engine) return
 
     const cfg = configRef.current
     const mode = previewModeRef.current
-    const roundsCount = cfg.rounds.length
-    const roundsTotal = roundsCount * ROUND_TOTAL_SEC
+    const tl = resolveQuizTimeline(
+      tSec,
+      cfg.rounds.length,
+      mode === 'round' ? activeRoundIdxRef.current : null,
+    )
 
-    if (mode === 'full' && tSec >= roundsTotal) {
-      if (lastAudioRoundKeyRef.current !== 'outro') {
-        lastAudioRoundKeyRef.current = 'outro'
+    if (tl.kind === 'outro' || tl.kind === 'transition') {
+      if (lastAudioRoundKeyRef.current !== tl.kind) {
+        lastAudioRoundKeyRef.current = tl.kind
         engine.stop()
       }
       return
     }
 
-    const rIdx =
-      mode === 'round'
-        ? Math.min(activeRoundIdxRef.current, roundsCount - 1)
-        : Math.min(roundsCount - 1, Math.max(0, Math.floor(tSec / ROUND_TOTAL_SEC)))
-    const rTime =
-      mode === 'round'
-        ? ((tSec % ROUND_TOTAL_SEC) + ROUND_TOTAL_SEC) % ROUND_TOTAL_SEC
-        : Math.max(0, tSec - rIdx * ROUND_TOTAL_SEC)
-
+    const rIdx = tl.roundIndex
+    const rTime = tl.roundLocalSec
     const round = cfg.rounds[rIdx]
     const roundKey = `${rIdx}:${round.id}:${round.scenarioId}:${round.audioUrl || 'synth'}:${round.startSec}`
 
     if (lastAudioRoundKeyRef.current !== roundKey) {
       lastAudioRoundKeyRef.current = roundKey
-      chimePlayedForRoundRef.current = rTime >= ROUND_GUESS_SEC ? rIdx : -1
+      chimePlayedForRoundRef.current = rTime >= GUESS_DURATION_SEC ? rIdx : -1
       void engine.playRoundSnippet({
         roundId: round.id,
         audioUrl: round.audioUrl,
         startSec: round.startSec,
         offsetWithinRoundSec: rTime,
-        durationSec: Math.max(0.25, ROUND_TOTAL_SEC - rTime),
+        durationSec: Math.max(0.25, ROUND_DURATION_SEC - rTime),
         scenarioId: round.scenarioId,
         useSyntheticFallback: true,
       })
     }
 
-    if (rTime >= ROUND_GUESS_SEC && chimePlayedForRoundRef.current !== rIdx) {
+    if (rTime >= GUESS_DURATION_SEC && chimePlayedForRoundRef.current !== rIdx) {
       chimePlayedForRoundRef.current = rIdx
       engine.triggerRevealChime()
     }
@@ -347,7 +346,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
         const ctx = canvas.getContext('2d')
         if (ctx) {
           const eqLevels = engine.getFrequencyLevels(
-            21,
+            18,
             isPlayingRef.current ? timeRef.current : nowMs / 1000,
             isPlayingRef.current || auditioningRoundId !== null || previewingTrackId !== null,
           )
@@ -427,8 +426,8 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
         if (!r.audioUrl) return
         const decoded = await engine.decodeAudioUrl(r.audioUrl)
         if (!decoded) return
-        const bestStart = detectLoudestHookStartSec(decoded, 4.5)
-        const dur = Math.max(5, Math.round(decoded.duration))
+        const bestStart = detectLoudestHookStartSec(decoded, ROUND_DURATION_SEC)
+        const dur = Math.max(8, Math.round(decoded.duration))
         setConfig((prev) => ({
           ...prev,
           rounds: prev.rounds.map((item) =>
@@ -568,12 +567,12 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
     }))
     const decoded = await audioEngineRef.current?.decodeAudioUrl(url)
     if (decoded) {
-      const dur = Math.max(5, Math.floor(decoded.duration))
-      const hookStart = detectLoudestHookStartSec(decoded, 4.5)
+      const dur = Math.max(8, Math.floor(decoded.duration))
+      const hookStart = detectLoudestHookStartSec(decoded, ROUND_DURATION_SEC)
       updateRound(roundIdx, (r) => ({
         ...r,
         audioDurationSec: dur,
-        startSec: Math.min(hookStart, Math.max(0, dur - ROUND_TOTAL_SEC)),
+        startSec: Math.min(hookStart, Math.max(0, dur - ROUND_DURATION_SEC)),
       }))
     }
     sound.playSuccess()
@@ -716,7 +715,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
       renderQuizFrame(ctx, assets, {
         config: snapshotConfig,
         timeSec: 0,
-        frequencyLevels: audioSession.getFrequencyLevels(21, 0),
+        frequencyLevels: audioSession.getFrequencyLevels(18, 0),
         singleRoundIndex: null,
       })
 
@@ -737,7 +736,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
           renderQuizFrame(ctx, assets, {
             config: snapshotConfig,
             timeSec: clampedT,
-            frequencyLevels: audioSession!.getFrequencyLevels(21, clampedT),
+            frequencyLevels: audioSession!.getFrequencyLevels(18, clampedT),
             singleRoundIndex: null,
           })
 
@@ -812,7 +811,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
     }
   }
 
-  const maxStartSec = Math.max(5, Math.floor((activeRound.audioDurationSec || 30) - ROUND_TOTAL_SEC))
+  const maxStartSec = Math.max(5, Math.floor((activeRound.audioDurationSec || 30) - ROUND_DURATION_SEC))
   const activeScenario = getScenarioMeta(activeRound.scenarioId)
 
   return (
@@ -849,7 +848,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
                 data-testid="quiz-artist-search-input"
                 value={artistQuery}
                 onChange={(e) => setArtistQuery(e.target.value)}
-                placeholder="Введите имя артиста..."
+                placeholder="Например: CUPSIZE, мадкид, zhanulka..."
                 className="w-full h-8 rounded-lg bg-[#111114] border border-white/[0.12] pl-8 pr-2.5 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
               />
             </div>
@@ -1133,7 +1132,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
                     sound.playClick()
                     setActiveRoundIdx(idx)
                     if (previewMode === 'full') {
-                      handleScrub(idx * ROUND_TOTAL_SEC + 1.0)
+                      handleScrub(idx * ROUND_STEP_SEC + 1.0)
                     } else {
                       handleScrub(1.0)
                     }
@@ -1304,10 +1303,10 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
                 )}
               </div>
 
-              {/* Start Timestamp Snippet Selector (startSec -> startSec + 5.0s) */}
+              {/* Start Timestamp Snippet Selector (startSec -> startSec + 7.3s) */}
               <div className="flex items-center gap-2">
                 <span className="text-[10px] text-zinc-400 shrink-0 font-mono-num">
-                  Отрезок: {fmtSecShort(activeRound.startSec)}–{fmtSecShort(activeRound.startSec + ROUND_TOTAL_SEC)}
+                  Отрезок: {fmtSecShort(activeRound.startSec)}–{fmtSecShort(activeRound.startSec + ROUND_DURATION_SEC)}
                 </span>
                 <input
                   type="range"
@@ -1592,29 +1591,29 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
           <div className="flex items-center justify-between gap-1 text-[9px] font-mono-num">
             <button
               type="button"
-              onClick={() => handleScrub(0.6)}
+              onClick={() => handleScrub(0.8)}
               className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.11] text-zinc-400 hover:text-white"
             >
-              0.6s Старт
+              0.8s Старт
             </button>
             <button
               type="button"
-              onClick={() => handleScrub(2.3)}
+              onClick={() => handleScrub(2.4)}
               className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.11] text-zinc-400 hover:text-white"
             >
-              2.3s TG-пилл
+              2.4s TG-пилл
             </button>
             <button
               type="button"
-              onClick={() => handleScrub(3.6)}
+              onClick={() => handleScrub(5.2)}
               className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.11] text-zinc-400 hover:text-white"
             >
-              3.6s Ответ
+              5.2s Ответ
             </button>
             {previewMode === 'full' && (
               <button
                 type="button"
-                onClick={() => handleScrub(config.rounds.length * ROUND_TOTAL_SEC + 1.0)}
+                onClick={() => handleScrub(getQuizRoundsSpanSec(config.rounds.length) + 1.0)}
                 className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.11] text-zinc-400 hover:text-white"
               >
                 Аутро

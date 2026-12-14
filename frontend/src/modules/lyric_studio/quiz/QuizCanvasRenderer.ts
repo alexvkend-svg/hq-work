@@ -12,7 +12,7 @@ import {
 } from './quizColors'
 import {
   getScenarioMeta,
-  OUTRO_SEC,
+  GUESS_DURATION_SEC,
   QUIZ_HEIGHT,
   QUIZ_WIDTH,
   QuizConfig,
@@ -20,8 +20,9 @@ import {
   QuizOption,
   QuizRound,
   QuizScenarioId,
-  ROUND_GUESS_SEC,
-  ROUND_TOTAL_SEC,
+  resolveQuizTimeline,
+  ROUND_DURATION_SEC,
+  TRANSITION_DURATION_SEC,
 } from './quizTypes'
 
 const FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif"
@@ -31,14 +32,14 @@ export interface QuizRenderState {
   config: QuizConfig
   /** Current playback position in seconds (0 .. totalDurationSec) */
   timeSec: number
-  /** Frequency bar levels [0..1], length ~21 */
+  /** EMA-smoothed frequency bar levels [0..1], 18 compact bars */
   frequencyLevels: number[]
   /** When previewing a single round, pass its index; otherwise null for full quiz */
   singleRoundIndex?: number | null
 }
 
 /**
- * Shared image + extracted palette cache so both live preview and offscreen video export
+ * Shared image + extracted 3-color palette cache so both live preview and offscreen video export
  * render cover art instantly with zero flicker or redundant canvas reads.
  */
 export class QuizAssetStore {
@@ -123,7 +124,6 @@ export class QuizAssetStore {
         return pal
       }
     }
-    // Derive subtle accent tint from correct option's fallback color blended with preset fallback
     const base = getFallbackPalette(roundIdx)
     const accentHex = round.options[round.correctIndex]?.accentHex
     if (!accentHex) return base
@@ -131,6 +131,7 @@ export class QuizAssetStore {
     return {
       primary: lerpRgb(base.primary, accent, 0.55),
       secondary: base.secondary,
+      tertiary: base.tertiary,
       glow: lerpRgb(base.glow, accent, 0.45),
       deepBg: base.deepBg,
     }
@@ -186,7 +187,6 @@ function drawLiquidGlassRect(
   ctx.strokeStyle = opts?.border ?? 'rgba(255, 255, 255, 0.17)'
   ctx.stroke()
 
-  // Apple Liquid Glass top inner specular line
   ctx.save()
   roundedRectPath(ctx, x + 1, y + 1, w - 2, h - 2, Math.max(2, r - 1))
   ctx.clip()
@@ -211,7 +211,6 @@ function drawTelegramIcon(
   ctx.save()
   const r = size * 0.5
 
-  // Circle container
   ctx.beginPath()
   ctx.arc(cx, cy, r, 0, Math.PI * 2)
   if (variant === 'glass') {
@@ -224,16 +223,15 @@ function drawTelegramIcon(
   }
   ctx.fill()
 
-  // Paper plane vector inside circle
   const s = r * 0.58
   ctx.translate(cx - s * 0.08, cy + s * 0.04)
   ctx.beginPath()
-  ctx.moveTo(s * 0.92, -s * 0.72) // nose tip
-  ctx.lineTo(-s * 0.92, -s * 0.06) // left wing
-  ctx.lineTo(-s * 0.24, s * 0.24) // fold inner
-  ctx.lineTo(s * 0.46, -s * 0.34) // crease highlight
-  ctx.lineTo(-s * 0.06, s * 0.36) // lower fold
-  ctx.lineTo(s * 0.52, s * 0.78) // right tail
+  ctx.moveTo(s * 0.92, -s * 0.72)
+  ctx.lineTo(-s * 0.92, -s * 0.06)
+  ctx.lineTo(-s * 0.24, s * 0.24)
+  ctx.lineTo(s * 0.46, -s * 0.34)
+  ctx.lineTo(-s * 0.06, s * 0.36)
+  ctx.lineTo(s * 0.52, s * 0.78)
   ctx.closePath()
   ctx.fillStyle = '#FFFFFF'
   ctx.fill()
@@ -242,7 +240,13 @@ function drawTelegramIcon(
 }
 
 /**
- * Draws crisp monochrome vector scenario icon inside the scenario banner.
+ * Draws crisp custom vector scenario icons for all 6 scenarios:
+ * - car: sleek car silhouette
+ * - metro: subway/metro train front
+ * - wall: brick wall + acoustic wave
+ * - phone: smartphone
+ * - mall: shopping mall / PA speaker
+ * - clean: studio headphones
  */
 function drawScenarioIcon(
   ctx: CanvasRenderingContext2D,
@@ -253,106 +257,143 @@ function drawScenarioIcon(
 ): void {
   ctx.save()
   ctx.translate(cx, cy)
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)'
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)'
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.95)'
   ctx.lineWidth = 3.2
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
 
-  const u = size * 0.44
+  const u = size * 0.46
 
   switch (scenarioId) {
     case 'car': {
-      // Sleek minimal car silhouette
+      // Sleek car silhouette with cabin & wheels
       ctx.beginPath()
-      ctx.moveTo(-u * 0.95, u * 0.15)
-      ctx.lineTo(-u * 0.75, -u * 0.32)
-      ctx.lineTo(-u * 0.45, -u * 0.68)
-      ctx.lineTo(u * 0.45, -u * 0.68)
-      ctx.lineTo(u * 0.75, -u * 0.32)
-      ctx.lineTo(u * 0.95, u * 0.15)
-      ctx.lineTo(u * 0.95, u * 0.5)
-      ctx.lineTo(-u * 0.95, u * 0.5)
+      ctx.moveTo(-u * 0.96, u * 0.14)
+      ctx.lineTo(-u * 0.76, -u * 0.22)
+      ctx.lineTo(-u * 0.44, -u * 0.64)
+      ctx.lineTo(u * 0.42, -u * 0.64)
+      ctx.lineTo(u * 0.74, -u * 0.22)
+      ctx.lineTo(u * 0.96, u * 0.14)
+      ctx.lineTo(u * 0.96, u * 0.46)
+      ctx.lineTo(-u * 0.96, u * 0.46)
       ctx.closePath()
       ctx.stroke()
+
+      // Window divider line
       ctx.beginPath()
-      ctx.arc(-u * 0.52, u * 0.54, u * 0.22, 0, Math.PI * 2)
-      ctx.arc(u * 0.52, u * 0.54, u * 0.22, 0, Math.PI * 2)
+      ctx.moveTo(-u * 0.58, -u * 0.18)
+      ctx.lineTo(u * 0.58, -u * 0.18)
+      ctx.stroke()
+
+      // Wheels
+      ctx.beginPath()
+      ctx.arc(-u * 0.54, u * 0.52, u * 0.22, 0, Math.PI * 2)
+      ctx.arc(u * 0.54, u * 0.52, u * 0.22, 0, Math.PI * 2)
       ctx.fill()
       break
     }
+
     case 'metro': {
-      // Over-ear headphones icon
-      ctx.beginPath()
-      ctx.arc(0, 0, u * 0.78, Math.PI, 0, false)
+      // Subway / metro train front silhouette
+      roundedRectPath(ctx, -u * 0.68, -u * 0.86, u * 1.36, u * 1.44, u * 0.34)
       ctx.stroke()
-      roundedRectPath(ctx, -u * 0.94, -u * 0.05, u * 0.36, u * 0.72, 6)
+
+      // Panoramic windshield
+      roundedRectPath(ctx, -u * 0.46, -u * 0.62, u * 0.92, u * 0.52, u * 0.12)
+      ctx.stroke()
+
+      // Twin headlights
+      ctx.beginPath()
+      ctx.arc(-u * 0.34, u * 0.24, u * 0.11, 0, Math.PI * 2)
+      ctx.arc(u * 0.34, u * 0.24, u * 0.11, 0, Math.PI * 2)
       ctx.fill()
-      roundedRectPath(ctx, u * 0.58, -u * 0.05, u * 0.36, u * 0.72, 6)
-      ctx.fill()
+
+      // Rails converging underneath
+      ctx.beginPath()
+      ctx.moveTo(-u * 0.42, u * 0.58)
+      ctx.lineTo(-u * 0.66, u * 0.92)
+      ctx.moveTo(u * 0.42, u * 0.58)
+      ctx.lineTo(u * 0.66, u * 0.92)
+      ctx.moveTo(-u * 0.54, u * 0.78)
+      ctx.lineTo(u * 0.54, u * 0.78)
+      ctx.stroke()
       break
     }
+
     case 'wall': {
-      // Architectural brick wall + muffled wave
-      roundedRectPath(ctx, -u * 0.88, -u * 0.66, u * 1.76, u * 1.32, 6)
+      // Architectural brick wall (left) + muffled acoustic wave passing through (right)
+      roundedRectPath(ctx, -u * 0.94, -u * 0.72, u * 1.12, u * 1.44, 5)
       ctx.stroke()
       ctx.beginPath()
-      ctx.moveTo(-u * 0.88, -u * 0.22)
-      ctx.lineTo(u * 0.88, -u * 0.22)
-      ctx.moveTo(-u * 0.88, u * 0.22)
-      ctx.lineTo(u * 0.88, u * 0.22)
-      ctx.moveTo(0, -u * 0.66)
-      ctx.lineTo(0, -u * 0.22)
-      ctx.moveTo(-u * 0.42, -u * 0.22)
-      ctx.lineTo(-u * 0.42, u * 0.22)
-      ctx.moveTo(u * 0.42, -u * 0.22)
-      ctx.lineTo(u * 0.42, u * 0.22)
-      ctx.moveTo(0, u * 0.22)
-      ctx.lineTo(0, u * 0.66)
+      ctx.moveTo(-u * 0.94, -u * 0.24)
+      ctx.lineTo(u * 0.18, -u * 0.24)
+      ctx.moveTo(-u * 0.94, u * 0.24)
+      ctx.lineTo(u * 0.18, u * 0.24)
+      ctx.moveTo(-u * 0.38, -u * 0.72)
+      ctx.lineTo(-u * 0.38, -u * 0.24)
+      ctx.moveTo(-u * 0.66, -u * 0.24)
+      ctx.lineTo(-u * 0.66, u * 0.24)
+      ctx.moveTo(-u * 0.1, -u * 0.24)
+      ctx.lineTo(-u * 0.1, u * 0.24)
+      ctx.moveTo(-u * 0.38, u * 0.24)
+      ctx.lineTo(-u * 0.38, u * 0.72)
+      ctx.stroke()
+
+      // Acoustic wave arcs emerging from wall
+      ctx.beginPath()
+      ctx.arc(u * 0.22, 0, u * 0.34, -0.78, 0.78)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(u * 0.22, 0, u * 0.66, -0.82, 0.82)
       ctx.stroke()
       break
     }
+
     case 'phone': {
-      // Minimal smartphone icon
-      roundedRectPath(ctx, -u * 0.52, -u * 0.9, u * 1.04, u * 1.8, 10)
+      // Sleek smartphone silhouette with notch & home bar
+      roundedRectPath(ctx, -u * 0.54, -u * 0.92, u * 1.08, u * 1.84, u * 0.22)
       ctx.stroke()
       ctx.beginPath()
-      ctx.moveTo(-u * 0.16, -u * 0.68)
-      ctx.lineTo(u * 0.16, -u * 0.68)
-      ctx.moveTo(-u * 0.18, u * 0.68)
-      ctx.lineTo(u * 0.18, u * 0.68)
+      ctx.moveTo(-u * 0.18, -u * 0.68)
+      ctx.lineTo(u * 0.18, -u * 0.68)
+      ctx.moveTo(-u * 0.22, u * 0.68)
+      ctx.lineTo(u * 0.22, u * 0.68)
       ctx.stroke()
       break
     }
+
     case 'mall': {
-      // Ceiling PA speaker with spatial sound waves
+      // Ceiling PA speaker / mall atrium sound broadcast
       ctx.beginPath()
-      ctx.moveTo(-u * 0.78, -u * 0.26)
-      ctx.lineTo(-u * 0.36, -u * 0.26)
-      ctx.lineTo(u * 0.12, -u * 0.66)
-      ctx.lineTo(u * 0.12, u * 0.66)
-      ctx.lineTo(-u * 0.36, u * 0.26)
-      ctx.lineTo(-u * 0.78, u * 0.26)
+      ctx.moveTo(-u * 0.84, -u * 0.28)
+      ctx.lineTo(-u * 0.38, -u * 0.28)
+      ctx.lineTo(u * 0.12, -u * 0.7)
+      ctx.lineTo(u * 0.12, u * 0.7)
+      ctx.lineTo(-u * 0.38, u * 0.28)
+      ctx.lineTo(-u * 0.84, u * 0.28)
       ctx.closePath()
       ctx.stroke()
+
+      // Spatial reverb rings
       ctx.beginPath()
-      ctx.arc(u * 0.2, 0, u * 0.38, -0.75, 0.75)
+      ctx.arc(u * 0.2, 0, u * 0.34, -0.75, 0.75)
       ctx.stroke()
       ctx.beginPath()
-      ctx.arc(u * 0.2, 0, u * 0.68, -0.85, 0.85)
+      ctx.arc(u * 0.2, 0, u * 0.64, -0.85, 0.85)
       ctx.stroke()
       break
     }
+
     case 'clean':
     default: {
-      // Crisp 4-point sparkle + studio wave
+      // Studio over-ear headphones
       ctx.beginPath()
-      ctx.moveTo(0, -u * 0.88)
-      ctx.quadraticCurveTo(u * 0.14, -u * 0.14, u * 0.88, 0)
-      ctx.quadraticCurveTo(u * 0.14, u * 0.14, 0, u * 0.88)
-      ctx.quadraticCurveTo(-u * 0.14, u * 0.14, -u * 0.88, 0)
-      ctx.quadraticCurveTo(-u * 0.14, -u * 0.14, 0, -u * 0.88)
-      ctx.closePath()
+      ctx.arc(0, u * 0.04, u * 0.78, Math.PI, 0, false)
+      ctx.stroke()
+      roundedRectPath(ctx, -u * 0.94, 0, u * 0.34, u * 0.72, u * 0.14)
+      ctx.fill()
+      roundedRectPath(ctx, u * 0.6, 0, u * 0.34, u * 0.72, u * 0.14)
       ctx.fill()
       break
     }
@@ -389,7 +430,6 @@ function drawCoverImageOrProcedural(
   ctx.clip()
 
   if (img && img.complete && img.naturalWidth > 0) {
-    // Object-fit: cover crop
     const srcW = img.naturalWidth
     const srcH = img.naturalHeight
     const scale = Math.max(size / srcW, size / srcH)
@@ -399,7 +439,6 @@ function drawCoverImageOrProcedural(
     const dy = y + (size - drawH) / 2
     ctx.drawImage(img, dx, dy, drawW, drawH)
   } else {
-    // Procedural sleek album cover artwork so default preview looks premium immediately
     const baseRgb = hexToRgb(option.accentHex || '#8B5CF6')
     const grad = ctx.createLinearGradient(x, y, x + size, y + size)
     grad.addColorStop(0, rgbCss(baseRgb, 0.92))
@@ -408,7 +447,6 @@ function drawCoverImageOrProcedural(
     ctx.fillStyle = grad
     ctx.fillRect(x, y, size, size)
 
-    // Subtle vinyl ring accent
     ctx.beginPath()
     ctx.arc(x + size * 0.68, y + size * 0.68, size * 0.48, 0, Math.PI * 2)
     ctx.fillStyle = 'rgba(255, 255, 255, 0.12)'
@@ -420,7 +458,6 @@ function drawCoverImageOrProcedural(
     ctx.lineWidth = 2
     ctx.stroke()
 
-    // Crisp minimal option index watermark
     ctx.fillStyle = 'rgba(255, 255, 255, 0.88)'
     ctx.font = `700 ${Math.round(size * 0.27)}px ${MONO_STACK}`
     ctx.textAlign = 'left'
@@ -428,16 +465,13 @@ function drawCoverImageOrProcedural(
     ctx.fillText(`0${index + 1}`, x + 14, y + 12)
   }
 
-  // Subtle inner glass edge
   if (dimmedAmount > 0.01) {
-    // Desaturate / darken wrong card covers smoothly
     ctx.fillStyle = `rgba(9, 9, 12, ${(dimmedAmount * 0.58).toFixed(3)})`
     ctx.fillRect(x, y, size, size)
   }
 
   ctx.restore()
 
-  // Crisp subtle border around cover square
   roundedRectPath(ctx, x, y, size, size, radius)
   ctx.lineWidth = 1.5
   ctx.strokeStyle = dimmedAmount > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.22)'
@@ -462,17 +496,19 @@ function wrapTextLines(
       if (current) {
         lines.push(current)
         if (lines.length === maxLines - 1) {
-          // Fit remainder onto last line with ellipsis if needed
           let rest = words.slice(i).join(' ')
           while (rest.length > 1 && ctx.measureText(`${rest}…`).width > maxWidth) {
             rest = rest.slice(0, -1)
           }
-          lines.push(ctx.measureText(words.slice(i).join(' ')).width <= maxWidth ? words.slice(i).join(' ') : `${rest}…`)
+          lines.push(
+            ctx.measureText(words.slice(i).join(' ')).width <= maxWidth
+              ? words.slice(i).join(' ')
+              : `${rest}…`,
+          )
           return lines
         }
         current = words[i]
       } else {
-        // Single very long word
         let truncated = words[i]
         while (truncated.length > 1 && ctx.measureText(`${truncated}…`).width > maxWidth) {
           truncated = truncated.slice(0, -1)
@@ -488,7 +524,7 @@ function wrapTextLines(
 }
 
 /**
- * Draws the two-step animated Apple Liquid Glass top watermark pill (`y = 64px` in 1080x1920).
+ * Two-step animated Apple Liquid Glass top watermark pill (`y = 64px` in 1080x1920):
  * Phase 1 (0.0s - 1.8s): slides/fades in "Сделано с помощью OBHOD SPACE"
  * Phase 2 (1.8s+): smoothly morphs width & opacity with zero layout snaps to append
  *                  "| Подробнее [Telegram icon] @handle"
@@ -516,7 +552,6 @@ function drawTopWatermarkPill(
   ctx.save()
   ctx.globalAlpha = slideEase * globalFade
 
-  // Measure base & expanded widths accurately so morph has zero jitter
   let fontSize = 23
   const measureParts = (fs: number) => {
     ctx.font = `500 ${fs}px ${FONT_STACK}`
@@ -543,7 +578,6 @@ function drawTopWatermarkPill(
   const pillX = (QUIZ_WIDTH - pillW) / 2
   const centerY = y + pillH / 2
 
-  // Subtle ambient shadow behind pill
   ctx.save()
   ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
   ctx.shadowBlur = 26
@@ -556,7 +590,6 @@ function drawTopWatermarkPill(
   })
   ctx.restore()
 
-  // Clip content inside pill so expansion reveals smoothly with zero overflow
   ctx.save()
   roundedRectPath(ctx, pillX + 2, y + 2, pillW - 4, pillH - 4, pillH / 2 - 2)
   ctx.clip()
@@ -564,7 +597,6 @@ function drawTopWatermarkPill(
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'left'
 
-  // Part 1 text anchored cleanly inside the smoothly gliding left edge
   let cursorX = pillX + m.padX
   ctx.font = `500 ${fontSize}px ${FONT_STACK}`
   ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'
@@ -576,29 +608,24 @@ function drawTopWatermarkPill(
   ctx.fillText(part1Brand, cursorX, centerY + 1)
   cursorX += m.wBrand
 
-  // Part 2 reveals continuously with eased alpha + slight slide-in
   if (expandEase > 0.02) {
     const part2Alpha = clamp((expandEase - 0.12) / 0.88, 0, 1)
     const slideOffset = (1 - expandEase) * 16
     ctx.save()
     ctx.globalAlpha = slideEase * globalFade * part2Alpha
 
-    // Crisp vertical divider "|"
     const divX = cursorX + m.dividerGap + slideOffset
     ctx.fillStyle = 'rgba(255, 255, 255, 0.26)'
     ctx.fillRect(divX, centerY - 12, 2, 24)
 
-    // "Подробнее"
     const moreX = divX + 2 + m.dividerGap
     ctx.font = `500 ${fontSize}px ${FONT_STACK}`
     ctx.fillStyle = 'rgba(255, 255, 255, 0.68)'
     ctx.fillText(part2Label, moreX, centerY + 1)
 
-    // Crisp Telegram paper-plane icon
     const iconCenterX = moreX + m.wMore + 14 + m.iconSize / 2
     drawTelegramIcon(ctx, iconCenterX, centerY, m.iconSize, 'glass')
 
-    // Handle (@obhodpay)
     const handleX = iconCenterX + m.iconSize / 2 + 10
     ctx.font = `700 ${fontSize}px ${FONT_STACK}`
     ctx.fillStyle = '#FFFFFF'
@@ -612,7 +639,11 @@ function drawTopWatermarkPill(
 }
 
 /**
- * Draws the ambient cover-driven background: deep base tint + breathing radial glow orbs + subtle geometric grid.
+ * Rich Animated Cover-Synced Background:
+ * - Deep obsidian #06070B base subtly tinted by cover deepBg
+ * - 3 large vibrant radial glow orbs (primary, secondary, tertiary) slowly orbiting & breathing
+ * - Continuous smoothly gliding geometric grid + subtle perspective line mesh (deterministic from timeSec)
+ * - Soft radial edge vignette
  */
 function drawAmbientBackground(
   ctx: CanvasRenderingContext2D,
@@ -621,96 +652,117 @@ function drawAmbientBackground(
   activeCoverImg: HTMLImageElement | null,
   coverWashAlpha: number,
 ): void {
-  // Deep tinted obsidian canvas
   const bgGrad = ctx.createLinearGradient(0, 0, 0, QUIZ_HEIGHT)
   bgGrad.addColorStop(0, rgbCss(palette.deepBg, 1))
-  bgGrad.addColorStop(0.55, '#07070A')
-  bgGrad.addColorStop(1, '#050507')
+  bgGrad.addColorStop(0.55, '#06070B')
+  bgGrad.addColorStop(1, '#040508')
   ctx.fillStyle = bgGrad
   ctx.fillRect(0, 0, QUIZ_WIDTH, QUIZ_HEIGHT)
 
-  // Very subtle blurred cover ambient wash at top half when cover art exists
-  if (activeCoverImg && activeCoverImg.complete && activeCoverImg.naturalWidth > 0 && coverWashAlpha > 0.01) {
+  // Very subtle blurred cover ambient wash at top half
+  if (
+    activeCoverImg &&
+    activeCoverImg.complete &&
+    activeCoverImg.naturalWidth > 0 &&
+    coverWashAlpha > 0.01
+  ) {
     ctx.save()
     ctx.globalAlpha = 0.11 * coverWashAlpha
-    const scale = Math.max(QUIZ_WIDTH / activeCoverImg.naturalWidth, 980 / activeCoverImg.naturalHeight)
+    const scale = Math.max(
+      QUIZ_WIDTH / activeCoverImg.naturalWidth,
+      980 / activeCoverImg.naturalHeight,
+    )
     const dw = activeCoverImg.naturalWidth * scale
     const dh = activeCoverImg.naturalHeight * scale
     ctx.drawImage(activeCoverImg, (QUIZ_WIDTH - dw) / 2, -60, dw, dh)
 
-    // Soft fade down into obsidian
-    const fade = ctx.createLinearGradient(0, 120, 0, 1080)
-    fade.addColorStop(0, 'rgba(7, 7, 10, 0.35)')
-    fade.addColorStop(0.65, 'rgba(7, 7, 10, 0.92)')
-    fade.addColorStop(1, 'rgba(7, 7, 10, 1)')
+    const fade = ctx.createLinearGradient(0, 120, 0, 1100)
+    fade.addColorStop(0, 'rgba(6, 7, 11, 0.35)')
+    fade.addColorStop(0.65, 'rgba(6, 7, 11, 0.92)')
+    fade.addColorStop(1, 'rgba(6, 7, 11, 1)')
     ctx.globalAlpha = 1
     ctx.fillStyle = fade
     ctx.fillRect(0, 0, QUIZ_WIDTH, 1120)
     ctx.restore()
   }
 
-  // Slow breathing radial glow orbs driven by cover palette
-  const drift1X = QUIZ_WIDTH * (0.22 + Math.sin(timeSec * 0.45) * 0.08)
-  const drift1Y = QUIZ_HEIGHT * (0.18 + Math.cos(timeSec * 0.35) * 0.04)
-  const orb1 = ctx.createRadialGradient(drift1X, drift1Y, 20, drift1X, drift1Y, 720)
-  orb1.addColorStop(0, rgbCss(palette.primary, 0.36))
-  orb1.addColorStop(0.5, rgbCss(palette.primary, 0.11))
+  // 3 Large ultra-soft orbiting & breathing vibrant cover-color ambient glow orbs
+  const breath1 = 1 + Math.sin(timeSec * 0.65) * 0.08
+  const orb1X = QUIZ_WIDTH * 0.5 + Math.cos(timeSec * 0.34) * 320
+  const orb1Y = QUIZ_HEIGHT * 0.23 + Math.sin(timeSec * 0.42) * 110
+  const orb1 = ctx.createRadialGradient(orb1X, orb1Y, 20, orb1X, orb1Y, 760 * breath1)
+  orb1.addColorStop(0, rgbCss(palette.primary, 0.40))
+  orb1.addColorStop(0.48, rgbCss(palette.primary, 0.14))
   orb1.addColorStop(1, 'rgba(0, 0, 0, 0)')
   ctx.fillStyle = orb1
   ctx.fillRect(0, 0, QUIZ_WIDTH, QUIZ_HEIGHT)
 
-  const drift2X = QUIZ_WIDTH * (0.82 + Math.cos(timeSec * 0.38) * 0.07)
-  const drift2Y = QUIZ_HEIGHT * (0.48 + Math.sin(timeSec * 0.42) * 0.05)
-  const orb2 = ctx.createRadialGradient(drift2X, drift2Y, 20, drift2X, drift2Y, 680)
-  orb2.addColorStop(0, rgbCss(palette.secondary, 0.28))
-  orb2.addColorStop(0.55, rgbCss(palette.secondary, 0.08))
+  const breath2 = 1 + Math.cos(timeSec * 0.55) * 0.09
+  const orb2X = QUIZ_WIDTH * 0.52 + Math.cos(timeSec * 0.28 + 2.2) * 360
+  const orb2Y = QUIZ_HEIGHT * 0.54 + Math.sin(timeSec * 0.32 + 1.4) * 145
+  const orb2 = ctx.createRadialGradient(orb2X, orb2Y, 20, orb2X, orb2Y, 720 * breath2)
+  orb2.addColorStop(0, rgbCss(palette.secondary, 0.33))
+  orb2.addColorStop(0.52, rgbCss(palette.secondary, 0.10))
   orb2.addColorStop(1, 'rgba(0, 0, 0, 0)')
   ctx.fillStyle = orb2
   ctx.fillRect(0, 0, QUIZ_WIDTH, QUIZ_HEIGHT)
 
-  const drift3X = QUIZ_WIDTH * (0.5 + Math.sin(timeSec * 0.28) * 0.09)
-  const drift3Y = QUIZ_HEIGHT * 0.82
-  const orb3 = ctx.createRadialGradient(drift3X, drift3Y, 10, drift3X, drift3Y, 620)
-  orb3.addColorStop(0, rgbCss(palette.glow, 0.16))
+  const breath3 = 1 + Math.sin(timeSec * 0.48 + 1.2) * 0.08
+  const orb3X = QUIZ_WIDTH * 0.48 + Math.cos(timeSec * 0.24 + 4.3) * 300
+  const orb3Y = QUIZ_HEIGHT * 0.80 + Math.sin(timeSec * 0.36 + 3.1) * 115
+  const orb3 = ctx.createRadialGradient(orb3X, orb3Y, 15, orb3X, orb3Y, 690 * breath3)
+  orb3.addColorStop(0, rgbCss(palette.tertiary, 0.26))
+  orb3.addColorStop(0.55, rgbCss(palette.tertiary, 0.07))
   orb3.addColorStop(1, 'rgba(0, 0, 0, 0)')
   ctx.fillStyle = orb3
   ctx.fillRect(0, 0, QUIZ_WIDTH, QUIZ_HEIGHT)
 
-  // Subtle geometric grid texture masked softly toward edges
+  // Continuous smoothly gliding geometric grid + subtle perspective floor lines (100% deterministic from timeSec)
   ctx.save()
-  const gridStep = 60
+  const gridStep = 64
+  const driftX = ((timeSec * 15) % gridStep + gridStep) % gridStep
+  const driftY = ((timeSec * 11) % gridStep + gridStep) % gridStep
+
   ctx.lineWidth = 1
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.038)'
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.042)'
   ctx.beginPath()
-  for (let gx = 0; gx <= QUIZ_WIDTH; gx += gridStep) {
+  for (let gx = -gridStep + driftX; gx <= QUIZ_WIDTH + gridStep; gx += gridStep) {
     ctx.moveTo(gx, 0)
     ctx.lineTo(gx, QUIZ_HEIGHT)
   }
-  for (let gy = 0; gy <= QUIZ_HEIGHT; gy += gridStep) {
+  for (let gy = -gridStep + driftY; gy <= QUIZ_HEIGHT + gridStep; gy += gridStep) {
     ctx.moveTo(0, gy)
     ctx.lineTo(QUIZ_WIDTH, gy)
   }
   ctx.stroke()
 
-  // Subtle edge vignette so focus stays locked on centered safe zone
+  // Subtle drifting cross-hair accents at alternating grid intersections
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.09)'
+  for (let gx = -gridStep + driftX; gx <= QUIZ_WIDTH + gridStep; gx += gridStep * 2) {
+    for (let gy = -gridStep + driftY; gy <= QUIZ_HEIGHT + gridStep; gy += gridStep * 2) {
+      ctx.fillRect(gx - 1.5, gy - 1.5, 3, 3)
+    }
+  }
+
+  // Subtle radial edge vignette keeping center crisp and luminous
   const vignette = ctx.createRadialGradient(
     QUIZ_WIDTH / 2,
     QUIZ_HEIGHT * 0.48,
-    QUIZ_WIDTH * 0.25,
+    QUIZ_WIDTH * 0.24,
     QUIZ_WIDTH / 2,
     QUIZ_HEIGHT * 0.5,
     QUIZ_HEIGHT * 0.72,
   )
   vignette.addColorStop(0, 'rgba(0, 0, 0, 0)')
-  vignette.addColorStop(1, 'rgba(3, 3, 5, 0.68)')
+  vignette.addColorStop(1, 'rgba(3, 4, 8, 0.72)')
   ctx.fillStyle = vignette
   ctx.fillRect(0, 0, QUIZ_WIDTH, QUIZ_HEIGHT)
   ctx.restore()
 }
 
 /**
- * Draws the circular countdown timer (3 -> 2 -> 1) during Guessing,
- * smoothly morphing into a glowing emerald checkmark badge during Reveal.
+ * Circular countdown timer paced smoothly across GUESS_DURATION_SEC (4.5s: 4 -> 3 -> 2 -> 1),
+ * morphing into a glowing emerald checkmark badge during the 2.8s crystal-clear reveal!
  */
 function drawCountdownTimer(
   ctx: CanvasRenderingContext2D,
@@ -720,21 +772,21 @@ function drawCountdownTimer(
   palette: QuizPalette,
 ): void {
   const radius = 84
-  const isReveal = roundTimeSec >= ROUND_GUESS_SEC
-  const revealEase = isReveal ? cubicBezier022(clamp((roundTimeSec - ROUND_GUESS_SEC) / 0.38, 0, 1)) : 0
+  const isReveal = roundTimeSec >= GUESS_DURATION_SEC
+  const revealEase = isReveal
+    ? cubicBezier022(clamp((roundTimeSec - GUESS_DURATION_SEC) / 0.36, 0, 1))
+    : 0
 
   ctx.save()
 
-  // Dark glass dial base
   ctx.beginPath()
   ctx.arc(cx, cy, radius, 0, Math.PI * 2)
   const dialGrad = ctx.createRadialGradient(cx, cy - 26, 8, cx, cy, radius)
-  dialGrad.addColorStop(0, isReveal ? 'rgba(34, 197, 94, 0.20)' : 'rgba(255, 255, 255, 0.11)')
-  dialGrad.addColorStop(1, 'rgba(12, 13, 18, 0.78)')
+  dialGrad.addColorStop(0, isReveal ? 'rgba(34, 197, 94, 0.22)' : 'rgba(255, 255, 255, 0.11)')
+  dialGrad.addColorStop(1, 'rgba(10, 11, 16, 0.78)')
   ctx.fillStyle = dialGrad
   ctx.fill()
 
-  // Track ring
   ctx.beginPath()
   ctx.arc(cx, cy, radius - 5, 0, Math.PI * 2)
   ctx.lineWidth = 7
@@ -742,8 +794,7 @@ function drawCountdownTimer(
   ctx.stroke()
 
   if (!isReveal) {
-    // Remaining fraction 1 -> 0 over 3.0s
-    const remaining = clamp(1 - roundTimeSec / ROUND_GUESS_SEC, 0, 1)
+    const remaining = clamp(1 - roundTimeSec / GUESS_DURATION_SEC, 0, 1)
     const startAngle = -Math.PI / 2
     const endAngle = startAngle + Math.PI * 2 * remaining
 
@@ -758,11 +809,13 @@ function drawCountdownTimer(
     ctx.stroke()
     ctx.restore()
 
-    // Crisp digit 3 -> 2 -> 1 with smooth second-tick pop
-    const secLeft = Math.max(1, Math.min(3, Math.ceil(ROUND_GUESS_SEC - roundTimeSec)))
-    const fracInSec = roundTimeSec - Math.floor(roundTimeSec)
-    const popEase = cubicBezier022(clamp(fracInSec / 0.24, 0, 1))
-    const digitScale = lerp(1.16, 1.0, popEase)
+    // Evenly paced 4 -> 3 -> 2 -> 1 countdown across 4.5s (1.125s per step)
+    const stepLen = GUESS_DURATION_SEC / 4
+    const stepIndex = Math.min(3, Math.floor(roundTimeSec / stepLen))
+    const digit = 4 - stepIndex
+    const fracInStep = (roundTimeSec - stepIndex * stepLen) / stepLen
+    const popEase = cubicBezier022(clamp(fracInStep / 0.22, 0, 1))
+    const digitScale = lerp(1.15, 1.0, popEase)
 
     ctx.save()
     ctx.translate(cx, cy + 4)
@@ -771,10 +824,9 @@ function drawCountdownTimer(
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillStyle = '#FFFFFF'
-    ctx.fillText(String(secLeft), 0, 0)
+    ctx.fillText(String(digit), 0, 0)
     ctx.restore()
   } else {
-    // Emerald reveal ring + checkmark pop
     ctx.save()
     ctx.beginPath()
     ctx.arc(cx, cy, radius - 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * revealEase)
@@ -807,9 +859,11 @@ function drawCountdownTimer(
 }
 
 /**
- * Draws the live frequency dot-equalizer bar (21 columns x up to 6 glowing dots).
+ * Compact, sleek, non-jittery 18-bar audio frequency visualizer centered beneath the countdown timer:
+ * 18 thin rounded vertical pill bars (6px width, 12px gap -> 312px wide x 54px max height at 1080x1920),
+ * symmetric center-weighted, driven by EMA-smoothed AnalyserNode bins.
  */
-function drawDotEqualizer(
+function drawCompactVisualizer(
   ctx: CanvasRenderingContext2D,
   cx: number,
   centerY: number,
@@ -817,49 +871,39 @@ function drawDotEqualizer(
   palette: QuizPalette,
   alpha: number,
 ): void {
-  const cols = levels.length
-  const maxDots = 6
-  const dotR = 5.4
-  const colGap = 28
-  const rowGap = 15
-  const totalW = (cols - 1) * colGap
+  const barCount = 18
+  const barW = 6
+  const gap = 12
+  const maxH = 54
+  const minH = 10
+  const totalW = barCount * barW + (barCount - 1) * gap
   const startX = cx - totalW / 2
 
   ctx.save()
-  ctx.globalAlpha = alpha
+  ctx.globalAlpha = clamp(alpha, 0, 1)
 
-  for (let c = 0; c < cols; c++) {
-    const level = clamp(levels[c] ?? 0.2, 0.08, 1)
-    const activeDots = Math.max(1, Math.round(level * maxDots))
-    const x = startX + c * colGap
+  for (let i = 0; i < barCount; i++) {
+    const srcIdx = Math.min(
+      levels.length - 1,
+      Math.floor((i / Math.max(1, barCount - 1)) * Math.max(0, levels.length - 1)),
+    )
+    const level = clamp(levels[srcIdx] ?? 0.2, 0.1, 1)
+    const distFromCenter = Math.abs(i - (barCount - 1) / 2) / ((barCount - 1) / 2)
+    const h = lerp(minH, maxH, level)
+    const x = startX + i * (barW + gap)
+    const y = centerY - h / 2
 
-    for (let d = 0; d < maxDots; d++) {
-      // Vertically symmetric pulse around centerY
-      const halfSpread = ((maxDots - 1) / 2) * rowGap
-      const y = centerY + halfSpread - d * rowGap
-      const isLit = d < activeDots
-
-      ctx.beginPath()
-      ctx.arc(x, y, dotR, 0, Math.PI * 2)
-
-      if (isLit) {
-        const ratio = d / (maxDots - 1)
-        const dotColor = lerpRgb([255, 255, 255], palette.glow, ratio * 0.55)
-        ctx.fillStyle = rgbCss(dotColor, 0.92)
-      } else {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.10)'
-      }
-      ctx.fill()
-    }
+    const barColor = lerpRgb([255, 255, 255], palette.glow, distFromCenter * 0.45)
+    roundedRectPath(ctx, x, y, barW, h, barW / 2)
+    ctx.fillStyle = rgbCss(barColor, 0.92 - distFromCenter * 0.2)
+    ctx.fill()
   }
 
   ctx.restore()
 }
 
 /**
- * Draws one of the 3 rounded glass track option cards with smooth reveal choreography:
- * - Correct card illuminates crisp #FFFFFF with dark bold text & green checkmark circle (✓) top-left of cover.
- * - Wrong cards smoothly dim (opacity -> 0.32) with desaturated cover & red cross badge (✕) top-left of cover.
+ * Draws one of the 3 rounded glass track option cards with smooth reveal choreography.
  */
 function drawOptionCard(
   ctx: CanvasRenderingContext2D,
@@ -894,14 +938,12 @@ function drawOptionCard(
 
   const radius = 34
 
-  // Card background: smooth morph from dark Liquid Glass -> solid crisp #FFFFFF for correct card
   if (isCorrectRevealed) {
     ctx.save()
     ctx.shadowColor = `rgba(255, 255, 255, ${(0.34 * revealEase).toFixed(3)})`
     ctx.shadowBlur = 34 * revealEase
     ctx.shadowOffsetY = 8
 
-    // Draw dark glass underneath, then fade solid #FFFFFF smoothly on top
     drawLiquidGlassRect(ctx, 0, 0, w, h, radius)
     roundedRectPath(ctx, 0, 0, w, h, radius)
     ctx.fillStyle = `rgba(255, 255, 255, ${revealEase.toFixed(4)})`
@@ -915,9 +957,8 @@ function drawOptionCard(
     })
   }
 
-  // Left square cover art
   const coverPad = 18
-  const coverSize = h - coverPad * 2 // 126px
+  const coverSize = h - coverPad * 2
   drawCoverImageOrProcedural(
     ctx,
     coverImg,
@@ -930,7 +971,6 @@ function drawOptionCard(
     isWrongRevealed ? revealEase : 0,
   )
 
-  // Top-left status badge on cover corner during reveal (green ✓ or red ✕)
   if (revealEase > 0.04) {
     const badgeR = 23
     const bx = coverPad + 12
@@ -941,7 +981,6 @@ function drawOptionCard(
     ctx.translate(bx, by)
     ctx.scale(popScale, popScale)
 
-    // Crisp outer ring so badge stands out cleanly against any cover art
     ctx.beginPath()
     ctx.arc(0, 0, badgeR + 3, 0, Math.PI * 2)
     ctx.fillStyle = isCorrect ? '#FFFFFF' : 'rgba(12, 12, 16, 0.92)'
@@ -958,14 +997,12 @@ function drawOptionCard(
     ctx.lineJoin = 'round'
 
     if (isCorrect) {
-      // Crisp checkmark ✓
       ctx.beginPath()
       ctx.moveTo(-9, 1)
       ctx.lineTo(-2, 8)
       ctx.lineTo(10, -7)
       ctx.stroke()
     } else {
-      // Crisp cross ✕
       ctx.beginPath()
       ctx.moveTo(-7, -7)
       ctx.lineTo(7, 7)
@@ -976,13 +1013,11 @@ function drawOptionCard(
     ctx.restore()
   }
 
-  // Right track title + artist sublabel
   const textX = coverPad + coverSize + 28
   const textMaxW = w - textX - 36
   ctx.font = `700 37px ${FONT_STACK}`
   const lines = wrapTextLines(ctx, option.title, textMaxW, 2)
 
-  // Interpolate text color cleanly from white -> #09090B on correct reveal
   const titleRgb = isCorrectRevealed
     ? lerpRgb([255, 255, 255], [9, 9, 11], revealEase)
     : ([255, 255, 255] as [number, number, number])
@@ -999,7 +1034,7 @@ function drawOptionCard(
 
     ctx.font = `500 24px ${FONT_STACK}`
     ctx.fillStyle = rgbCss(subRgb, 0.85)
-    ctx.fillText(artistName || 'ARTIST', textX, h / 2 + 27)
+    ctx.fillText(artistName || 'АРТИСТ', textX, h / 2 + 27)
   } else {
     ctx.fillStyle = rgbCss(titleRgb, 0.98)
     ctx.fillText(lines[0], textX, h / 2 - 28)
@@ -1007,16 +1042,155 @@ function drawOptionCard(
 
     ctx.font = `500 21px ${FONT_STACK}`
     ctx.fillStyle = rgbCss(subRgb, 0.82)
-    ctx.fillText(artistName || 'ARTIST', textX, h / 2 + 52)
+    ctx.fillText(artistName || 'АРТИСТ', textX, h / 2 + 52)
   }
 
   ctx.restore()
 }
 
 /**
- * Draws the Outro End Card (last 2.5s):
- * Crisp white starburst icon, bold "Сколько из N?", subtext "кого делаем дальше?",
- * and prominent white rounded pill badge displaying the configurable @handle.
+ * Draws the foreground content of a single round (round pill, scenario banner with custom icon,
+ * countdown dial, compact 18-bar visualizer, and 3 option cards), with optional slide/fade offset
+ * for seamless inter-round crossfade transitions.
+ */
+function drawRoundLayer(
+  ctx: CanvasRenderingContext2D,
+  assets: QuizAssetStore,
+  config: QuizConfig,
+  round: QuizRound,
+  roundIdx: number,
+  roundLocalSec: number,
+  bgPalette: QuizPalette,
+  frequencyLevels: number[],
+  layerAlpha: number,
+  layerOffsetY: number,
+): void {
+  if (layerAlpha <= 0.005) return
+
+  const cx = QUIZ_WIDTH / 2
+  const roundEnter = cubicBezier022(clamp(roundLocalSec / 0.42, 0, 1))
+  const revealEase =
+    roundLocalSec >= GUESS_DURATION_SEC
+      ? cubicBezier022(clamp((roundLocalSec - GUESS_DURATION_SEC) / 0.4, 0, 1))
+      : 0
+
+  ctx.save()
+  ctx.translate(0, layerOffsetY)
+
+  // 1. Round Badge: "РАУНД X/N • DIFFICULTY"
+  ctx.save()
+  ctx.globalAlpha = roundEnter * layerAlpha
+  const roundLabel = `РАУНД ${roundIdx + 1}/${config.rounds.length}`
+  const diffLabel = round.difficulty
+  ctx.font = `700 24px ${MONO_STACK}`
+  const wRound = ctx.measureText(roundLabel).width
+  const wDiff = ctx.measureText(diffLabel).width
+  const badgeW = wRound + wDiff + 86
+  const badgeH = 52
+  const badgeX = cx - badgeW / 2
+  const badgeY = 386
+
+  drawLiquidGlassRect(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2, {
+    fillTop: 'rgba(255, 255, 255, 0.10)',
+    fillBottom: 'rgba(255, 255, 255, 0.03)',
+    border: 'rgba(255, 255, 255, 0.16)',
+  })
+
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.90)'
+  ctx.fillText(roundLabel, badgeX + 26, badgeY + badgeH / 2 + 1)
+
+  const dotX = badgeX + 26 + wRound + 18
+  ctx.beginPath()
+  ctx.arc(dotX, badgeY + badgeH / 2, 5, 0, Math.PI * 2)
+  ctx.fillStyle = getDifficultyColor(diffLabel)
+  ctx.fill()
+
+  ctx.fillStyle = getDifficultyColor(diffLabel)
+  ctx.fillText(diffLabel, dotX + 16, badgeY + badgeH / 2 + 1)
+  ctx.restore()
+
+  // 2. Scenario Glass Banner with Crisp Custom Vector Icon
+  const scenarioMeta = getScenarioMeta(round.scenarioId)
+  ctx.save()
+  ctx.globalAlpha = roundEnter * layerAlpha
+  const scenW = 790
+  const scenH = 128
+  const scenX = cx - scenW / 2
+  const scenY = 468 + (1 - roundEnter) * 18
+
+  drawLiquidGlassRect(ctx, scenX, scenY, scenW, scenH, 32, {
+    fillTop: 'rgba(255, 255, 255, 0.12)',
+    fillBottom: 'rgba(255, 255, 255, 0.04)',
+    border: 'rgba(255, 255, 255, 0.20)',
+  })
+
+  const iconBox = 84
+  drawLiquidGlassRect(ctx, scenX + 22, scenY + 22, iconBox, iconBox, 22, {
+    fillTop: rgbCss(bgPalette.primary, 0.30),
+    fillBottom: rgbCss(bgPalette.secondary, 0.16),
+    border: 'rgba(255, 255, 255, 0.24)',
+  })
+  drawScenarioIcon(ctx, round.scenarioId, scenX + 22 + iconBox / 2, scenY + 22 + iconBox / 2, 46)
+
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.font = `800 38px ${FONT_STACK}`
+  ctx.fillStyle = '#FFFFFF'
+  ctx.fillText(scenarioMeta.title, scenX + 128, scenY + 46)
+
+  ctx.font = `500 26px ${FONT_STACK}`
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.64)'
+  ctx.fillText(scenarioMeta.subtitle, scenX + 128, scenY + 88)
+  ctx.restore()
+
+  // 3. Circular Countdown Timer (4 -> 3 -> 2 -> 1 across 4.5s)
+  ctx.save()
+  ctx.globalAlpha = roundEnter * layerAlpha
+  drawCountdownTimer(ctx, cx, 728, roundLocalSec, bgPalette)
+  ctx.restore()
+
+  // 4. Compact Smooth 18-Bar Visualizer (312px x 54px centered beneath timer)
+  const eqAlpha = roundEnter * layerAlpha * lerp(0.95, 0.68, revealEase)
+  drawCompactVisualizer(ctx, cx, 896, frequencyLevels, bgPalette, eqAlpha)
+
+  // 5. Three Track Option Cards
+  const cardW = 900
+  const cardH = 162
+  const cardGap = 24
+  const cardStartX = cx - cardW / 2
+  const cardStartY = 1004
+
+  round.options.forEach((opt, idx) => {
+    const staggerDelay = idx * 0.065
+    const cardEnter = cubicBezier022(clamp((roundLocalSec - staggerDelay) / 0.38, 0, 1)) * layerAlpha
+    const coverUrl = opt.coverUrl || round.roundCoverUrl || null
+    const coverImg = assets.getImage(coverUrl)
+
+    drawOptionCard(
+      ctx,
+      opt,
+      idx,
+      idx === round.correctIndex,
+      coverImg,
+      config.artistName || 'АРТИСТ',
+      cardStartX,
+      cardStartY + idx * (cardH + cardGap),
+      cardW,
+      cardH,
+      cardEnter,
+      revealEase,
+    )
+  })
+
+  ctx.restore()
+}
+
+/**
+ * Outro End Card (3.0s):
+ * Crisp white 8-point starburst, bold "Сколько из N?", subtext "кого делаем дальше?",
+ * and prominent white rounded pill badge displaying configurable @handle.
  */
 function drawOutroEndCard(
   ctx: CanvasRenderingContext2D,
@@ -1025,23 +1199,21 @@ function drawOutroEndCard(
   handle: string,
   palette: QuizPalette,
 ): void {
-  const enterEase = cubicBezier022(clamp(outroTimeSec / 0.55, 0, 1))
-  const badgeEase = cubicBezier022(clamp((outroTimeSec - 0.22) / 0.55, 0, 1))
+  const enterEase = cubicBezier022(clamp(outroTimeSec / 0.58, 0, 1))
+  const badgeEase = cubicBezier022(clamp((outroTimeSec - 0.24) / 0.58, 0, 1))
 
   ctx.save()
   ctx.globalAlpha = enterEase
 
   const cx = QUIZ_WIDTH / 2
 
-  // Subtle radial halo behind starburst
   const halo = ctx.createRadialGradient(cx, 740, 10, cx, 740, 380)
-  halo.addColorStop(0, rgbCss(palette.glow, 0.22))
+  halo.addColorStop(0, rgbCss(palette.glow, 0.24))
   halo.addColorStop(0.5, 'rgba(255, 255, 255, 0.05)')
   halo.addColorStop(1, 'rgba(0, 0, 0, 0)')
   ctx.fillStyle = halo
   ctx.fillRect(0, 320, QUIZ_WIDTH, 860)
 
-  // Crisp white 8-point starburst icon
   ctx.save()
   const starScale = lerp(0.5, 1.0, enterEase)
   const starRot = outroTimeSec * 0.22
@@ -1068,7 +1240,6 @@ function drawOutroEndCard(
   ctx.fill()
   ctx.restore()
 
-  // Bold headline: "Сколько из N?"
   const headlineY = 910 + (1 - enterEase) * 28
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
@@ -1076,12 +1247,10 @@ function drawOutroEndCard(
   ctx.fillStyle = '#FFFFFF'
   ctx.fillText(`Сколько из ${roundsCount}?`, cx, headlineY)
 
-  // Subtext: "кого делаем дальше?"
   ctx.font = `500 38px ${FONT_STACK}`
   ctx.fillStyle = 'rgba(255, 255, 255, 0.56)'
   ctx.fillText('кого делаем дальше?', cx, headlineY + 92)
 
-  // Prominent white rounded pill badge displaying @handle
   const safeHandle = (handle || '@obhodpay').trim()
   ctx.save()
   ctx.globalAlpha = badgeEase
@@ -1114,7 +1283,6 @@ function drawOutroEndCard(
 
   ctx.restore()
 
-  // Subtle footer credit
   ctx.font = `600 22px ${MONO_STACK}`
   ctx.fillStyle = 'rgba(255, 255, 255, 0.30)'
   ctx.textAlign = 'center'
@@ -1124,7 +1292,7 @@ function drawOutroEndCard(
 }
 
 /**
- * Pure 1080x1920 frame renderer shared identically by live preview canvas and export encoder.
+ * Pure 1080x1920 frame renderer shared 1:1 between live preview canvas and MP4 export encoder.
  */
 export function renderQuizFrame(
   ctx: CanvasRenderingContext2D,
@@ -1135,81 +1303,91 @@ export function renderQuizFrame(
   const rounds = config.rounds
   if (!rounds.length) return
 
-  const roundsTotalSec = rounds.length * ROUND_TOTAL_SEC
-  const isSingleRound = typeof singleRoundIndex === 'number' && singleRoundIndex >= 0 && singleRoundIndex < rounds.length
+  const isSingleRound =
+    typeof singleRoundIndex === 'number' && singleRoundIndex >= 0 && singleRoundIndex < rounds.length
+  const timeline = resolveQuizTimeline(timeSec, rounds.length, singleRoundIndex)
 
-  const isOutro = !isSingleRound && timeSec >= roundsTotalSec
-  const roundIdx = isSingleRound
-    ? singleRoundIndex
-    : Math.min(rounds.length - 1, Math.max(0, Math.floor(timeSec / ROUND_TOTAL_SEC)))
-  const roundTimeSec = isSingleRound
-    ? ((timeSec % ROUND_TOTAL_SEC) + ROUND_TOTAL_SEC) % ROUND_TOTAL_SEC
-    : Math.max(0, timeSec - roundIdx * ROUND_TOTAL_SEC)
-  const outroTimeSec = isOutro ? Math.min(OUTRO_SEC, timeSec - roundsTotalSec) : 0
+  // Compute smooth 700ms cubic-bezier cover-color palette crossfade across transitions & outro
+  const CROSSFADE_SEC = 0.7
+  let bgPalette: QuizPalette
+  let activeCoverImg: HTMLImageElement | null = null
+  let coverWashAlpha = 1
 
-  const activeRound = rounds[roundIdx]
-  const activePalette = assets.getRoundPalette(activeRound, roundIdx)
-
-  // Smooth 600ms cubic-bezier(0.22, 1, 0.36, 1) palette crossfade across round transitions & outro
-  let bgPalette = activePalette
-  if (!isSingleRound && !isOutro && roundIdx > 0 && roundTimeSec < 0.6) {
-    const prevPalette = assets.getRoundPalette(rounds[roundIdx - 1], roundIdx - 1)
-    const crossT = cubicBezier022(clamp(roundTimeSec / 0.6, 0, 1))
-    bgPalette = lerpPalette(prevPalette, activePalette, crossT)
-  } else if (isOutro) {
-    const lastPalette = assets.getRoundPalette(rounds[rounds.length - 1], rounds.length - 1)
+  if (timeline.kind === 'outro') {
+    const lastIdx = rounds.length - 1
+    const lastPalette = assets.getRoundPalette(rounds[lastIdx], lastIdx)
     const outroTarget: QuizPalette = {
-      primary: lerpRgb(lastPalette.primary, [110, 110, 130], 0.5),
-      secondary: lerpRgb(lastPalette.secondary, [40, 42, 54], 0.6),
+      primary: lerpRgb(lastPalette.primary, [110, 114, 140], 0.48),
+      secondary: lerpRgb(lastPalette.secondary, [44, 48, 66], 0.55),
+      tertiary: lastPalette.tertiary,
       glow: lastPalette.glow,
-      deepBg: [9, 9, 13],
+      deepBg: [6, 7, 11],
     }
-    const crossT = cubicBezier022(clamp(outroTimeSec / 0.6, 0, 1))
+    const crossT = cubicBezier022(clamp(timeline.outroLocalSec / CROSSFADE_SEC, 0, 1))
     bgPalette = lerpPalette(lastPalette, outroTarget, crossT)
+    activeCoverImg = assets.getImage(assets.getRoundCoverUrl(rounds[lastIdx]))
+    coverWashAlpha = Math.max(0, 1 - timeline.outroLocalSec / 0.45)
+  } else if (timeline.kind === 'transition') {
+    const fromPal = assets.getRoundPalette(rounds[timeline.fromRoundIndex], timeline.fromRoundIndex)
+    const toPal = assets.getRoundPalette(rounds[timeline.toRoundIndex], timeline.toRoundIndex)
+    const elapsedInFade = timeline.transitionProgress * TRANSITION_DURATION_SEC
+    const crossT = cubicBezier022(clamp(elapsedInFade / CROSSFADE_SEC, 0, 1))
+    bgPalette = lerpPalette(fromPal, toPal, crossT)
+    activeCoverImg = assets.getImage(
+      assets.getRoundCoverUrl(
+        rounds[timeline.transitionProgress > 0.5 ? timeline.toRoundIndex : timeline.fromRoundIndex],
+      ),
+    )
+    coverWashAlpha = 0.85
+  } else {
+    const currPal = assets.getRoundPalette(rounds[timeline.roundIndex], timeline.roundIndex)
+    if (!isSingleRound && timeline.roundIndex > 0) {
+      const elapsedSincePrevEnd = TRANSITION_DURATION_SEC + timeline.roundLocalSec
+      if (elapsedSincePrevEnd < CROSSFADE_SEC) {
+        const prevPal = assets.getRoundPalette(
+          rounds[timeline.roundIndex - 1],
+          timeline.roundIndex - 1,
+        )
+        const crossT = cubicBezier022(clamp(elapsedSincePrevEnd / CROSSFADE_SEC, 0, 1))
+        bgPalette = lerpPalette(prevPal, currPal, crossT)
+      } else {
+        bgPalette = currPal
+      }
+    } else {
+      bgPalette = currPal
+    }
+    activeCoverImg = assets.getImage(assets.getRoundCoverUrl(rounds[timeline.roundIndex]))
   }
-
-  const activeRoundCoverUrl = assets.getRoundCoverUrl(activeRound)
-  const activeRoundCoverImg = assets.getImage(activeRoundCoverUrl)
-  const coverWashAlpha = isOutro ? Math.max(0, 1 - outroTimeSec / 0.45) : 1
 
   ctx.save()
   ctx.clearRect(0, 0, QUIZ_WIDTH, QUIZ_HEIGHT)
 
-  // 1. Dynamic Cover-Driven Ambient Background
-  drawAmbientBackground(ctx, bgPalette, timeSec, activeRoundCoverImg, coverWashAlpha)
+  // 1. Rich Animated Cover-Synced Background (orbiting 3-color glow orbs + drifting grid + vignette)
+  drawAmbientBackground(ctx, bgPalette, timeSec, activeCoverImg, coverWashAlpha)
 
-  // 2. Two-Step Animated Top Watermark Pill (fades cleanly out on Outro)
-  const watermarkFade = isOutro ? clamp(1 - outroTimeSec / 0.32, 0, 1) : 1
-  const watermarkClock = isSingleRound ? roundTimeSec : timeSec
+  // 2. Two-Step Animated Top Watermark Pill
+  const watermarkFade =
+    timeline.kind === 'outro' ? clamp(1 - timeline.outroLocalSec / 0.35, 0, 1) : 1
+  const watermarkClock =
+    isSingleRound && timeline.kind === 'round' ? timeline.roundLocalSec : timeSec
   drawTopWatermarkPill(ctx, watermarkClock, config.telegramHandle, watermarkFade)
 
-  if (isOutro) {
-    drawOutroEndCard(ctx, outroTimeSec, rounds.length, config.telegramHandle, bgPalette)
+  if (timeline.kind === 'outro') {
+    drawOutroEndCard(ctx, timeline.outroLocalSec, rounds.length, config.telegramHandle, bgPalette)
     ctx.restore()
     return
   }
 
-  // Smooth round-in / round-out transition choreography
-  const roundEnter = cubicBezier022(clamp(roundTimeSec / 0.42, 0, 1))
-  const roundExit =
-    !isSingleRound && roundTimeSec > ROUND_TOTAL_SEC - 0.25
-      ? cubicBezier022(clamp((ROUND_TOTAL_SEC - roundTimeSec) / 0.25, 0, 1))
-      : 1
-  const contentAlpha = roundEnter * roundExit
-
+  // 3. Persistent Header Block (Top Title, Artist Name, Subtitle)
   const cx = QUIZ_WIDTH / 2
-
-  // 3. Header Block (Top Title, Artist Name, Subtitle)
   ctx.save()
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
 
-  // Top Title ("УГАДАЙ ТРЕК")
   ctx.font = `800 50px ${FONT_STACK}`
   ctx.fillStyle = 'rgba(255, 255, 255, 0.90)'
   ctx.fillText((config.topTitle || 'УГАДАЙ ТРЕК').toUpperCase(), cx, 198)
 
-  // Artist Name with crisp metallic white-silver gradient
   ctx.font = `900 76px ${FONT_STACK}`
   const artistGrad = ctx.createLinearGradient(cx - 260, 232, cx + 260, 310)
   artistGrad.addColorStop(0, '#FFFFFF')
@@ -1218,124 +1396,59 @@ export function renderQuizFrame(
   ctx.fillStyle = artistGrad
   ctx.fillText((config.artistName || 'АРТИСТ').toUpperCase(), cx, 274)
 
-  // Subtitle ("если его слышно...")
   ctx.font = `500 31px ${FONT_STACK}`
   ctx.fillStyle = 'rgba(255, 255, 255, 0.56)'
   ctx.fillText(config.subtitle || 'если его слышно...', cx, 336)
   ctx.restore()
 
-  // 4. Round Badge: "РАУНД X/N • DIFFICULTY"
-  ctx.save()
-  ctx.globalAlpha = contentAlpha
-  const roundLabel = `РАУНД ${roundIdx + 1}/${rounds.length}`
-  const diffLabel = activeRound.difficulty
-  ctx.font = `700 24px ${MONO_STACK}`
-  const wRound = ctx.measureText(roundLabel).width
-  const wDiff = ctx.measureText(diffLabel).width
-  const badgeW = wRound + wDiff + 86
-  const badgeH = 52
-  const badgeX = cx - badgeW / 2
-  const badgeY = 386
-
-  drawLiquidGlassRect(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2, {
-    fillTop: 'rgba(255, 255, 255, 0.10)',
-    fillBottom: 'rgba(255, 255, 255, 0.03)',
-    border: 'rgba(255, 255, 255, 0.16)',
-  })
-
-  ctx.textBaseline = 'middle'
-  ctx.textAlign = 'left'
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.90)'
-  ctx.fillText(roundLabel, badgeX + 26, badgeY + badgeH / 2 + 1)
-
-  const dotX = badgeX + 26 + wRound + 18
-  ctx.beginPath()
-  ctx.arc(dotX, badgeY + badgeH / 2, 5, 0, Math.PI * 2)
-  ctx.fillStyle = getDifficultyColor(diffLabel)
-  ctx.fill()
-
-  ctx.fillStyle = getDifficultyColor(diffLabel)
-  ctx.fillText(diffLabel, dotX + 16, badgeY + badgeH / 2 + 1)
-  ctx.restore()
-
-  // 5. Sound Scenario Glass Banner
-  const scenarioMeta = getScenarioMeta(activeRound.scenarioId)
-  ctx.save()
-  ctx.globalAlpha = contentAlpha
-  const scenW = 790
-  const scenH = 128
-  const scenX = cx - scenW / 2
-  const scenY = 468 + (1 - roundEnter) * 18
-
-  drawLiquidGlassRect(ctx, scenX, scenY, scenW, scenH, 32, {
-    fillTop: 'rgba(255, 255, 255, 0.12)',
-    fillBottom: 'rgba(255, 255, 255, 0.04)',
-    border: 'rgba(255, 255, 255, 0.20)',
-  })
-
-  // Left icon glass container
-  const iconBox = 84
-  drawLiquidGlassRect(ctx, scenX + 22, scenY + 22, iconBox, iconBox, 22, {
-    fillTop: rgbCss(bgPalette.primary, 0.28),
-    fillBottom: rgbCss(bgPalette.secondary, 0.14),
-    border: 'rgba(255, 255, 255, 0.24)',
-  })
-  drawScenarioIcon(ctx, activeRound.scenarioId, scenX + 22 + iconBox / 2, scenY + 22 + iconBox / 2, 46)
-
-  // Scenario title + subtitle
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'middle'
-  ctx.font = `800 38px ${FONT_STACK}`
-  ctx.fillStyle = '#FFFFFF'
-  ctx.fillText(scenarioMeta.title, scenX + 128, scenY + 46)
-
-  ctx.font = `500 26px ${FONT_STACK}`
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.64)'
-  ctx.fillText(scenarioMeta.subtitle, scenX + 128, scenY + 88)
-  ctx.restore()
-
-  // 6. Circular Countdown Timer (3 -> 2 -> 1)
-  ctx.save()
-  ctx.globalAlpha = contentAlpha
-  drawCountdownTimer(ctx, cx, 728, roundTimeSec, bgPalette)
-  ctx.restore()
-
-  // 7. Live Frequency Dot-Equalizer Bar
-  const revealEase =
-    roundTimeSec >= ROUND_GUESS_SEC
-      ? cubicBezier022(clamp((roundTimeSec - ROUND_GUESS_SEC) / 0.42, 0, 1))
-      : 0
-  const eqAlpha = contentAlpha * lerp(0.95, 0.45, revealEase)
-  drawDotEqualizer(ctx, cx, 898, frequencyLevels, bgPalette, eqAlpha)
-
-  // 8. Three Track Option Cards (strictly centered, zero clipping)
-  const cardW = 900
-  const cardH = 162
-  const cardGap = 24
-  const cardStartX = cx - cardW / 2
-  const cardStartY = 1008
-
-  activeRound.options.forEach((opt, idx) => {
-    const staggerDelay = idx * 0.065
-    const cardEnter = cubicBezier022(clamp((roundTimeSec - staggerDelay) / 0.38, 0, 1)) * roundExit
-    const coverUrl = opt.coverUrl || activeRound.roundCoverUrl || null
-    const coverImg = assets.getImage(coverUrl)
-
-    drawOptionCard(
+  // 4. Round Layer or Smooth 0.45s Inter-Round Slide/Fade Crossfade
+  if (timeline.kind === 'transition') {
+    const p = cubicBezier022(timeline.transitionProgress)
+    // Outgoing round glides softly upward & fades out in first half
+    const outAlpha = clamp(1 - p * 1.45, 0, 1)
+    const outOffsetY = -p * 42
+    drawRoundLayer(
       ctx,
-      opt,
-      idx,
-      idx === activeRound.correctIndex,
-      coverImg,
-      config.artistName || 'АРТИСТ',
-      cardStartX,
-      cardStartY + idx * (cardH + cardGap),
-      cardW,
-      cardH,
-      cardEnter,
-      revealEase,
+      assets,
+      config,
+      rounds[timeline.fromRoundIndex],
+      timeline.fromRoundIndex,
+      ROUND_DURATION_SEC,
+      bgPalette,
+      frequencyLevels,
+      outAlpha,
+      outOffsetY,
     )
-  })
+
+    // Incoming round glides smoothly up into place & fades in during second half
+    const inAlpha = clamp((p - 0.25) / 0.75, 0, 1)
+    const inOffsetY = (1 - inAlpha) * 38
+    drawRoundLayer(
+      ctx,
+      assets,
+      config,
+      rounds[timeline.toRoundIndex],
+      timeline.toRoundIndex,
+      0.06,
+      bgPalette,
+      frequencyLevels,
+      inAlpha,
+      inOffsetY,
+    )
+  } else {
+    drawRoundLayer(
+      ctx,
+      assets,
+      config,
+      rounds[timeline.roundIndex],
+      timeline.roundIndex,
+      timeline.roundLocalSec,
+      bgPalette,
+      frequencyLevels,
+      1,
+      0,
+    )
+  }
 
   ctx.restore()
 }

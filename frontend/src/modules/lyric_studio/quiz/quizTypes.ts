@@ -45,10 +45,19 @@ export const DEFAULT_TG_HANDLE = '@obhodpay'
 export const QUIZ_WIDTH = 1080
 export const QUIZ_HEIGHT = 1920
 
-export const ROUND_GUESS_SEC = 3.0
-export const ROUND_REVEAL_SEC = 2.0
-export const ROUND_TOTAL_SEC = ROUND_GUESS_SEC + ROUND_REVEAL_SEC // 5.0s
-export const OUTRO_SEC = 2.5
+// Production-paced timeline timing (3-round total = 3 * 7.3 + 2 * 0.45 + 3.0 = 25.8s)
+export const GUESS_DURATION_SEC = 4.5
+export const REVEAL_DURATION_SEC = 2.8
+export const TRANSITION_DURATION_SEC = 0.45
+export const ROUND_DURATION_SEC = GUESS_DURATION_SEC + REVEAL_DURATION_SEC // 7.3s
+export const ROUND_STEP_SEC = ROUND_DURATION_SEC + TRANSITION_DURATION_SEC // 7.75s
+export const OUTRO_DURATION_SEC = 3.0
+
+// Compatibility aliases
+export const ROUND_GUESS_SEC = GUESS_DURATION_SEC
+export const ROUND_REVEAL_SEC = REVEAL_DURATION_SEC
+export const ROUND_TOTAL_SEC = ROUND_DURATION_SEC
+export const OUTRO_SEC = OUTRO_DURATION_SEC
 
 export const MIN_QUIZ_ROUNDS = 3
 export const MAX_QUIZ_ROUNDS = 5
@@ -104,8 +113,85 @@ export function getScenarioMeta(id: QuizScenarioId): QuizScenarioMeta {
   return QUIZ_SCENARIOS.find((s) => s.id === id) ?? QUIZ_SCENARIOS[0]
 }
 
+export function getQuizRoundsSpanSec(roundsCount: number): number {
+  const n = Math.max(1, roundsCount)
+  return n * ROUND_DURATION_SEC + Math.max(0, n - 1) * TRANSITION_DURATION_SEC
+}
+
 export function getQuizTotalDurationSec(roundsCount: number): number {
-  return Math.max(1, roundsCount) * ROUND_TOTAL_SEC + OUTRO_SEC
+  return Number((getQuizRoundsSpanSec(roundsCount) + OUTRO_DURATION_SEC).toFixed(2))
+}
+
+export type ResolvedQuizTimeline =
+  | {
+      kind: 'round'
+      roundIndex: number
+      roundLocalSec: number
+      isReveal: boolean
+    }
+  | {
+      kind: 'transition'
+      fromRoundIndex: number
+      toRoundIndex: number
+      transitionProgress: number
+    }
+  | {
+      kind: 'outro'
+      outroLocalSec: number
+    }
+
+/**
+ * Deterministic timeline resolver shared 1:1 across live preview, audio DSP engine,
+ * scrubber UI, and 1080x1920 MP4 export.
+ */
+export function resolveQuizTimeline(
+  timeSec: number,
+  roundsCount: number,
+  singleRoundIndex?: number | null,
+): ResolvedQuizTimeline {
+  const safeCount = Math.max(1, roundsCount)
+  if (typeof singleRoundIndex === 'number' && singleRoundIndex >= 0 && singleRoundIndex < safeCount) {
+    const local = ((timeSec % ROUND_DURATION_SEC) + ROUND_DURATION_SEC) % ROUND_DURATION_SEC
+    return {
+      kind: 'round',
+      roundIndex: singleRoundIndex,
+      roundLocalSec: local,
+      isReveal: local >= GUESS_DURATION_SEC,
+    }
+  }
+
+  const t = Math.max(0, timeSec)
+  const roundsSpan = getQuizRoundsSpanSec(safeCount)
+  if (t >= roundsSpan) {
+    return {
+      kind: 'outro',
+      outroLocalSec: Math.min(OUTRO_DURATION_SEC, t - roundsSpan),
+    }
+  }
+
+  const idx = Math.min(safeCount - 1, Math.floor(t / ROUND_STEP_SEC))
+  const slotOffset = t - idx * ROUND_STEP_SEC
+
+  if (slotOffset < ROUND_DURATION_SEC || idx === safeCount - 1) {
+    const clampedLocal = Math.min(ROUND_DURATION_SEC, Math.max(0, slotOffset))
+    return {
+      kind: 'round',
+      roundIndex: idx,
+      roundLocalSec: clampedLocal,
+      isReveal: clampedLocal >= GUESS_DURATION_SEC,
+    }
+  }
+
+  const transProg = Math.min(
+    1,
+    Math.max(0, (slotOffset - ROUND_DURATION_SEC) / TRANSITION_DURATION_SEC),
+  )
+  return {
+    kind: 'transition',
+    fromRoundIndex: idx,
+    toRoundIndex: Math.min(safeCount - 1, idx + 1),
+    transitionProgress: transProg,
+  }
 }
 
 export function loadSavedTelegramHandle(): string {
@@ -189,7 +275,7 @@ export function createSampleRound(index: number): QuizRound {
     audioUrl: null,
     audioFileName: '',
     audioDurationSec: 30,
-    startSec: 15,
+    startSec: 12,
     roundCoverUrl: null,
     correctIndex: tpl.correctIndex,
     options: [
@@ -273,12 +359,17 @@ export function loadPersistedQuizState(): PersistedQuizState | null {
     const raw = window.localStorage.getItem(QUIZ_STATE_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<PersistedQuizState>
-    if (!parsed || !parsed.config || !Array.isArray(parsed.config.rounds) || parsed.config.rounds.length < MIN_QUIZ_ROUNDS) {
+    if (
+      !parsed ||
+      !parsed.config ||
+      !Array.isArray(parsed.config.rounds) ||
+      parsed.config.rounds.length < MIN_QUIZ_ROUNDS
+    ) {
       return null
     }
-    const validRounds = parsed.config.rounds.slice(0, MAX_QUIZ_ROUNDS).filter(
-      (r) => r && Array.isArray(r.options) && r.options.length === 3,
-    )
+    const validRounds = parsed.config.rounds
+      .slice(0, MAX_QUIZ_ROUNDS)
+      .filter((r) => r && Array.isArray(r.options) && r.options.length === 3)
     if (validRounds.length < MIN_QUIZ_ROUNDS) return null
 
     const cnt = parsed.targetRoundCount === 4 || parsed.targetRoundCount === 5 ? parsed.targetRoundCount : 3

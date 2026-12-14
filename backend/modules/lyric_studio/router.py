@@ -68,7 +68,7 @@ QUIZ_CORS_HEADERS = {
 class QuizSearchArtistRequest(BaseModel):
     query: Optional[str] = None
     artist: Optional[str] = None
-    limit: int = Field(default=15, ge=3, le=30)
+    limit: int = Field(default=15, ge=3, le=50)
 
 
 class QuizPrepareRoundsRequest(BaseModel):
@@ -353,7 +353,7 @@ def api_quiz_options(path: str) -> Response:
 def api_quiz_search_artist_get(
     query: Optional[str] = Query(default=None),
     artist: Optional[str] = Query(default=None),
-    limit: int = Query(default=15, ge=3, le=30),
+    limit: int = Query(default=15, ge=3, le=50),
 ) -> JSONResponse:
     term = (query or artist or "").strip()
     if not term:

@@ -118,33 +118,134 @@ export async function transcodeQuizVideoToMp4(recordedBlob: Blob): Promise<Blob 
   }
 }
 
+const CIS_ARTIST_ALIASES: Record<string, string[]> = {
+  капсайз: ['cupsize'],
+  cupsize: ['капсайз'],
+  мадкид: ['madk1d', 'madkid'],
+  madk1d: ['мадкид', 'madkid'],
+  madkid: ['мадкид', 'madk1d'],
+  жанулька: ['zhanulka'],
+  zhanulka: ['жанулька'],
+  'бейби мело': ['baby melo'],
+  'baby melo': ['бейби мело'],
+  моргенштерн: ['morgenshtern'],
+  фейс: ['face'],
+  фараон: ['pharaoh'],
+  кизару: ['kizaru'],
+  макан: ['macan'],
+  скриптонит: ['skryptonite'],
+  платина: ['platina'],
+}
+
+const CYR_TO_LAT: Record<string, string> = {
+  а: 'a',
+  б: 'b',
+  в: 'v',
+  г: 'g',
+  д: 'd',
+  е: 'e',
+  ё: 'e',
+  ж: 'zh',
+  з: 'z',
+  и: 'i',
+  й: 'y',
+  к: 'k',
+  л: 'l',
+  м: 'm',
+  н: 'n',
+  о: 'o',
+  п: 'p',
+  р: 'r',
+  с: 's',
+  т: 't',
+  у: 'u',
+  ф: 'f',
+  х: 'h',
+  ц: 'ts',
+  ч: 'ch',
+  ш: 'sh',
+  щ: 'sch',
+  ъ: '',
+  ы: 'y',
+  ь: '',
+  э: 'e',
+  ю: 'yu',
+  я: 'ya',
+}
+
+function buildSearchTermVariants(query: string): string[] {
+  const clean = query.trim()
+  const lower = clean.toLowerCase()
+  const variants = new Set<string>([clean])
+
+  const aliases = CIS_ARTIST_ALIASES[lower]
+  if (aliases) {
+    aliases.forEach((a) => variants.add(a))
+  }
+
+  // Generate general Cyrillic -> Latin transliteration if query contains Cyrillic
+  if (/[а-яё]/i.test(lower)) {
+    const translit = Array.from(lower)
+      .map((ch) => (ch in CYR_TO_LAT ? CYR_TO_LAT[ch] : ch))
+      .join('')
+      .trim()
+    if (translit && translit !== lower) {
+      variants.add(translit)
+    }
+  }
+
+  return Array.from(variants).slice(0, 3)
+}
+
+interface RawItunesItem {
+  trackId?: number
+  trackName?: string
+  artistName?: string
+  primaryGenreName?: string
+  artworkUrl100?: string
+  artworkUrl60?: string
+  previewUrl?: string
+  trackViewUrl?: string
+  trackTimeMillis?: number
+}
+
+async function fetchItunesStorefront(term: string, country: string, limit = 40): Promise<RawItunesItem[]> {
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&country=${country}&limit=${limit}`
+  const res = await fetchWithTimeout(url, undefined, 9000)
+  if (!res.ok) return []
+  const data = (await res.json()) as { results?: RawItunesItem[] }
+  return data.results || []
+}
+
 /**
- * Direct browser fallback to iTunes Search API when local OBHOD backend is offline.
+ * Direct browser fallback to iTunes Multi-Storefront Search API (`RU` + `KZ` + `US`)
+ * plus automatic Cyrillic <-> Latin transliteration variants in parallel when local backend is offline.
  */
 async function searchItunesDirect(artist: string, limit = 50): Promise<SearchArtistResponse> {
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(artist)}&entity=song&limit=50`
-  const res = await fetchWithTimeout(url, undefined, 10000)
-  if (!res.ok) {
-    throw new Error(`iTunes API HTTP ${res.status}`)
+  const variants = buildSearchTermVariants(artist)
+  const requests: Array<Promise<RawItunesItem[]>> = []
+
+  // Query RU + KZ + US storefronts for primary query, plus RU + US for transliteration variants
+  for (const country of ['RU', 'KZ', 'US']) {
+    requests.push(fetchItunesStorefront(variants[0], country, 40))
   }
-  const data = (await res.json()) as {
-    results?: Array<{
-      trackId?: number
-      trackName?: string
-      artistName?: string
-      primaryGenreName?: string
-      artworkUrl100?: string
-      artworkUrl60?: string
-      previewUrl?: string
-      trackViewUrl?: string
-      trackTimeMillis?: number
-    }>
+  for (let i = 1; i < variants.length; i++) {
+    requests.push(fetchItunesStorefront(variants[i], 'RU', 35))
+    requests.push(fetchItunesStorefront(variants[i], 'US', 35))
   }
 
-  const normQuery = normalizeTitleKey(artist)
+  const settled = await Promise.allSettled(requests)
+  const allRaw: RawItunesItem[] = []
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+      allRaw.push(...s.value)
+    }
+  }
+
+  const normVariants = variants.map((v) => normalizeTitleKey(v)).filter(Boolean)
   const dedup = new Map<string, QuizDiscographyTrack & { _score: number }>()
 
-  for (const item of data.results || []) {
+  for (const item of allRaw) {
     const title = (item.trackName || '').trim()
     if (!title) continue
     const key = normalizeTitleKey(title)
@@ -153,8 +254,13 @@ async function searchItunesDirect(artist: string, limit = 50): Promise<SearchArt
     const itemArtist = (item.artistName || artist).trim()
     const normArtist = normalizeTitleKey(itemArtist)
     let score = 0
-    if (normArtist === normQuery) score += 100
-    else if (normArtist.includes(normQuery) || normQuery.includes(normArtist)) score += 65
+    for (const nv of normVariants) {
+      if (normArtist === nv) {
+        score = Math.max(score, 100)
+      } else if (normArtist.includes(nv) || nv.includes(normArtist)) {
+        score = Math.max(score, 68)
+      }
+    }
     if (item.previewUrl) score += 30
     if (item.artworkUrl100) score += 15
 
@@ -172,6 +278,9 @@ async function searchItunesDirect(artist: string, limit = 50): Promise<SearchArt
         source: 'itunes',
         _score: score,
       })
+    } else if (!existing.previewUrl && item.previewUrl) {
+      existing.previewUrl = item.previewUrl
+      existing._score += 25
     }
   }
 
@@ -181,7 +290,7 @@ async function searchItunesDirect(artist: string, limit = 50): Promise<SearchArt
     .map(({ _score: _ignored, ...track }) => track)
 
   const canonical =
-    sorted.length > 0 && normalizeTitleKey(sorted[0].artist).includes(normQuery)
+    sorted.length > 0 && normVariants.some((nv) => normalizeTitleKey(sorted[0].artist).includes(nv))
       ? sorted[0].artist
       : artist
 

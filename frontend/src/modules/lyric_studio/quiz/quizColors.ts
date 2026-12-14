@@ -3,40 +3,46 @@ export type RgbTuple = [number, number, number]
 export interface QuizPalette {
   primary: RgbTuple
   secondary: RgbTuple
+  tertiary: RgbTuple
   glow: RgbTuple
   deepBg: RgbTuple
 }
 
 export const FALLBACK_PALETTES: QuizPalette[] = [
   {
-    primary: [236, 72, 153], // rose-magenta
-    secondary: [99, 102, 241], // indigo
+    primary: [236, 72, 153], // vibrant rose-magenta
+    secondary: [99, 102, 241], // electric indigo
+    tertiary: [56, 189, 248], // cyan sky
     glow: [244, 114, 182],
-    deepBg: [16, 10, 22],
+    deepBg: [14, 9, 20],
   },
   {
-    primary: [59, 130, 246], // cobalt
-    secondary: [139, 92, 246], // violet
+    primary: [59, 130, 246], // cyber cobalt
+    secondary: [139, 92, 246], // neon violet
+    tertiary: [20, 184, 166], // teal accent
     glow: [96, 165, 250],
-    deepBg: [9, 13, 24],
+    deepBg: [8, 12, 22],
   },
   {
-    primary: [16, 185, 129], // emerald
-    secondary: [6, 182, 212], // cyan
+    primary: [16, 185, 129], // vivid emerald
+    secondary: [6, 182, 212], // aqua cyan
+    tertiary: [99, 102, 241], // deep blue
     glow: [52, 211, 153],
-    deepBg: [8, 18, 18],
+    deepBg: [7, 16, 17],
   },
   {
-    primary: [249, 115, 22], // amber-orange
-    secondary: [225, 29, 72], // crimson
+    primary: [249, 115, 22], // glowing amber
+    secondary: [225, 29, 72], // crimson rose
+    tertiary: [168, 85, 247], // vivid purple
     glow: [251, 146, 60],
-    deepBg: [20, 11, 12],
+    deepBg: [19, 10, 12],
   },
   {
-    primary: [168, 85, 247], // purple
-    secondary: [56, 189, 248], // sky
+    primary: [168, 85, 247], // ultraviolet
+    secondary: [56, 189, 248], // azure sky
+    tertiary: [236, 72, 153], // magenta pop
     glow: [192, 132, 252],
-    deepBg: [13, 10, 24],
+    deepBg: [12, 9, 22],
   },
 ]
 
@@ -87,6 +93,7 @@ export function lerpPalette(a: QuizPalette, b: QuizPalette, t: number): QuizPale
   return {
     primary: lerpRgb(a.primary, b.primary, k),
     secondary: lerpRgb(a.secondary, b.secondary, k),
+    tertiary: lerpRgb(a.tertiary, b.tertiary, k),
     glow: lerpRgb(a.glow, b.glow, k),
     deepBg: lerpRgb(a.deepBg, b.deepBg, k),
   }
@@ -109,7 +116,6 @@ export function cubicBezier022(x: number): number {
   const sampleY = (t: number) =>
     3 * (1 - t) * (1 - t) * t * y1 + 3 * (1 - t) * t * t * y2 + t * t * t
 
-  // Binary search for parameter t corresponding to target x
   let lo = 0
   let hi = 1
   for (let i = 0; i < 14; i++) {
@@ -171,15 +177,17 @@ function hslToRgb(h: number, s: number, l: number): RgbTuple {
   ]
 }
 
-function polishAccentColor(rgb: RgbTuple): RgbTuple {
+function polishVibrantAccent(rgb: RgbTuple): RgbTuple {
   const [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2])
-  const boostedS = clamp(Math.max(s, 0.52), 0.45, 0.88)
-  const balancedL = clamp(l, 0.38, 0.62)
+  const boostedS = clamp(Math.max(s * 1.15, 0.58), 0.54, 0.92)
+  const balancedL = clamp(l, 0.42, 0.62)
   return hslToRgb(h, boostedS, balancedL)
 }
 
 /**
- * Extracts dominant primary & secondary ambient colors from cover art via offscreen canvas.
+ * Extracts the 2-3 richest vibrant colors from cover art via offscreen canvas,
+ * aggressively filtering out muddy grays, blacks, and near-whites so ambient
+ * glow orbs always look lush and luminous behind dark Liquid Glass cards.
  */
 export function extractPaletteFromImage(
   img: HTMLImageElement,
@@ -187,7 +195,7 @@ export function extractPaletteFromImage(
 ): QuizPalette {
   const fallback = getFallbackPalette(fallbackIndex)
   try {
-    const size = 28
+    const size = 36
     const canvas = document.createElement('canvas')
     canvas.width = size
     canvas.height = size
@@ -197,36 +205,33 @@ export function extractPaletteFromImage(
     ctx.drawImage(img, 0, 0, size, size)
     const { data } = ctx.getImageData(0, 0, size, size)
 
-    // Quantize into 12 hue buckets + keep vibrant pixels
+    // 18 fine hue buckets for rich multi-color extraction
+    const bucketCount = 18
     const buckets: Array<{ r: number; g: number; b: number; weight: number }> = Array.from(
-      { length: 12 },
+      { length: bucketCount },
       () => ({ r: 0, g: 0, b: 0, weight: 0 }),
     )
 
-    let avgR = 0
-    let avgG = 0
-    let avgB = 0
-    let avgCount = 0
-
     for (let i = 0; i < data.length; i += 4) {
       const a = data[i + 3]
-      if (a < 140) continue
+      if (a < 150) continue
       const r = data[i]
       const g = data[i + 1]
       const b = data[i + 2]
 
-      avgR += r
-      avgG += g
-      avgB += b
-      avgCount++
-
       const [h, s, l] = rgbToHsl(r, g, b)
-      if (l < 0.08 || l > 0.92) continue
-      const vibrancy = s * (1 - Math.abs(l - 0.5) * 1.4)
-      if (vibrancy < 0.08) continue
+      // Strictly reject blacks, near-whites, and muddy low-saturation grays
+      if (l < 0.13 || l > 0.87 || s < 0.22) continue
 
-      const bucketIdx = Math.min(11, Math.floor(h * 12))
-      const w = 0.25 + vibrancy * 3.0
+      // Favor pure, rich mid-luminance colors
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b)
+      if (chroma < 32) continue
+
+      const lumQuality = 1 - Math.abs(l - 0.5) * 1.55
+      const vibrancy = s * s * Math.max(0.15, lumQuality)
+      const w = 0.2 + vibrancy * 4.5
+
+      const bucketIdx = Math.min(bucketCount - 1, Math.floor(h * bucketCount))
       buckets[bucketIdx].r += r * w
       buckets[bucketIdx].g += g * w
       buckets[bucketIdx].b += b * w
@@ -235,67 +240,60 @@ export function extractPaletteFromImage(
 
     const sorted = buckets
       .map((b, idx) => ({ ...b, idx }))
-      .filter((b) => b.weight > 0.2)
+      .filter((b) => b.weight > 0.45)
       .sort((a, b) => b.weight - a.weight)
 
     if (sorted.length === 0) {
-      if (avgCount > 0) {
-        const base = polishAccentColor([
-          avgR / avgCount,
-          avgG / avgCount,
-          avgB / avgCount,
-        ])
-        const [h, s, l] = rgbToHsl(base[0], base[1], base[2])
-        const shifted = hslToRgb((h + 0.14) % 1, s, l)
-        return {
-          primary: base,
-          secondary: shifted,
-          glow: hslToRgb(h, clamp(s + 0.1, 0, 1), clamp(l + 0.14, 0, 0.78)),
-          deepBg: [
-            Math.round(7 + base[0] * 0.06),
-            Math.round(7 + base[1] * 0.06),
-            Math.round(10 + base[2] * 0.08),
-          ],
-        }
-      }
       return fallback
     }
 
+    const hueDist = (a: number, b: number) =>
+      Math.min(Math.abs(a - b), bucketCount - Math.abs(a - b))
+
     const top1 = sorted[0]
-    const primary = polishAccentColor([
+    const primary = polishVibrantAccent([
       top1.r / top1.weight,
       top1.g / top1.weight,
       top1.b / top1.weight,
     ])
 
-    // Find a secondary bucket visually separated in hue from top1
-    const secondBucket =
-      sorted.find((b) => {
-        const dist = Math.min(Math.abs(b.idx - top1.idx), 12 - Math.abs(b.idx - top1.idx))
-        return dist >= 2
-      }) ?? sorted[1]
-
+    const top2 = sorted.find((b) => hueDist(b.idx, top1.idx) >= 3) ?? sorted[1]
     let secondary: RgbTuple
-    if (secondBucket) {
-      secondary = polishAccentColor([
-        secondBucket.r / secondBucket.weight,
-        secondBucket.g / secondBucket.weight,
-        secondBucket.b / secondBucket.weight,
+    if (top2) {
+      secondary = polishVibrantAccent([
+        top2.r / top2.weight,
+        top2.g / top2.weight,
+        top2.b / top2.weight,
       ])
     } else {
       const [h, s, l] = rgbToHsl(primary[0], primary[1], primary[2])
-      secondary = hslToRgb((h + 0.16) % 1, clamp(s * 0.9, 0.4, 0.85), clamp(l * 0.92, 0.35, 0.58))
+      secondary = hslToRgb((h + 0.14) % 1, clamp(s * 0.92, 0.5, 0.88), clamp(l * 0.94, 0.38, 0.58))
+    }
+
+    const top3 = sorted.find(
+      (b) => hueDist(b.idx, top1.idx) >= 3 && (!top2 || hueDist(b.idx, top2.idx) >= 3),
+    )
+    let tertiary: RgbTuple
+    if (top3) {
+      tertiary = polishVibrantAccent([
+        top3.r / top3.weight,
+        top3.g / top3.weight,
+        top3.b / top3.weight,
+      ])
+    } else {
+      const [h, s, l] = rgbToHsl(primary[0], primary[1], primary[2])
+      tertiary = hslToRgb((h + 0.58) % 1, clamp(s * 0.85, 0.48, 0.86), clamp(l * 0.96, 0.4, 0.6))
     }
 
     const [ph, ps, pl] = rgbToHsl(primary[0], primary[1], primary[2])
-    const glow = hslToRgb(ph, clamp(ps + 0.12, 0, 0.95), clamp(pl + 0.15, 0.45, 0.78))
+    const glow = hslToRgb(ph, clamp(ps + 0.1, 0.58, 0.96), clamp(pl + 0.14, 0.48, 0.78))
     const deepBg: RgbTuple = [
-      Math.round(7 + primary[0] * 0.055),
-      Math.round(7 + primary[1] * 0.055),
-      Math.round(10 + primary[2] * 0.075),
+      Math.round(6 + primary[0] * 0.05),
+      Math.round(7 + primary[1] * 0.05),
+      Math.round(11 + primary[2] * 0.07),
     ]
 
-    return { primary, secondary, glow, deepBg }
+    return { primary, secondary, tertiary, glow, deepBg }
   } catch {
     return fallback
   }

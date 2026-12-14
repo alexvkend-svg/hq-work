@@ -1,25 +1,45 @@
 import {
-  OUTRO_SEC,
+  getQuizTotalDurationSec,
+  GUESS_DURATION_SEC,
   QuizRound,
   QuizScenarioId,
-  ROUND_GUESS_SEC,
-  ROUND_TOTAL_SEC,
+  ROUND_DURATION_SEC,
+  ROUND_STEP_SEC,
 } from './quizTypes'
 
 export interface DspChain {
   input: AudioNode
   output: AudioNode
+  lowpassFilters: BiquadFilterNode[]
 }
+
+export interface WetDryScenarioBus {
+  input: GainNode
+  output: GainNode
+  wetGain: GainNode
+  dryGain: GainNode
+  lowpassFilters: BiquadFilterNode[]
+  /** Instantly configures wet/dry state for seek/scrub or round start */
+  setPhaseImmediate: (isClean: boolean, atTime: number) => void
+  /** Smoothly blooms from muffled DSP -> crystal-clear original audio over 180ms with zero clicks */
+  scheduleRevealBloom: (atTime: number) => void
+}
+
+const REVEAL_BLOOM_SEC = 0.18
 
 /**
  * Client-side Web Audio API RMS Peak Detector.
- * Scans decoded AudioBuffer in 0.25s frames across sliding `windowSec` (~4.5s) windows
- * to locate the loudest chorus/hook start timestamp while leaving room for the full 5.0s round.
+ * Scans decoded AudioBuffer in 0.25s frames across sliding `windowSec` (default 7.3s) windows
+ * to locate the loudest chorus/hook start timestamp while leaving room for the full 7.3s round
+ * (4.5s muffled guess + 2.8s clean reveal).
  */
-export function detectLoudestHookStartSec(buffer: AudioBuffer, windowSec = 4.5): number {
+export function detectLoudestHookStartSec(
+  buffer: AudioBuffer,
+  windowSec = ROUND_DURATION_SEC,
+): number {
   const duration = buffer.duration
-  const clipLen = Math.max(windowSec, ROUND_TOTAL_SEC)
-  const maxStart = Math.max(0, duration - clipLen - 0.15)
+  const clipLen = Math.max(windowSec, ROUND_DURATION_SEC)
+  const maxStart = Math.max(0, duration - clipLen - 0.2)
   if (maxStart <= 0.5) return 0
 
   const sampleRate = buffer.sampleRate
@@ -32,7 +52,6 @@ export function detectLoudestHookStartSec(buffer: AudioBuffer, windowSec = 4.5):
   const nFrames = Math.floor(totalSamples / frameSamples)
   if (nFrames < 6) return 0
 
-  // Sample every 4th sample for ultra-fast (<8ms) client-side RMS scanning
   const stride = 4
   const frameRms = new Float32Array(nFrames)
   for (let f = 0; f < nFrames; f++) {
@@ -48,9 +67,9 @@ export function detectLoudestHookStartSec(buffer: AudioBuffer, windowSec = 4.5):
     frameRms[f] = Math.sqrt(sq / Math.max(1, count))
   }
 
-  const winFrames = Math.max(1, Math.round(windowSec / frameSec))
+  const winFrames = maxWinFrames(windowSec, frameSec)
   const maxFrameStart = Math.min(nFrames - winFrames, Math.floor(maxStart / frameSec))
-  const minFrameStart = duration > 14 && maxFrameStart > 6 ? 4 : 0
+  const minFrameStart = duration > 16 && maxFrameStart > 6 ? 4 : 0
   if (maxFrameStart <= minFrameStart) {
     return Number((minFrameStart * frameSec).toFixed(2))
   }
@@ -65,7 +84,7 @@ export function detectLoudestHookStartSec(buffer: AudioBuffer, windowSec = 4.5):
   for (let i = minFrameStart; i <= maxFrameStart; i++) {
     const meanRms = (prefix[i + winFrames] - prefix[i]) / winFrames
     const posRatio = (i * frameSec) / Math.max(1, duration)
-    const chorusBoost = posRatio >= 0.2 && posRatio <= 0.75 ? 1.08 : 1.0
+    const chorusBoost = posRatio >= 0.2 && posRatio <= 0.72 ? 1.08 : 1.0
     const score = meanRms * chorusBoost
     if (score > bestScore) {
       bestScore = score
@@ -74,6 +93,10 @@ export function detectLoudestHookStartSec(buffer: AudioBuffer, windowSec = 4.5):
   }
 
   return Number((bestIdx * frameSec).toFixed(2))
+}
+
+function maxWinFrames(windowSec: number, frameSec: number): number {
+  return Math.max(1, Math.round(windowSec / frameSec))
 }
 
 /**
@@ -89,15 +112,12 @@ function createMallImpulseResponse(ctx: BaseAudioContext, durationSec = 2.1): Au
     let lpState = 0
     for (let i = 0; i < length; i++) {
       const t = i / length
-      // Smooth exponential decay with a small pre-delay feel for large hall space
       const env = Math.pow(1 - t, 2.7) * (i < rate * 0.025 ? i / (rate * 0.025) : 1)
       const white = Math.random() * 2 - 1
-      // Gentle low-pass smoothing on reverb tail so it sounds like a tiled mall atrium
       lpState = lpState * 0.62 + white * 0.38
       data[i] = lpState * env * 0.75
     }
 
-    // Add a few discrete early reflections for realism
     const reflections = [0.032, 0.058, 0.094, 0.142]
     reflections.forEach((sec, idx) => {
       const sampleIdx = Math.floor(sec * rate) + ch * 19
@@ -122,7 +142,7 @@ function getMallImpulse(ctx: BaseAudioContext): AudioBuffer {
 
 /**
  * Builds the exact Web Audio API DSP chain for all 6 sound scenarios.
- * Shared 1:1 between live preview and 1080x1920 video export!
+ * Exposes `lowpassFilters` so reveal bloom can sweep lowpass cutoff smoothly up to 20kHz.
  */
 export function buildScenarioDspChain(
   ctx: BaseAudioContext,
@@ -130,6 +150,7 @@ export function buildScenarioDspChain(
 ): DspChain {
   const input = ctx.createGain()
   const output = ctx.createGain()
+  const lowpassFilters: BiquadFilterNode[] = []
 
   const limiter = ctx.createDynamicsCompressor()
   limiter.threshold.value = -4
@@ -146,6 +167,7 @@ export function buildScenarioDspChain(
       lowpass.type = 'lowpass'
       lowpass.frequency.value = 260
       lowpass.Q.value = 1.15
+      lowpassFilters.push(lowpass)
 
       const bassBoost = ctx.createBiquadFilter()
       bassBoost.type = 'lowshelf'
@@ -191,11 +213,13 @@ export function buildScenarioDspChain(
       lp1.type = 'lowpass'
       lp1.frequency.value = 180
       lp1.Q.value = 0.85
+      lowpassFilters.push(lp1)
 
       const lp2 = ctx.createBiquadFilter()
       lp2.type = 'lowpass'
       lp2.frequency.value = 180
       lp2.Q.value = 0.75
+      lowpassFilters.push(lp2)
 
       const subRes = ctx.createBiquadFilter()
       subRes.type = 'lowshelf'
@@ -253,6 +277,7 @@ export function buildScenarioDspChain(
       paLp.type = 'lowpass'
       paLp.frequency.value = 3400
       paLp.Q.value = 0.75
+      lowpassFilters.push(paLp)
 
       const dryGain = ctx.createGain()
       dryGain.gain.value = 0.42
@@ -285,14 +310,84 @@ export function buildScenarioDspChain(
     }
   }
 
-  return { input, output }
+  return { input, output, lowpassFilters }
+}
+
+/**
+ * Parallel Wet/Dry Web Audio bus shared 1:1 between live preview AND exported MP4 audio:
+ *   input -> wetBranch (scenario DSP -> wetGain) -> output
+ *   input -> dryBranch (clean bypass -> dryGain) -> output
+ * Guessing phase (0.0s - 4.5s): wetGain = 1.0, dryGain = 0.0 (muffled DSP engaged)
+ * Reveal phase (4.5s - 7.3s): 180ms smooth crossfade + lowpass 20kHz bloom -> crystal-clear original!
+ */
+export function createWetDryScenarioBus(
+  ctx: BaseAudioContext,
+  scenarioId: QuizScenarioId,
+): WetDryScenarioBus {
+  const input = ctx.createGain()
+  const output = ctx.createGain()
+
+  const wetChain = buildScenarioDspChain(ctx, scenarioId)
+  const wetGain = ctx.createGain()
+  const dryGain = ctx.createGain()
+
+  // Initial default: muffled wet engaged (clean scenario stays clean either way)
+  wetGain.gain.value = scenarioId === 'clean' ? 0.0 : 1.0
+  dryGain.gain.value = scenarioId === 'clean' ? 1.0 : 0.0
+
+  input.connect(wetChain.input)
+  wetChain.output.connect(wetGain)
+  wetGain.connect(output)
+
+  input.connect(dryGain)
+  dryGain.connect(output)
+
+  const setPhaseImmediate = (isClean: boolean, atTime: number) => {
+    const cleanNow = isClean || scenarioId === 'clean'
+    wetGain.gain.cancelScheduledValues(atTime)
+    dryGain.gain.cancelScheduledValues(atTime)
+    wetGain.gain.setValueAtTime(cleanNow ? 0.0 : 1.0, atTime)
+    dryGain.gain.setValueAtTime(cleanNow ? 1.0 : 0.0, atTime)
+
+    if (cleanNow) {
+      wetChain.lowpassFilters.forEach((lp) => {
+        lp.frequency.cancelScheduledValues(atTime)
+        lp.frequency.setValueAtTime(20000, atTime)
+      })
+    }
+  }
+
+  const scheduleRevealBloom = (atTime: number) => {
+    if (scenarioId === 'clean') return
+    wetGain.gain.setValueAtTime(1.0, atTime)
+    wetGain.gain.linearRampToValueAtTime(0.0, atTime + REVEAL_BLOOM_SEC)
+
+    dryGain.gain.setValueAtTime(0.0, atTime)
+    dryGain.gain.linearRampToValueAtTime(1.0, atTime + REVEAL_BLOOM_SEC)
+
+    wetChain.lowpassFilters.forEach((lp) => {
+      const startFreq = Math.max(40, Math.min(18000, lp.frequency.value))
+      lp.frequency.setValueAtTime(startFreq, atTime)
+      lp.frequency.exponentialRampToValueAtTime(20000, atTime + REVEAL_BLOOM_SEC)
+    })
+  }
+
+  return {
+    input,
+    output,
+    wetGain,
+    dryGain,
+    lowpassFilters: wetChain.lowpassFilters,
+    setPhaseImmediate,
+    scheduleRevealBloom,
+  }
 }
 
 /**
  * Generates a short musical synth demo loop buffer so users can immediately audition
- * all 6 DSP filters even before uploading an MP3 file.
+ * all 6 DSP filters and the 4.5s -> clean reveal bloom even before selecting a track.
  */
-function createSyntheticDemoBuffer(ctx: BaseAudioContext, durationSec = 5.0): AudioBuffer {
+function createSyntheticDemoBuffer(ctx: BaseAudioContext, durationSec = 8.0): AudioBuffer {
   const rate = ctx.sampleRate
   const len = Math.floor(rate * durationSec)
   const buf = ctx.createBuffer(2, len, rate)
@@ -301,7 +396,7 @@ function createSyntheticDemoBuffer(ctx: BaseAudioContext, durationSec = 5.0): Au
 
   const bpm = 124
   const beatSec = 60 / bpm
-  const bassNotes = [55.0, 65.41, 73.42, 61.74] // A1, C2, D2, B1
+  const bassNotes = [55.0, 65.41, 73.42, 61.74]
   const chordFreqs = [
     [220.0, 261.63, 329.63, 440.0],
     [261.63, 329.63, 392.0, 523.25],
@@ -315,12 +410,10 @@ function createSyntheticDemoBuffer(ctx: BaseAudioContext, durationSec = 5.0): Au
     const beatPos = (t % beatSec) / beatSec
     const barIdx = Math.floor(beatIdx / 2) % 4
 
-    // Punchy sub-kick on every beat
     const kickPitch = 46 + 115 * Math.exp(-beatPos * 26)
     const kickEnv = Math.exp(-beatPos * 9.5)
     const kick = Math.sin(2 * Math.PI * kickPitch * beatPos * beatSec) * kickEnv * 0.48
 
-    // Warm saw-ish bassline
     const bassFreq = bassNotes[barIdx]
     const bassEnv = Math.exp(-beatPos * 3.2) * 0.28
     const bass =
@@ -329,7 +422,6 @@ function createSyntheticDemoBuffer(ctx: BaseAudioContext, durationSec = 5.0): Au
         0.2 * Math.sin(2 * Math.PI * bassFreq * 3 * t)) *
       bassEnv
 
-    // Shimmering synth chord stab + high melody
     const freqs = chordFreqs[barIdx]
     const padEnv = (0.35 + 0.65 * Math.exp(-beatPos * 4.5)) * 0.085
     let padL = 0
@@ -340,12 +432,10 @@ function createSyntheticDemoBuffer(ctx: BaseAudioContext, durationSec = 5.0): Au
       padR += Math.sin(2 * Math.PI * (f * 1.003) * t + 0.4) * padEnv
     }
 
-    // Crisp hi-hat on 8th notes (helps hear HP metro / phone filters clearly!)
     const eighthPos = (t % (beatSec * 0.5)) / (beatSec * 0.5)
     const hatEnv = Math.exp(-eighthPos * 34) * 0.14
     const hat = (Math.random() * 2 - 1) * hatEnv
 
-    // Smooth fade-in/out envelope
     const fadeIn = Math.min(1, t / 0.05)
     const fadeOut = Math.min(1, (durationSec - t) / 0.12)
     const env = Math.max(0, fadeIn * fadeOut)
@@ -358,23 +448,92 @@ function createSyntheticDemoBuffer(ctx: BaseAudioContext, durationSec = 5.0): Au
 }
 
 /**
- * Plays a soft Apple-like glassy reveal chime at a given AudioContext timestamp.
+ * Plays a soft Apple-like glassy reveal chime right at the 4.5s answer illumination moment.
  */
 function scheduleRevealChime(ctx: BaseAudioContext, dest: AudioNode, atTime: number): void {
-  const freqs = [587.33, 880.0] // D5 -> A5 fifth
+  const freqs = [587.33, 880.0]
   freqs.forEach((f, idx) => {
     const osc = ctx.createOscillator()
     const g = ctx.createGain()
     osc.type = 'sine'
     osc.frequency.setValueAtTime(f, atTime + idx * 0.055)
     g.gain.setValueAtTime(0.0001, atTime + idx * 0.055)
-    g.gain.exponentialRampToValueAtTime(0.08, atTime + idx * 0.055 + 0.018)
-    g.gain.exponentialRampToValueAtTime(0.0001, atTime + idx * 0.055 + 0.36)
+    g.gain.exponentialRampToValueAtTime(0.065, atTime + idx * 0.055 + 0.018)
+    g.gain.exponentialRampToValueAtTime(0.0001, atTime + idx * 0.055 + 0.34)
     osc.connect(g)
     g.connect(dest)
     osc.start(atTime + idx * 0.055)
-    osc.stop(atTime + idx * 0.055 + 0.4)
+    osc.stop(atTime + idx * 0.055 + 0.38)
   })
+}
+
+/**
+ * Temporal EMA smoother (alpha = 0.18 -> `smoothed[i] = smoothed[i] * 0.82 + target[i] * 0.18`)
+ * with symmetric center-weighted frequency shaping and gentle idle breathing wave.
+ */
+class VisualizerSmoother {
+  private smoothed: Float32Array = new Float32Array(0)
+
+  public compute(
+    barCount: number,
+    timeSec: number,
+    analyser: AnalyserNode | null,
+    freqData: Uint8Array<ArrayBuffer> | null,
+    hasActiveAudio: boolean,
+    isPlaying: boolean,
+  ): number[] {
+    if (this.smoothed.length !== barCount) {
+      this.smoothed = new Float32Array(barCount).fill(0.18)
+    }
+
+    const targets = new Array<number>(barCount).fill(0.16)
+    let usedLiveSpectrum = false
+
+    if (hasActiveAudio && isPlaying && analyser && freqData) {
+      analyser.getByteFrequencyData(freqData)
+      let energy = 0
+      for (let i = 0; i < freqData.length; i++) energy += freqData[i]
+
+      if (energy > 24) {
+        usedLiveSpectrum = true
+        const half = (barCount - 1) / 2
+        for (let i = 0; i < barCount; i++) {
+          // Symmetric center-weighted mapping: bass in center, highs on outer edges
+          const distFromCenter = Math.abs(i - half) / Math.max(1, half)
+          const bin = Math.min(
+            freqData.length - 1,
+            Math.max(1, Math.floor(1 + Math.pow(distFromCenter, 1.15) * 26)),
+          )
+          const neighbor = Math.min(freqData.length - 1, bin + 1)
+          const raw = (freqData[bin] * 0.65 + freqData[neighbor] * 0.35) / 255
+          const breath = (Math.sin(timeSec * 3.1 + i * 0.45) * 0.5 + 0.5) * 0.07
+          const shaped = Math.pow(raw, 0.84) * (1 - distFromCenter * 0.28)
+          targets[i] = Math.max(0.12, Math.min(1, shaped * 1.12 + breath))
+        }
+      }
+    }
+
+    if (!usedLiveSpectrum) {
+      const half = (barCount - 1) / 2
+      const speed = isPlaying ? 1.0 : 0.45
+      for (let i = 0; i < barCount; i++) {
+        const distFromCenter = Math.abs(i - half) / Math.max(1, half)
+        const centerWeight = 1 - distFromCenter * 0.58
+        const wave1 = Math.sin(timeSec * 4.4 * speed + i * 0.52) * 0.5 + 0.5
+        const wave2 = Math.cos(timeSec * 6.8 * speed - i * 0.78) * 0.5 + 0.5
+        const idleBreath = Math.sin(timeSec * 2.2 + distFromCenter * 2.4) * 0.5 + 0.5
+        const amp = (0.14 + (wave1 * 0.42 + wave2 * 0.26 + idleBreath * 0.14) * 0.72) * centerWeight
+        targets[i] = Math.max(0.12, Math.min(0.92, amp))
+      }
+    }
+
+    const out = new Array<number>(barCount)
+    for (let i = 0; i < barCount; i++) {
+      this.smoothed[i] = this.smoothed[i] * 0.82 + targets[i] * 0.18
+      out[i] = this.smoothed[i]
+    }
+    return out
+  }
 }
 
 export class QuizLiveAudioEngine {
@@ -387,14 +546,17 @@ export class QuizLiveAudioEngine {
   private activeGain: GainNode | null = null
   private activeKey = ''
   private auditionTimer: number | null = null
+  private smoother = new VisualizerSmoother()
 
   private ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
-      const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const Ctor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       this.ctx = new Ctor()
       this.analyser = this.ctx.createAnalyser()
       this.analyser.fftSize = 128
-      this.analyser.smoothingTimeConstant = 0.78
+      this.analyser.smoothingTimeConstant = 0.8
       this.analyser.connect(this.ctx.destination)
       this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount))
     }
@@ -437,7 +599,7 @@ export class QuizLiveAudioEngine {
         const now = this.ctx.currentTime
         this.activeGain.gain.cancelScheduledValues(now)
         this.activeGain.gain.setValueAtTime(this.activeGain.gain.value, now)
-        this.activeGain.gain.linearRampToValueAtTime(0.0001, now + 0.025)
+        this.activeGain.gain.linearRampToValueAtTime(0.0001, now + 0.035)
       } catch {
         // ignore
       }
@@ -453,14 +615,15 @@ export class QuizLiveAudioEngine {
         } catch {
           // ignore
         }
-      }, 30)
+      }, 45)
     }
   }
 
   /**
-   * Starts playing a round's DSP-filtered audio snippet in real time.
-   * Uses uploaded audio if available, otherwise uses the subtle synthetic demo beat so
-   * live preview immediately lets users hear each DSP scenario.
+   * Starts playing a round's audio through the parallel Wet/Dry DSP bus:
+   * - Guessing phase (< 4.5s): wetGain = 1.0, dryGain = 0.0 (muffled scenario active)
+   *   and automatically pre-schedules the 180ms bloom to crystal-clear original audio at 4.5s!
+   * - Reveal phase (>= 4.5s): immediately sets wetGain = 0.0, dryGain = 1.0 (clean original!).
    */
   public async playRoundSnippet(params: {
     roundId: string
@@ -471,7 +634,8 @@ export class QuizLiveAudioEngine {
     scenarioId: QuizScenarioId
     useSyntheticFallback?: boolean
   }): Promise<void> {
-    const key = `${params.roundId}:${params.scenarioId}:${params.audioUrl || 'synth'}:${Math.round(params.startSec * 10)}`
+    const inRevealNow = params.offsetWithinRoundSec >= GUESS_DURATION_SEC
+    const key = `${params.roundId}:${params.scenarioId}:${params.audioUrl || 'synth'}:${Math.round(params.startSec * 10)}:${inRevealNow ? 'clean' : 'muffled'}`
     this.stop()
     this.activeKey = key
 
@@ -481,10 +645,10 @@ export class QuizLiveAudioEngine {
     let buffer: AudioBuffer | null = null
     if (params.audioUrl) {
       buffer = await this.decodeAudioUrl(params.audioUrl)
-      if (this.activeKey !== key) return // stopped or superseded during async decode
+      if (this.activeKey !== key) return
     } else if (params.useSyntheticFallback) {
       if (!this.synthBuffer) {
-        this.synthBuffer = createSyntheticDemoBuffer(ctx, ROUND_TOTAL_SEC + 0.5)
+        this.synthBuffer = createSyntheticDemoBuffer(ctx, ROUND_DURATION_SEC + 1.0)
       }
       buffer = this.synthBuffer
     }
@@ -492,10 +656,16 @@ export class QuizLiveAudioEngine {
     if (!buffer) return
 
     const safeStart = params.audioUrl
-      ? Math.max(0, Math.min(Math.max(0, buffer.duration - 0.5), params.startSec + params.offsetWithinRoundSec))
+      ? Math.max(
+          0,
+          Math.min(
+            Math.max(0, buffer.duration - 0.5),
+            params.startSec + params.offsetWithinRoundSec,
+          ),
+        )
       : Math.max(0, params.offsetWithinRoundSec % Math.max(1, buffer.duration - 0.2))
 
-    const remaining = Math.max(0.1, params.durationSec)
+    const remaining = Math.max(0.12, params.durationSec)
 
     const source = ctx.createBufferSource()
     source.buffer = buffer
@@ -505,10 +675,24 @@ export class QuizLiveAudioEngine {
     const now = ctx.currentTime
     envGain.gain.setValueAtTime(0.001, now)
     envGain.gain.linearRampToValueAtTime(0.92, now + 0.04)
+    if (remaining > 0.35) {
+      envGain.gain.setValueAtTime(0.92, now + remaining - 0.18)
+      envGain.gain.linearRampToValueAtTime(0.001, now + remaining)
+    }
 
-    const dsp = buildScenarioDspChain(ctx, params.scenarioId)
-    source.connect(dsp.input)
-    dsp.output.connect(envGain)
+    const bus = createWetDryScenarioBus(ctx, params.scenarioId)
+    if (inRevealNow) {
+      bus.setPhaseImmediate(true, now)
+    } else {
+      bus.setPhaseImmediate(false, now)
+      const timeUntilReveal = GUESS_DURATION_SEC - params.offsetWithinRoundSec
+      if (timeUntilReveal > 0.02 && timeUntilReveal < remaining) {
+        bus.scheduleRevealBloom(now + timeUntilReveal)
+      }
+    }
+
+    source.connect(bus.input)
+    bus.output.connect(envGain)
     envGain.connect(this.analyser)
 
     source.start(now, safeStart, remaining)
@@ -522,14 +706,14 @@ export class QuizLiveAudioEngine {
       audioUrl: round.audioUrl,
       startSec: round.startSec,
       offsetWithinRoundSec: 0,
-      durationSec: 3.4,
+      durationSec: 5.5,
       scenarioId: round.scenarioId,
       useSyntheticFallback: true,
     })
     this.auditionTimer = window.setTimeout(() => {
       this.stop()
       onFinished?.()
-    }, 3450)
+    }, 5550)
   }
 
   /**
@@ -549,7 +733,7 @@ export class QuizLiveAudioEngine {
       return
     }
 
-    const startSec = detectLoudestHookStartSec(buffer, 4.5)
+    const startSec = detectLoudestHookStartSec(buffer, ROUND_DURATION_SEC)
     const dur = Math.min(8.0, Math.max(1.0, buffer.duration - startSec))
 
     const src = ctx.createBufferSource()
@@ -584,46 +768,17 @@ export class QuizLiveAudioEngine {
   }
 
   /**
-   * Returns normalized [0..1] bar heights for the canvas dot-equalizer.
-   * Driven by real Web Audio AnalyserNode frequency bins when playing; smooth organic fallback when silent.
+   * Returns EMA-smoothed [0..1] bar heights (18 compact bars) driven by real Web Audio AnalyserNode.
    */
   public getFrequencyLevels(barCount: number, timeSec: number, isPlaying: boolean): number[] {
-    const levels = new Array<number>(barCount).fill(0)
-
-    if (isPlaying && this.analyser && this.freqData && this.activeSource) {
-      this.analyser.getByteFrequencyData(this.freqData)
-      let energy = 0
-      for (let i = 0; i < this.freqData.length; i++) energy += this.freqData[i]
-
-      if (energy > 28) {
-        // Symmetrical center-weighted frequency mapping across bins 1..36
-        const half = Math.ceil(barCount / 2)
-        for (let i = 0; i < barCount; i++) {
-          const distFromCenter = Math.abs(i - (barCount - 1) / 2) / Math.max(1, half)
-          const bin = Math.min(
-            this.freqData.length - 1,
-            Math.max(1, Math.floor(1 + distFromCenter * 24)),
-          )
-          const raw = this.freqData[bin] / 255
-          const shaped = Math.pow(raw, 0.82) * (1 - distFromCenter * 0.25)
-          levels[i] = Math.max(0.12, Math.min(1, shaped * 1.15))
-        }
-        return levels
-      }
-    }
-
-    // Smooth synthetic rhythm fallback (for paused preview or silent rounds)
-    for (let i = 0; i < barCount; i++) {
-      const norm = i / Math.max(1, barCount - 1)
-      const centerWeight = 1 - Math.abs(norm - 0.5) * 1.15
-      const speed = isPlaying ? 1.0 : 0.45
-      const wave1 = Math.sin(timeSec * 7.2 * speed + i * 0.62) * 0.5 + 0.5
-      const wave2 = Math.cos(timeSec * 11.4 * speed - i * 0.95) * 0.5 + 0.5
-      const beat = Math.pow(Math.sin(timeSec * Math.PI * 2.05) * 0.5 + 0.5, 2)
-      const amp = (0.18 + (wave1 * 0.45 + wave2 * 0.35) * (0.45 + beat * 0.55)) * Math.max(0.25, centerWeight)
-      levels[i] = Math.max(0.1, Math.min(0.95, amp))
-    }
-    return levels
+    return this.smoother.compute(
+      barCount,
+      timeSec,
+      this.analyser,
+      this.freqData,
+      Boolean(this.activeSource),
+      isPlaying,
+    )
   }
 
   public dispose(): void {
@@ -648,12 +803,15 @@ export interface ExportAudioSession {
 
 /**
  * Prepares a dedicated real-time Web Audio graph with MediaStreamAudioDestinationNode
- * that bakes each round's DSP-filtered audio snippet + reveal chimes directly into MediaRecorder.
+ * that bakes EVERY round's exact Wet/Dry DSP lifecycle (4.5s muffled -> 180ms bloom -> 2.8s crystal-clear original)
+ * + reveal chimes directly into MediaRecorder for 100% live-preview <-> MP4-export parity.
  */
 export async function createExportAudioSession(
   rounds: QuizRound[],
 ): Promise<ExportAudioSession> {
-  const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
   const ctx = new Ctor()
   if (ctx.state === 'suspended') {
     await ctx.resume()
@@ -662,12 +820,13 @@ export async function createExportAudioSession(
   const dest = ctx.createMediaStreamDestination()
   const analyser = ctx.createAnalyser()
   analyser.fftSize = 128
-  analyser.smoothingTimeConstant = 0.78
+  analyser.smoothingTimeConstant = 0.8
   analyser.connect(dest)
 
   const freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
+  const smoother = new VisualizerSmoother()
 
-  // Pre-decode all uploaded round audio files
+  // Pre-decode all uploaded/fetched round audio files
   const decodedMap = new Map<string, AudioBuffer>()
   for (const r of rounds) {
     if (r.audioUrl && !decodedMap.has(r.audioUrl)) {
@@ -682,15 +841,14 @@ export async function createExportAudioSession(
     }
   }
 
-  const synthFallback = createSyntheticDemoBuffer(ctx, ROUND_TOTAL_SEC + 0.4)
+  const synthFallback = createSyntheticDemoBuffer(ctx, ROUND_DURATION_SEC + 0.8)
   const scheduledSources: AudioScheduledSourceNode[] = []
-
-  const totalSec = rounds.length * ROUND_TOTAL_SEC + OUTRO_SEC
+  const totalSec = getQuizTotalDurationSec(rounds.length)
 
   const startAt = (): number => {
     const baseTime = ctx.currentTime + 0.06
 
-    // Keep-alive near-silent carrier so MediaRecorder audio track stays rock solid even during Outro
+    // Keep-alive near-silent carrier so MediaRecorder audio track stays rock solid during transitions & Outro
     const keepAlive = ctx.createOscillator()
     const keepGain = ctx.createGain()
     keepAlive.frequency.value = 40
@@ -698,12 +856,13 @@ export async function createExportAudioSession(
     keepAlive.connect(keepGain)
     keepGain.connect(dest)
     keepAlive.start(baseTime)
-    keepAlive.stop(baseTime + totalSec + 0.25)
+    keepAlive.stop(baseTime + totalSec + 0.3)
     scheduledSources.push(keepAlive)
 
     rounds.forEach((round, idx) => {
-      const roundStart = baseTime + idx * ROUND_TOTAL_SEC
-      const roundEnd = roundStart + ROUND_TOTAL_SEC
+      const roundStart = baseTime + idx * ROUND_STEP_SEC
+      const roundEnd = roundStart + ROUND_DURATION_SEC
+      const revealAt = roundStart + GUESS_DURATION_SEC
       const buf = (round.audioUrl && decodedMap.get(round.audioUrl)) || synthFallback
 
       const src = ctx.createBufferSource()
@@ -717,48 +876,30 @@ export async function createExportAudioSession(
       const env = ctx.createGain()
       env.gain.setValueAtTime(0.001, roundStart)
       env.gain.linearRampToValueAtTime(0.92, roundStart + 0.05)
-      env.gain.setValueAtTime(0.92, roundEnd - 0.16)
+      env.gain.setValueAtTime(0.92, roundEnd - 0.22)
       env.gain.linearRampToValueAtTime(0.001, roundEnd)
 
-      const dsp = buildScenarioDspChain(ctx, round.scenarioId)
-      src.connect(dsp.input)
-      dsp.output.connect(env)
+      // Exact parallel Wet/Dry DSP bus: muffled during 0..4.5s, then 180ms bloom to clean original at 4.5s!
+      const bus = createWetDryScenarioBus(ctx, round.scenarioId)
+      bus.setPhaseImmediate(false, roundStart)
+      bus.scheduleRevealBloom(revealAt)
+
+      src.connect(bus.input)
+      bus.output.connect(env)
       env.connect(analyser)
 
-      src.start(roundStart, safeOffset, ROUND_TOTAL_SEC)
+      src.start(roundStart, safeOffset, ROUND_DURATION_SEC)
       scheduledSources.push(src)
 
-      // Subtle reveal chime right at 3.0s reveal mark
-      scheduleRevealChime(ctx, analyser, roundStart + ROUND_GUESS_SEC)
+      // Subtle glassy chime right at the 4.5s reveal mark
+      scheduleRevealChime(ctx, analyser, revealAt)
     })
 
     return baseTime
   }
 
   const getFrequencyLevels = (barCount: number, timeSec: number): number[] => {
-    const levels = new Array<number>(barCount).fill(0)
-    analyser.getByteFrequencyData(freqData)
-    let energy = 0
-    for (let i = 0; i < freqData.length; i++) energy += freqData[i]
-
-    if (energy > 24) {
-      const half = Math.ceil(barCount / 2)
-      for (let i = 0; i < barCount; i++) {
-        const dist = Math.abs(i - (barCount - 1) / 2) / Math.max(1, half)
-        const bin = Math.min(freqData.length - 1, Math.max(1, Math.floor(1 + dist * 24)))
-        const shaped = Math.pow(freqData[bin] / 255, 0.82) * (1 - dist * 0.24)
-        levels[i] = Math.max(0.12, Math.min(1, shaped * 1.15))
-      }
-      return levels
-    }
-
-    for (let i = 0; i < barCount; i++) {
-      const norm = i / Math.max(1, barCount - 1)
-      const cw = 1 - Math.abs(norm - 0.5) * 1.1
-      const w = Math.sin(timeSec * 8 + i * 0.65) * 0.5 + 0.5
-      levels[i] = Math.max(0.1, Math.min(0.85, (0.2 + w * 0.55) * Math.max(0.25, cw)))
-    }
-    return levels
+    return smoother.compute(barCount, timeSec, analyser, freqData, true, true)
   }
 
   const stop = () => {
