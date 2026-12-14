@@ -162,13 +162,130 @@ const DEFAULT_WIDTH = (node: WorkspaceNode) => {
 }
 
 const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
+  if (node.kind === 'root') return node.height || 68
+  if (node.kind === 'branch') return node.height || 58
+  if (node.kind === 'lyric-workspace') return node.height || 520
+  if (node.kind === 'weekly-branch') return node.height || 500
+  if (node.kind === 'settings-branch') return node.height || 480
+  if (!node.expanded) return 58
   if (node.height) return node.height
-  if (node.kind === 'root') return 68
-  if (node.kind === 'lyric-workspace') return 520
-  if (node.kind === 'weekly-branch') return 500
-  if (node.kind === 'settings-branch') return 480
-  if (node.kind === 'browser') return 400
-  return 52
+  if (node.kind === 'browser') return 420
+  if (node.kind === 'ai' || node.kind === 'ai-local') return 420
+  if (node.kind === 'radar') return 390
+  if (node.kind === 'markets') return 370
+  if (node.kind === 'warmer') return 340
+  return 320
+}
+
+// Cubic-bezier(0.22, 1, 0.36, 1) ease-out approximation for 60fps JS node+edge animation
+function easeOutExpoish(t: number): number {
+  if (t <= 0) return 0
+  if (t >= 1) return 1
+  return 1 - Math.pow(1 - t, 3.4)
+}
+
+function getBoxForCollision(
+  node: WorkspaceNode,
+  sizes: Record<string, NodeSize>,
+  anchorId: string,
+): { w: number; h: number } {
+  const w = DEFAULT_WIDTH(node)
+  const measured = sizes[node.id]
+  if (node.id === anchorId) {
+    // Use generous expanded box for the newly opened anchor card
+    const h = Math.max(DEFAULT_HEIGHT(node), measured && node.expanded ? measured.h : 0)
+    return { w, h }
+  }
+  if (!node.expanded && node.kind !== 'lyric-workspace' && node.kind !== 'weekly-branch' && node.kind !== 'settings-branch') {
+    const h = measured && measured.h > 30 && measured.h < 100 ? measured.h : DEFAULT_HEIGHT(node)
+    return { w, h }
+  }
+  return { w: measured?.w || w, h: measured?.h || DEFAULT_HEIGHT(node) }
+}
+
+function resolveNodeCollisions(
+  allNodes: WorkspaceNode[],
+  visibleIds: Set<string>,
+  anchorId: string,
+  sizes: Record<string, NodeSize>,
+  pad = 24,
+): WorkspaceNode[] {
+  const result = allNodes.map((n) => ({ ...n }))
+  const anchor = result.find((n) => n.id === anchorId)
+  if (!anchor) return result
+
+  const movable = result.filter((n) => visibleIds.has(n.id))
+  const boxMap = new Map<string, { w: number; h: number }>()
+  for (const n of movable) {
+    boxMap.set(n.id, getBoxForCollision(n, sizes, anchorId))
+  }
+
+  const anchorBox = boxMap.get(anchorId)!
+  const anchorCx = anchor.x + anchorBox.w / 2
+  const anchorCy = anchor.y + anchorBox.h / 2
+
+  for (let pass = 0; pass < 16; pass++) {
+    let movedAny = false
+
+    for (let i = 0; i < movable.length; i++) {
+      for (let j = i + 1; j < movable.length; j++) {
+        const a = movable[i]
+        const b = movable[j]
+        const ba = boxMap.get(a.id)!
+        const bb = boxMap.get(b.id)!
+
+        const penX = Math.min(a.x + ba.w + pad - b.x, b.x + bb.w + pad - a.x)
+        const penY = Math.min(a.y + ba.h + pad - b.y, b.y + bb.h + pad - a.y)
+        if (penX <= 0 || penY <= 0) continue
+
+        // Decide which node yields: anchor and root stay pinned; otherwise the one further from anchor yields
+        let mover = b
+        let fixed = a
+        let mb = bb
+        let fb = ba
+        if (b.id === anchorId || (b.kind === 'root' && a.id !== anchorId)) {
+          mover = a
+          fixed = b
+          mb = ba
+          fb = bb
+        } else if (a.id !== anchorId && a.kind !== 'root') {
+          const distA = Math.hypot(a.x + ba.w / 2 - anchorCx, a.y + ba.h / 2 - anchorCy)
+          const distB = Math.hypot(b.x + bb.w / 2 - anchorCx, b.y + bb.h / 2 - anchorCy)
+          if (distA > distB) {
+            mover = a
+            fixed = b
+            mb = ba
+            fb = bb
+          }
+        }
+
+        if (mover.id === anchorId || mover.kind === 'root') continue
+
+        const fCx = fixed.x + fb.w / 2
+        const fCy = fixed.y + fb.h / 2
+        const mCx = mover.x + mb.w / 2
+        const mCy = mover.y + mb.h / 2
+        const sameColumn = Math.abs(mCx - fCx) < (fb.w + mb.w) * 0.45
+
+        if (sameColumn || penY <= penX) {
+          const dirY = mCy >= fCy ? 1 : -1
+          mover.y = Math.round(
+            dirY > 0 ? fixed.y + fb.h + pad : fixed.y - mb.h - pad,
+          )
+        } else {
+          const dirX = mCx >= fCx ? 1 : -1
+          mover.x = Math.round(
+            dirX > 0 ? fixed.x + fb.w + pad : fixed.x - mb.w - pad,
+          )
+        }
+        movedAny = true
+      }
+    }
+
+    if (!movedAny) break
+  }
+
+  return result
 }
 
 function getAnchors(node: WorkspaceNode, size?: NodeSize): Record<Side, { x: number; y: number; nx: number; ny: number }> {
@@ -427,7 +544,58 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     return true
   }
 
-  const visibleNodes = nodes.filter(isNodeVisible)
+  const [animCoords, setAnimCoords] = useState<Record<string, { x: number; y: number }>>({})
+  const nodeAnimRef = useRef<number>(0)
+  const lastExpandedIdRef = useRef<string | null>(null)
+
+  const animateDisplacedNodes = (
+    beforeNodes: WorkspaceNode[],
+    afterNodes: WorkspaceNode[],
+    duration = 350,
+  ) => {
+    if (nodeAnimRef.current) cancelAnimationFrame(nodeAnimRef.current)
+    const beforeMap = new Map(beforeNodes.map((n) => [n.id, { x: n.x, y: n.y }]))
+    const pairs: Array<{ id: string; sx: number; sy: number; tx: number; ty: number }> = []
+    for (const n of afterNodes) {
+      const prev = beforeMap.get(n.id)
+      if (prev && (Math.abs(prev.x - n.x) > 1 || Math.abs(prev.y - n.y) > 1)) {
+        pairs.push({ id: n.id, sx: prev.x, sy: prev.y, tx: n.x, ty: n.y })
+      }
+    }
+    if (pairs.length === 0) return
+
+    const startTime = performance.now()
+    const step = (now: number) => {
+      const p = Math.min(1, (now - startTime) / duration)
+      const ease = easeOutExpoish(p)
+      if (p < 1) {
+        const next: Record<string, { x: number; y: number }> = {}
+        for (const item of pairs) {
+          next[item.id] = {
+            x: item.sx + (item.tx - item.sx) * ease,
+            y: item.sy + (item.ty - item.sy) * ease,
+          }
+        }
+        setAnimCoords(next)
+        nodeAnimRef.current = requestAnimationFrame(step)
+      } else {
+        setAnimCoords({})
+        nodeAnimRef.current = 0
+      }
+    }
+    nodeAnimRef.current = requestAnimationFrame(step)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (nodeAnimRef.current) cancelAnimationFrame(nodeAnimRef.current)
+    }
+  }, [])
+
+  const visibleNodes = nodes.filter(isNodeVisible).map((n) => {
+    const anim = animCoords[n.id]
+    return anim ? { ...n, x: anim.x, y: anim.y } : n
+  })
   const visibleIds = new Set(visibleNodes.map((n) => n.id))
 
   const computedEdges: ComputedEdge[] = []
@@ -683,10 +851,37 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   const toggleExpandNode = (id: string) => {
     if (dragStartRef.current.moved) return
     const cur = nodes.find((n) => n.id === id)
-    if (cur?.expanded) sound.playClose()
-    else sound.playExpand()
-    onNodesChange(nodes.map((n) => (n.id === id ? { ...n, expanded: !n.expanded } : n)))
+    if (!cur) return
+    const willExpand = !cur.expanded
+    if (willExpand) sound.playExpand()
+    else sound.playClose()
+
+    const toggled = nodes.map((n) => (n.id === id ? { ...n, expanded: willExpand } : n))
+    if (willExpand) {
+      lastExpandedIdRef.current = id
+      const resolved = resolveNodeCollisions(toggled, visibleIds, id, nodeSizes, 24)
+      animateDisplacedNodes(toggled, resolved, 350)
+      onNodesChange(resolved)
+    } else {
+      if (lastExpandedIdRef.current === id) lastExpandedIdRef.current = null
+      onNodesChange(toggled)
+    }
   }
+
+  // Follow-up collision pass if a newly expanded node renders taller than its initial estimate
+  useEffect(() => {
+    const id = lastExpandedIdRef.current
+    if (!id) return
+    const anchor = nodes.find((n) => n.id === id && n.expanded)
+    if (!anchor || !nodeSizes[id]) return
+    lastExpandedIdRef.current = null
+    const resolved = resolveNodeCollisions(nodes, visibleIds, id, nodeSizes, 24)
+    const changed = resolved.some((n, idx) => n.x !== nodes[idx].x || n.y !== nodes[idx].y)
+    if (changed) {
+      animateDisplacedNodes(nodes, resolved, 280)
+      onNodesChange(resolved)
+    }
+  }, [nodeSizes])
 
   const toggleChildrenCollapse = (e: React.MouseEvent, id: string) => {
     e.stopPropagation()

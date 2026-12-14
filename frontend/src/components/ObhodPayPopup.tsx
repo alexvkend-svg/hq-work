@@ -49,7 +49,15 @@ export const ObhodPayPopup: React.FC = () => {
           animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
           exit={{ opacity: 0, x: 36, scale: 0.95 }}
           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed bottom-36 right-4 z-40 w-[304px] rounded-2xl liquid-glass bg-[#0b0d12]/88 border border-white/[0.16] p-3.5 cursor-pointer select-none shadow-[0_24px_60px_rgba(0,0,0,0.68)] hover:border-white/30 transition-colors"
+          style={{
+            position: 'fixed',
+            right: '24px',
+            bottom: '164px',
+            left: 'auto',
+            zIndex: 9999,
+            maxWidth: 'calc(100vw - 48px)',
+          }}
+          className="w-[304px] rounded-2xl liquid-glass bg-[#0b0d12]/90 border border-white/[0.16] p-3.5 cursor-pointer select-none shadow-[0_24px_60px_rgba(0,0,0,0.68)] hover:border-white/30 transition-colors"
         >
           <div className="relative z-10 space-y-2.5">
             <div className="flex items-center justify-between gap-2">

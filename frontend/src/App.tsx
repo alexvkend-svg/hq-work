@@ -88,6 +88,56 @@ const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
 
 const STARTER_BRANCHES = ['content', 'orders', 'tools']
 
+const SINGLETON_KINDS = new Set<NodeKind>([
+  'root',
+  'markets',
+  'warmer',
+  'media',
+  'lyric',
+  'ai-local',
+  'vault',
+  'launcher',
+  'focus',
+  'uptime',
+])
+
+function deduplicateWorkspaceNodes(list: WorkspaceNode[]): WorkspaceNode[] {
+  const seenIds = new Set<string>()
+  const seenKeys = new Map<string, number>()
+  const out: WorkspaceNode[] = []
+
+  for (const node of list) {
+    if (!node || !node.id || seenIds.has(node.id)) continue
+    seenIds.add(node.id)
+
+    let dedupKey: string | null = null
+    if (node.kind === 'radar') {
+      dedupKey = `radar:${(node.countryFilter || 'KZ').toUpperCase()}`
+    } else if (SINGLETON_KINDS.has(node.kind)) {
+      dedupKey = `kind:${node.kind}`
+    }
+
+    if (dedupKey) {
+      const existingIdx = seenKeys.get(dedupKey)
+      if (existingIdx !== undefined) {
+        const existing = out[existingIdx]
+        // Prefer the node attached to a branch over an orphan duplicate
+        const existingHasBranch = existing.parentId?.startsWith('branch-')
+        const currentHasBranch = node.parentId?.startsWith('branch-')
+        if (!existingHasBranch && currentHasBranch) {
+          out[existingIdx] = node
+        }
+        continue
+      }
+      seenKeys.set(dedupKey, out.length)
+    }
+
+    out.push(node)
+  }
+
+  return out
+}
+
 function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
   // Remove deprecated nodes and stale closed lyric-workspace snapshots on startup
   const filtered = (raw || []).filter(
@@ -163,7 +213,7 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
     }
   }
 
-  return migrated
+  return deduplicateWorkspaceNodes(migrated)
 }
 
 function loadLocalSnapshot(userId: string): {
@@ -871,14 +921,18 @@ export const App: React.FC = () => {
   }
 
   const tidyWebTree = () => {
-    const root = nodes.find((n) => n.kind === 'root')
+    const deduped = deduplicateWorkspaceNodes(nodes)
+    const root = deduped.find((n) => n.kind === 'root')
     if (!root) return
+
     const rx = 520
     const ry = 320
-    const PILL_STEP_Y = 104 // ~52px pill height + 52px vertical gap (40-60px)
-    const BRANCH_GAP_Y = 72
+    const PILL_H = 58
+    const LEAF_GAP = 28
+    const STEP_Y = PILL_H + LEAF_GAP // height + 28px
+    const GROUP_GAP = 48 // strict 48px separation between branch groups
 
-    const updated = nodes.map((n) => {
+    const updated = deduped.map((n) => {
       const isSpecial =
         n.kind === 'root' ||
         n.kind === 'branch' ||
@@ -899,48 +953,83 @@ export const App: React.FC = () => {
       rNode.y = ry
     }
 
-    const topBranches = updated.filter((n) => n.parentId === root.id)
-    const leftBranchIds = new Set(['branch-content'])
-    const leftBranches = topBranches.filter((b) => leftBranchIds.has(b.id))
-    const rightBranches = topBranches.filter((b) => !leftBranchIds.has(b.id))
+    const regionOrder: Record<string, number> = { KZ: 0, RU: 1, BY: 2, GLOBAL: 3 }
+    const toolOrder: Record<string, number> = { ai: 0, markets: 1, 'ai-local': 2 }
 
-    const layoutSide = (branchList: typeof topBranches, side: 'left' | 'right') => {
-      if (branchList.length === 0) return { minY: ry, maxY: ry + 68 }
-      const spans = branchList.map((br) => {
-        const children = updated.filter((c) => c.parentId === br.id)
-        const h = Math.max(PILL_STEP_Y, children.length * PILL_STEP_Y)
-        return { br, children, h }
-      })
-      const totalH =
-        spans.reduce((acc, s) => acc + s.h, 0) + Math.max(0, spans.length - 1) * BRANCH_GAP_Y
-      let cursorY = ry + 34 - totalH / 2
-      let sideMinY = Infinity
-      let sideMaxY = -Infinity
-
-      for (const { br, children, h } of spans) {
-        const centerY = cursorY + h / 2
-        br.x = side === 'left' ? rx - 310 : rx + 320
-        br.y = Math.round(centerY - 26)
-        sideMinY = Math.min(sideMinY, br.y)
-        sideMaxY = Math.max(sideMaxY, br.y + 52)
-
-        const childStartY = centerY - ((children.length - 1) * PILL_STEP_Y) / 2 - 26
-        children.forEach((ch, idx) => {
-          ch.x = side === 'left' ? br.x - 295 : br.x + 265
-          ch.y = Math.round(childStartY + idx * PILL_STEP_Y)
-          sideMinY = Math.min(sideMinY, ch.y)
-          sideMaxY = Math.max(sideMaxY, ch.y + 52)
-        })
-
-        cursorY += h + BRANCH_GAP_Y
+    const getOrderedChildren = (br: WorkspaceNode): WorkspaceNode[] => {
+      const list = updated.filter((c) => c.parentId === br.id)
+      if (br.id === 'branch-orders') {
+        return [...list].sort(
+          (a, b) =>
+            (regionOrder[(a.countryFilter || 'KZ').toUpperCase()] ?? 99) -
+            (regionOrder[(b.countryFilter || 'KZ').toUpperCase()] ?? 99),
+        )
       }
-      return { minY: sideMinY, maxY: sideMaxY }
+      if (br.id === 'branch-tools') {
+        return [...list].sort(
+          (a, b) => (toolOrder[a.kind] ?? 50) - (toolOrder[b.kind] ?? 50),
+        )
+      }
+      return list
     }
 
-    const leftBounds = layoutSide(leftBranches, 'left')
-    const rightBounds = layoutSide(rightBranches, 'right')
+    const topBranches = updated.filter((n) => n.parentId === root.id && n.kind === 'branch')
+    const leftBranchIds = new Set(['branch-content'])
+    const leftBranches = topBranches.filter((b) => leftBranchIds.has(b.id))
+    const rightBranchPriority: Record<string, number> = { 'branch-orders': 0, 'branch-tools': 1 }
+    const rightBranches = topBranches
+      .filter((b) => !leftBranchIds.has(b.id))
+      .sort((a, b) => (rightBranchPriority[a.id] ?? 50) - (rightBranchPriority[b.id] ?? 50))
 
-    // Place orphan custom nodes neatly below the tree in a symmetric grid
+    // Single unified vertical cursor per side so branch groups can NEVER overlap
+    const layoutColumnSide = (branchList: WorkspaceNode[], side: 'left' | 'right') => {
+      if (branchList.length === 0) return { minY: ry, maxY: ry + 68 }
+
+      let currentY = 0
+      const positioned: WorkspaceNode[] = []
+      const branchX = side === 'left' ? rx - 300 : rx + 310
+      const leafX = side === 'left' ? branchX - 295 : branchX + 265
+
+      branchList.forEach((br, brIdx) => {
+        if (brIdx > 0) currentY += GROUP_GAP
+        const children = getOrderedChildren(br)
+        const groupTop = currentY
+
+        if (children.length === 0) {
+          br.x = branchX
+          br.y = currentY
+          positioned.push(br)
+          currentY += STEP_Y
+        } else {
+          children.forEach((ch) => {
+            ch.x = leafX
+            ch.y = currentY
+            positioned.push(ch)
+            currentY += STEP_Y
+          })
+          const groupBottom = currentY - LEAF_GAP
+          br.x = branchX
+          br.y = Math.round((groupTop + groupBottom) / 2 - PILL_H / 2)
+          positioned.push(br)
+        }
+      })
+
+      const totalH = Math.max(PILL_H, currentY - LEAF_GAP)
+      const shiftY = Math.round(ry + 34 - totalH / 2)
+      let minY = Infinity
+      let maxY = -Infinity
+      for (const n of positioned) {
+        n.y += shiftY
+        minY = Math.min(minY, n.y)
+        maxY = Math.max(maxY, n.y + PILL_H)
+      }
+      return { minY, maxY }
+    }
+
+    const leftBounds = layoutColumnSide(leftBranches, 'left')
+    const rightBounds = layoutColumnSide(rightBranches, 'right')
+
+    // Place orphan custom nodes neatly below the entire tree without overlaps
     const placed = new Set<string>([root.id, ...topBranches.map((b) => b.id)])
     topBranches.forEach((b) =>
       updated.filter((c) => c.parentId === b.id).forEach((c) => placed.add(c.id)),
@@ -954,20 +1043,20 @@ export const App: React.FC = () => {
     )
     const baseOrphanY = Math.max(ry + 150, leftBounds.maxY + 64, rightBounds.maxY + 64)
     const cols = Math.min(3, Math.max(1, orphans.length))
-    const colPitch = 282
+    const colPitch = 276
     orphans.forEach((n, idx) => {
       const col = idx % cols
       const row = Math.floor(idx / cols)
       const rowCols = Math.min(cols, orphans.length - row * cols)
       const startX = rx + 105 - ((rowCols - 1) * colPitch + 232) / 2
       n.x = Math.round(startX + col * colPitch)
-      n.y = Math.round(baseOrphanY + row * PILL_STEP_Y)
+      n.y = Math.round(baseOrphanY + row * STEP_Y)
     })
 
     sound.play('branchOpen')
     handleNodesChange(updated)
     setFocusRequest({ nodeId: '__fit__', ts: Date.now() })
-    showToast('Паутина выровнена и свёрнута в компактные плашки')
+    showToast('Паутина выровнена и очищена от дублей')
   }
 
   const handleQuickAction = async (action: string) => {

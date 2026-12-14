@@ -18,8 +18,8 @@ export const REGIONAL_RADAR_NODES: WorkspaceNode[] = [
     title: 'Заказы • Казахстан',
     subtitle: 'KZ · Онлайн',
     countryFilter: 'KZ',
-    x: 920,
-    y: -70,
+    x: 1095,
+    y: 44,
     expanded: false,
   },
   {
@@ -29,8 +29,8 @@ export const REGIONAL_RADAR_NODES: WorkspaceNode[] = [
     title: 'Заказы • Россия',
     subtitle: 'RU · Онлайн',
     countryFilter: 'RU',
-    x: 920,
-    y: 5,
+    x: 1095,
+    y: 130,
     expanded: false,
   },
   {
@@ -40,8 +40,8 @@ export const REGIONAL_RADAR_NODES: WorkspaceNode[] = [
     title: 'Заказы • Беларусь',
     subtitle: 'BY · Онлайн',
     countryFilter: 'BY',
-    x: 920,
-    y: 80,
+    x: 1095,
+    y: 216,
     expanded: false,
   },
   {
@@ -51,8 +51,8 @@ export const REGIONAL_RADAR_NODES: WorkspaceNode[] = [
     title: 'Заказы • Зарубеж',
     subtitle: 'Global · US / EU Remote',
     countryFilter: 'GLOBAL',
-    x: 920,
-    y: 155,
+    x: 1095,
+    y: 302,
     expanded: false,
   },
 ]
@@ -66,8 +66,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
       kind: 'root',
       title: 'OBHOD SPACE',
       subtitle: 'by OBHOD STUDIO',
-      x: 380,
-      y: 175,
+      x: 520,
+      y: 320,
       expanded: false,
     },
   ]
@@ -81,8 +81,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'branch',
         title: 'TikTok / Контент',
         subtitle: 'Warmer · Media · Studio',
-        x: 90,
-        y: 175,
+        x: 220,
+        y: 325,
         expanded: false,
       },
       {
@@ -91,8 +91,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'warmer',
         title: 'TikTok Warmer Pro',
         subtitle: 'Фоновый прогрев',
-        x: -180,
-        y: -35,
+        x: -75,
+        y: 196,
         expanded: false,
       },
       {
@@ -101,8 +101,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'media',
         title: 'Media Downloader',
         subtitle: 'TikTok No-WM · YT',
-        x: -180,
-        y: 75,
+        x: -75,
+        y: 282,
         expanded: false,
       },
       {
@@ -111,9 +111,9 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'lyric',
         title: 'iOS Lyric Studio',
         subtitle: 'Liquid Glass · 60fps',
-        x: -180,
-        y: 185,
-        expanded: true,
+        x: -75,
+        y: 368,
+        expanded: false,
       },
       {
         id: 'content-ideas',
@@ -121,8 +121,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'note',
         title: 'Идеи контента',
         subtitle: 'Заметки и треки',
-        x: 90,
-        y: 35,
+        x: -75,
+        y: 454,
         expanded: false,
         checklist: [{ id: '1', text: 'Сделать 3 ролика в iOS Lyric Studio', done: false }],
       },
@@ -138,15 +138,15 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'branch',
         title: 'Заказы',
         subtitle: 'KZ · RU · BY · Global',
-        x: 680,
-        y: 65,
+        x: 830,
+        y: 173,
         expanded: false,
       },
       ...REGIONAL_RADAR_NODES.map((n) => ({ ...n })),
     )
   }
 
-  // Branch 3: Инструменты + AI Workspace (Bottom-Right)
+  // Branch 3: Инструменты + AI Workspace (Bottom-Right, strictly below Orders + 48px)
   if (enabledModules.includes('tools')) {
     nodes.push(
       {
@@ -155,8 +155,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'branch',
         title: 'Инструменты',
         subtitle: 'AI · Markets',
-        x: 680,
-        y: 280,
+        x: 830,
+        y: 479,
         expanded: false,
       },
       {
@@ -165,8 +165,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'ai',
         title: 'AI Workspace',
         subtitle: 'Gemini · GPT · DeepSeek · Claude',
-        x: 920,
-        y: 220,
+        x: 1095,
+        y: 436,
         expanded: false,
         aiModelPreset: 'gemini',
         aiMessages: [],
@@ -177,8 +177,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         kind: 'markets',
         title: 'Markets & Converter',
         subtitle: 'Fiat · Crypto Live',
-        x: 920,
-        y: 345,
+        x: 1095,
+        y: 522,
         expanded: false,
       },
     )
