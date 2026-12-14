@@ -235,11 +235,81 @@ async def handle_approve(callback: CallbackQuery, bot: Bot, state: FSMContext) -
     await buyer_ctx.set_state(OrderFlow.waiting_tg_username)
     await buyer_ctx.update_data(order_id=order_id)
 
+    buyer_uname = order.get("buyer_username", "")
+    has_uname = buyer_uname.startswith("@")
+    confirm_kb = (
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=f"✅ Подтвердить ({buyer_uname})",
+                        callback_data=f"confirm_user:{order_id}",
+                    )
+                ]
+            ]
+        )
+        if has_uname
+        else None
+    )
+
     await bot.send_message(
         chat_id=order["buyer_chat_id"],
-        text="Оплата одобрена! Отправьте ваш @username в Telegram для получения подписки:",
+        text=(
+            f"Оплата одобрена! Подтвердите, на какой юз будет оформлена подписка "
+            f"(нажмите кнопку ниже или отправьте другой @username):"
+            if has_uname
+            else "Оплата одобрена! Подтвердите, на какой юз будет оформлена подписка — отправьте @username в Telegram:"
+        ),
+        reply_markup=confirm_kb,
     )
     await callback.answer("Одобрено")
+
+
+@router.callback_query(F.data.startswith("confirm_user:"))
+async def handle_confirm_existing_username(
+    callback: CallbackQuery, bot: Bot, state: FSMContext
+) -> None:
+    register_admin_if_matched(callback.from_user)
+    order_id = (callback.data or "").split(":", 1)[1]
+    order = store["orders"].get(order_id)
+    if not order:
+        await callback.answer("Заявка не найдена", show_alert=True)
+        return
+
+    tg_username = order.get("buyer_username", "")
+    buyer_id = order.get("buyer_id", 0)
+
+    for admin_id in get_admin_chat_ids():
+        try:
+            await bot.send_message(
+                chat_id=admin_id,
+                text=(
+                    f"👤 Покупатель по заявке #{order_id} (ID: {buyer_id}) "
+                    f"подтвердил юз для подписки: {tg_username}"
+                ),
+            )
+        except Exception as exc:
+            logger.warning("Failed to forward username to admin %s: %s", admin_id, exc)
+
+    buyer_key = StorageKey(
+        bot_id=bot.id,
+        chat_id=order["buyer_chat_id"],
+        user_id=buyer_id,
+    )
+    buyer_ctx = FSMContext(storage=state.storage, key=buyer_key)
+    await buyer_ctx.clear()
+
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+    await bot.send_message(
+        chat_id=order["buyer_chat_id"],
+        text=f"Спасибо! Подписка будет оформлена на {tg_username}. Данные переданы администраторам.",
+        reply_markup=main_keyboard(),
+    )
+    await callback.answer("Юз подтверждён")
 
 
 @router.callback_query(F.data.startswith("reject:"))
@@ -302,14 +372,17 @@ async def handle_buyer_username(message: Message, state: FSMContext, bot: Bot) -
                 chat_id=admin_id,
                 text=(
                     f"👤 Покупатель по заявке #{order_id} (ID: {buyer_id}) "
-                    f"отправил юз Telegram: {tg_username}"
+                    f"подтвердил юз для подписки: {tg_username}"
                 ),
             )
         except Exception as exc:
             logger.warning("Failed to forward username to admin %s: %s", admin_id, exc)
 
     await state.clear()
-    await message.answer("Спасибо! Ваш юз отправлен администраторам.", reply_markup=main_keyboard())
+    await message.answer(
+        f"Спасибо! Подписка будет оформлена на {tg_username}. Данные переданы администраторам.",
+        reply_markup=main_keyboard(),
+    )
 
 
 @router.message()
