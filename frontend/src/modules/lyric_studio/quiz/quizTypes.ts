@@ -39,6 +39,7 @@ export interface QuizConfig {
 }
 
 export const QUIZ_TG_STORAGE_KEY = 'obhod_quiz_tg_handle'
+export const QUIZ_STATE_STORAGE_KEY = 'obhod_music_quiz_state_v1'
 export const DEFAULT_TG_HANDLE = '@obhodpay'
 
 export const QUIZ_WIDTH = 1080
@@ -144,35 +145,35 @@ const SAMPLE_ROUND_TEMPLATES: Array<{
   {
     difficulty: 'ЛЕГКО',
     scenarioId: 'car',
-    options: ['Юра, прости', 'Травмай', 'Слишком влюблён'],
+    options: ['Ночной проспект', 'Неоновый дождь', 'Пульс города'],
     accents: ['#EC4899', '#6366F1', '#14B8A6'],
     correctIndex: 0,
   },
   {
     difficulty: 'СРЕДНЕ',
     scenarioId: 'metro',
-    options: ['Клубника', 'Поцелуй меня', 'Лето в городе'],
+    options: ['Последний поезд', 'Линия горизонта', 'Огни квартала'],
     accents: ['#3B82F6', '#8B5CF6', '#F43F5E'],
     correctIndex: 1,
   },
   {
     difficulty: 'СЛОЖНО',
     scenarioId: 'wall',
-    options: ['Не звони', 'Снова один', 'Ночной рейс'],
+    options: ['Тишина в зале', 'Белый шум', 'До рассвета'],
     accents: ['#10B981', '#F59E0B', '#A855F7'],
     correctIndex: 2,
   },
   {
     difficulty: 'СЛОЖНО',
     scenarioId: 'phone',
-    options: ['Дым над водой', 'Холодный ветер', 'Последний танец'],
+    options: ['Холодный ветер', 'Северный мост', 'Последний танец'],
     accents: ['#F97316', '#06B6D4', '#E11D48'],
     correctIndex: 0,
   },
   {
     difficulty: 'ХАРД',
     scenarioId: 'mall',
-    options: ['Зеркала', 'Осколки', 'Тишина в зале'],
+    options: ['Зеркала', 'Осколки ночи', 'Эхо улиц'],
     accents: ['#8B5CF6', '#22C55E', '#38BDF8'],
     correctIndex: 1,
   },
@@ -202,9 +203,103 @@ export function createSampleRound(index: number): QuizRound {
 export function createDefaultQuizConfig(): QuizConfig {
   return {
     topTitle: 'УГАДАЙ ТРЕК',
-    artistName: 'CUPSIZE',
+    artistName: '',
     subtitle: 'если его слышно...',
     telegramHandle: loadSavedTelegramHandle(),
     rounds: [createSampleRound(0), createSampleRound(1), createSampleRound(2)],
+  }
+}
+
+export interface PersistedQuizTrackSummary {
+  id: string
+  title: string
+  artist: string
+  genre?: string
+  coverUrl: string
+  proxyCoverUrl?: string
+  previewUrl: string
+  proxyPreviewUrl?: string
+  webpageUrl?: string
+  durationSec: number
+  source: string
+}
+
+export interface PersistedQuizState {
+  artistQuery: string
+  targetRoundCount: 3 | 4 | 5
+  activeRoundIdx: number
+  config: QuizConfig
+  foundTracks: PersistedQuizTrackSummary[]
+  selectedTrackIds: string[]
+}
+
+function stripTransientBlobUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  if (url.startsWith('blob:')) return null
+  return url
+}
+
+export function savePersistedQuizState(state: PersistedQuizState): void {
+  try {
+    const sanitizedRounds: QuizRound[] = state.config.rounds.map((r) => ({
+      ...r,
+      audioUrl: stripTransientBlobUrl(r.audioUrl),
+      roundCoverUrl: stripTransientBlobUrl(r.roundCoverUrl),
+      options: [
+        { ...r.options[0], coverUrl: stripTransientBlobUrl(r.options[0].coverUrl) },
+        { ...r.options[1], coverUrl: stripTransientBlobUrl(r.options[1].coverUrl) },
+        { ...r.options[2], coverUrl: stripTransientBlobUrl(r.options[2].coverUrl) },
+      ],
+    }))
+    const payload: PersistedQuizState = {
+      artistQuery: state.artistQuery,
+      targetRoundCount: state.targetRoundCount,
+      activeRoundIdx: state.activeRoundIdx,
+      config: {
+        ...state.config,
+        rounds: sanitizedRounds,
+      },
+      foundTracks: state.foundTracks.slice(0, 30),
+      selectedTrackIds: state.selectedTrackIds.slice(0, 10),
+    }
+    window.localStorage.setItem(QUIZ_STATE_STORAGE_KEY, JSON.stringify(payload))
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+export function loadPersistedQuizState(): PersistedQuizState | null {
+  try {
+    const raw = window.localStorage.getItem(QUIZ_STATE_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PersistedQuizState>
+    if (!parsed || !parsed.config || !Array.isArray(parsed.config.rounds) || parsed.config.rounds.length < MIN_QUIZ_ROUNDS) {
+      return null
+    }
+    const validRounds = parsed.config.rounds.slice(0, MAX_QUIZ_ROUNDS).filter(
+      (r) => r && Array.isArray(r.options) && r.options.length === 3,
+    )
+    if (validRounds.length < MIN_QUIZ_ROUNDS) return null
+
+    const cnt = parsed.targetRoundCount === 4 || parsed.targetRoundCount === 5 ? parsed.targetRoundCount : 3
+    return {
+      artistQuery: typeof parsed.artistQuery === 'string' ? parsed.artistQuery : '',
+      targetRoundCount: cnt,
+      activeRoundIdx: Math.max(0, Math.min(validRounds.length - 1, Number(parsed.activeRoundIdx) || 0)),
+      config: {
+        topTitle: typeof parsed.config.topTitle === 'string' ? parsed.config.topTitle : 'УГАДАЙ ТРЕК',
+        artistName: typeof parsed.config.artistName === 'string' ? parsed.config.artistName : '',
+        subtitle: typeof parsed.config.subtitle === 'string' ? parsed.config.subtitle : 'если его слышно...',
+        telegramHandle:
+          typeof parsed.config.telegramHandle === 'string' && parsed.config.telegramHandle.trim()
+            ? parsed.config.telegramHandle
+            : loadSavedTelegramHandle(),
+        rounds: validRounds,
+      },
+      foundTracks: Array.isArray(parsed.foundTracks) ? parsed.foundTracks : [],
+      selectedTrackIds: Array.isArray(parsed.selectedTrackIds) ? parsed.selectedTrackIds : [],
+    }
+  } catch {
+    return null
   }
 }

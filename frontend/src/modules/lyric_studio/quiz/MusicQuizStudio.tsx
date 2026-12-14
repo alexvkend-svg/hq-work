@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Eye,
   Film,
   ImagePlus,
   Loader2,
@@ -25,9 +26,11 @@ import {
 } from 'lucide-react'
 import { sound } from '../../../services/sound'
 import {
+  hasGenuineMp4Header,
   prepareArtistQuizRounds,
   QuizDiscographyTrack,
   searchArtistTracks,
+  transcodeQuizVideoToMp4,
 } from './quizApi'
 import {
   createExportAudioSession,
@@ -40,6 +43,7 @@ import {
   createSampleRound,
   getQuizTotalDurationSec,
   getScenarioMeta,
+  loadPersistedQuizState,
   MAX_QUIZ_ROUNDS,
   MIN_QUIZ_ROUNDS,
   normalizeTelegramHandle,
@@ -53,10 +57,12 @@ import {
   QuizScenarioId,
   ROUND_GUESS_SEC,
   ROUND_TOTAL_SEC,
+  savePersistedQuizState,
   saveTelegramHandle,
 } from './quizTypes'
 
 interface MusicQuizStudioProps {
+  isActive?: boolean
   onExportDone?: (filename: string) => void
 }
 
@@ -68,13 +74,13 @@ function fmtSecShort(sec: number): string {
 }
 
 function pickSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } {
+  // Prefer reliable WebM for MediaRecorder capture; backend ffmpeg transcodes to genuine H.264+AAC MP4.
   const candidates: Array<{ mimeType: string; ext: 'mp4' | 'webm' }> = [
-    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
-    { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
-    { mimeType: 'video/mp4', ext: 'mp4' },
     { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm' },
     { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm' },
     { mimeType: 'video/webm', ext: 'webm' },
+    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
+    { mimeType: 'video/mp4', ext: 'mp4' },
   ]
   if (typeof MediaRecorder === 'undefined') {
     return { mimeType: 'video/webm', ext: 'webm' }
@@ -89,20 +95,35 @@ function pickSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } 
   return { mimeType: '', ext: 'webm' }
 }
 
-export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }) => {
-  const [config, setConfig] = useState<QuizConfig>(() => createDefaultQuizConfig())
-  const [activeRoundIdx, setActiveRoundIdx] = useState(0)
+export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
+  isActive = true,
+  onExportDone,
+}) => {
+  const initialPersisted = useMemo(() => loadPersistedQuizState(), [])
+
+  const [config, setConfig] = useState<QuizConfig>(
+    () => initialPersisted?.config ?? createDefaultQuizConfig(),
+  )
+  const [activeRoundIdx, setActiveRoundIdx] = useState(
+    () => initialPersisted?.activeRoundIdx ?? 0,
+  )
   const [editingTg, setEditingTg] = useState(false)
   const [tgDraft, setTgDraft] = useState(() => config.telegramHandle)
 
-  // 1-Click Artist Auto-Generator state
-  const [artistQuery, setArtistQuery] = useState('CUPSIZE')
-  const [targetRoundCount, setTargetRoundCount] = useState<3 | 4 | 5>(3)
+  // 1-Click Artist Auto-Generator state (empty by default, persisted in localStorage)
+  const [artistQuery, setArtistQuery] = useState(() => initialPersisted?.artistQuery ?? '')
+  const [targetRoundCount, setTargetRoundCount] = useState<3 | 4 | 5>(
+    () => initialPersisted?.targetRoundCount ?? 3,
+  )
   const [autoBusy, setAutoBusy] = useState(false)
   const [autoStatus, setAutoStatus] = useState('')
   const [autoError, setAutoError] = useState('')
-  const [foundTracks, setFoundTracks] = useState<QuizDiscographyTrack[]>([])
-  const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([])
+  const [foundTracks, setFoundTracks] = useState<QuizDiscographyTrack[]>(
+    () => (initialPersisted?.foundTracks as QuizDiscographyTrack[] | undefined) ?? [],
+  )
+  const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>(
+    () => initialPersisted?.selectedTrackIds ?? [],
+  )
   const [showTracksPicker, setShowTracksPicker] = useState(false)
   const [previewingTrackId, setPreviewingTrackId] = useState<string | null>(null)
 
@@ -112,11 +133,17 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
   const [currentTimeSec, setCurrentTimeSec] = useState(1.15)
   const [auditioningRoundId, setAuditioningRoundId] = useState<string | null>(null)
 
-  // Export state
+  // Export & In-App Video Preview Modal state
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
   const [exportStatus, setExportStatus] = useState('')
-  const [exportResult, setExportResult] = useState<{ url: string; filename: string } | null>(null)
+  const [exportResult, setExportResult] = useState<{
+    url: string
+    filename: string
+    ext: 'mp4' | 'webm'
+    codecLabel: string
+  } | null>(null)
+  const [showVideoPreviewModal, setShowVideoPreviewModal] = useState(false)
   const [exportError, setExportError] = useState('')
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -167,6 +194,31 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
   useEffect(() => {
     assetStoreRef.current?.preloadConfig(config)
   }, [config])
+
+  // Persist complete quiz state to localStorage (`obhod_music_quiz_state_v1`)
+  useEffect(() => {
+    savePersistedQuizState({
+      artistQuery,
+      targetRoundCount,
+      activeRoundIdx,
+      config,
+      foundTracks,
+      selectedTrackIds,
+    })
+  }, [artistQuery, targetRoundCount, activeRoundIdx, config, foundTracks, selectedTrackIds])
+
+  // Pause live quiz audio cleanly when user switches to the Lyric Video tab (without unmounting!)
+  useEffect(() => {
+    if (!isActive) {
+      if (isPlayingRef.current) {
+        setIsPlaying(false)
+      }
+      setAuditioningRoundId(null)
+      setPreviewingTrackId(null)
+      lastAudioRoundKeyRef.current = ''
+      audioEngineRef.current?.stop()
+    }
+  }, [isActive])
 
   // Cleanup everything cleanly on unmount (no ghost audio or leaked blobs!)
   useEffect(() => {
@@ -428,7 +480,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
 
       if (!overrideSelected) {
         setAutoStatus(`Поиск треков «${term}» (iTunes / Deezer / YT)...`)
-        const searchRes = await searchArtistTracks(term, 15)
+        const searchRes = await searchArtistTracks(term, 25)
         if (!searchRes.tracks.length) {
           throw new Error(`По запросу «${term}» треки не найдены`)
         }
@@ -576,12 +628,14 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
     if (exporting) return
     setExportError('')
     setExportResult(null)
+    setShowVideoPreviewModal(false)
 
     if (isPlaying) {
       setIsPlaying(false)
       audioEngineRef.current?.stop()
     }
     setAuditioningRoundId(null)
+    setPreviewingTrackId(null)
 
     sound.playClick()
     setExporting(true)
@@ -630,7 +684,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
         ...audioSession.stream.getAudioTracks(),
       ])
 
-      const { mimeType, ext } = pickSupportedRecorderMime()
+      const { mimeType, ext: recExt } = pickSupportedRecorderMime()
       const recOpts: MediaRecorderOptions = {
         videoBitsPerSecond: 6_500_000,
         audioBitsPerSecond: 192_000,
@@ -646,7 +700,11 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
       const recordingDone = new Promise<Blob>((resolve, reject) => {
         if (!recorder) return reject(new Error('Recorder missing'))
         recorder.onstop = () => {
-          resolve(new Blob(chunks, { type: mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm') }))
+          resolve(
+            new Blob(chunks, {
+              type: mimeType || (recExt === 'mp4' ? 'video/mp4' : 'video/webm'),
+            }),
+          )
         }
         recorder.onerror = () => reject(new Error('Ошибка записи MediaRecorder'))
       })
@@ -689,7 +747,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
             previewCtx.drawImage(offscreen, 0, 0)
           }
 
-          setExportProgress(Math.min(99, Math.round((clampedT / totalSec) * 100)))
+          setExportProgress(Math.min(90, Math.round((clampedT / totalSec) * 90)))
 
           if (elapsedSec >= totalSec + 0.08) {
             resolve()
@@ -702,36 +760,49 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
 
       if (cancelled) return
 
-      setExportStatus('Финализация видеофайла...')
+      setExportStatus('Кодирование H.264 + AAC (.mp4)...')
+      setExportProgress(93)
       if (recorder.state !== 'inactive') {
         recorder.stop()
       }
-      const blob = await recordingDone
+      const recordedBlob = await recordingDone
       audioSession.stop()
       videoStream.getTracks().forEach((t) => t.stop())
 
       if (cancelled) return
 
-      const blobUrl = registerObjectUrl(URL.createObjectURL(blob))
+      // Pipe recorded stream to backend ffmpeg for genuine H.264 + AAC MP4 (fixes Windows 0xC00D36C4!)
+      let finalBlob: Blob = recordedBlob
+      let finalExt: 'mp4' | 'webm' = 'webm'
+      let codecLabel = 'WebM (локальный режим)'
+
+      const transcodedMp4 = await transcodeQuizVideoToMp4(recordedBlob)
+      if (cancelled) return
+
+      if (transcodedMp4) {
+        finalBlob = transcodedMp4
+        finalExt = 'mp4'
+        codecLabel = 'H.264 + AAC MP4'
+      } else {
+        // NEVER save WebM bytes with a fake .mp4 extension — verify real ftyp header!
+        const genuineMp4 = await hasGenuineMp4Header(recordedBlob)
+        finalExt = genuineMp4 ? 'mp4' : 'webm'
+        codecLabel = genuineMp4 ? 'Native MP4' : 'WebM (бэкенд оффлайн)'
+      }
+
+      const blobUrl = registerObjectUrl(URL.createObjectURL(finalBlob))
       const slug = (snapshotConfig.artistName || 'quiz')
         .toLowerCase()
         .replace(/[^a-z0-9а-яё_-]+/gi, '_')
         .slice(0, 24)
-      const filename = `obhod_quiz_${slug}_${Date.now().toString().slice(-4)}.${ext}`
+      const filename = `obhod_quiz_${slug || 'track'}_${Date.now().toString().slice(-4)}.${finalExt}`
 
       setExportProgress(100)
-      setExportStatus('Готово! 1080×1920 с DSP-аудио')
-      setExportResult({ url: blobUrl, filename })
+      setExportStatus(`Готово! 1080×1920 (${codecLabel})`)
+      setExportResult({ url: blobUrl, filename, ext: finalExt, codecLabel })
+      setShowVideoPreviewModal(true)
       sound.playSuccess()
       onExportDone?.(filename)
-
-      // Trigger automatic 1-click download
-      const a = document.createElement('a')
-      a.href = blobUrl
-      a.download = filename
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
     } catch (err) {
       audioSession?.stop()
       setExportError(err instanceof Error ? err.message : 'Ошибка экспорта видео')
@@ -760,23 +831,9 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
                 1-Click Авто-генератор квиза по артисту
               </span>
             </div>
-
-            <div className="flex items-center gap-1">
-              {(['CUPSIZE', 'мадкид', 'zhanulka', 'Baby Melo'] as const).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  disabled={autoBusy}
-                  onClick={() => {
-                    setArtistQuery(preset)
-                    void handleAutoGenerateQuiz(preset)
-                  }}
-                  className="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.13] border border-white/[0.08] text-[9.5px] text-zinc-300 hover:text-white transition-colors disabled:opacity-45"
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
+            <span className="text-[9.5px] font-mono-num text-zinc-500">
+              iTunes · Deezer · YT · RMS
+            </span>
           </div>
 
           <form
@@ -792,7 +849,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
                 data-testid="quiz-artist-search-input"
                 value={artistQuery}
                 onChange={(e) => setArtistQuery(e.target.value)}
-                placeholder="Артист (CUPSIZE, мадкид, zhanulka, Baby Melo...)"
+                placeholder="Введите имя артиста..."
                 className="w-full h-8 rounded-lg bg-[#111114] border border-white/[0.12] pl-8 pr-2.5 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
               />
             </div>
@@ -1047,7 +1104,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
               <input
                 value={config.artistName}
                 onChange={(e) => setConfig((prev) => ({ ...prev, artistName: e.target.value }))}
-                placeholder="CUPSIZE"
+                placeholder="Имя артиста..."
                 className="w-full h-7 rounded-lg bg-[#111114] border border-white/10 px-2 text-[11px] font-semibold text-white placeholder:text-zinc-600 focus:outline-none focus:border-white/25"
               />
             </label>
@@ -1574,14 +1631,28 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
         )}
 
         {exportResult && !exporting && (
-          <a
-            href={exportResult.url}
-            download={exportResult.filename}
-            className="h-7 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 text-[10.5px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0"
-          >
-            <Download className="w-3 h-3" />
-            <span className="truncate">Скачать {exportResult.filename}</span>
-          </a>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="quiz-open-preview-modal-btn"
+              onClick={() => {
+                sound.playClick()
+                setShowVideoPreviewModal(true)
+              }}
+              className="h-7 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-zinc-100 text-[10.5px] font-medium inline-flex items-center justify-center gap-1 shrink-0"
+            >
+              <Eye className="w-3 h-3" />
+              <span>Предпросмотр</span>
+            </button>
+            <a
+              href={exportResult.url}
+              download={exportResult.filename}
+              className="h-7 flex-1 min-w-0 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-200 text-[10.5px] font-medium inline-flex items-center justify-center gap-1"
+            >
+              <Download className="w-3 h-3 shrink-0" />
+              <span className="truncate">Скачать .{exportResult.ext}</span>
+            </a>
+          </div>
         )}
 
         {/* Primary 1080x1920 Video Export Button */}
@@ -1619,6 +1690,71 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({ onExportDone }
           )}
         </div>
       </div>
+
+      {/* In-App Rendered Video Preview Modal (<video controls playsInline>) */}
+      {showVideoPreviewModal && exportResult && (
+        <div
+          data-testid="quiz-video-preview-modal"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setShowVideoPreviewModal(false)}
+        >
+          <div
+            className="w-full max-w-[360px] max-h-[90vh] rounded-2xl bg-[#0D0D11] border border-white/15 shadow-2xl p-3 flex flex-col gap-2.5 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold text-white truncate">
+                  Готовое видео · 1080×1920
+                </div>
+                <div className="text-[10px] font-mono-num text-zinc-400 truncate">
+                  {exportResult.codecLabel} · {exportResult.filename}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVideoPreviewModal(false)}
+                className="h-7 w-7 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-zinc-300 hover:text-white flex items-center justify-center shrink-0"
+                title="Закрыть предпросмотр"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div
+              className="w-full flex items-center justify-center bg-black rounded-xl overflow-hidden border border-white/10"
+              style={{ maxHeight: '64vh' }}
+            >
+              <video
+                src={exportResult.url}
+                controls
+                playsInline
+                autoPlay
+                className="max-h-[64vh] w-auto rounded-xl bg-black"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <a
+                href={exportResult.url}
+                download={exportResult.filename}
+                data-testid="quiz-modal-download-btn"
+                className="h-8 flex-1 rounded-full bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Скачать .{exportResult.ext}</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setShowVideoPreviewModal(false)}
+                className="h-8 px-3.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-[11px] text-zinc-200 font-medium"
+              >
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

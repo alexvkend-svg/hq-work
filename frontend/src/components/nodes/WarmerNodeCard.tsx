@@ -352,8 +352,14 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
 
   const rawStatus = (state.status_label || 'IDLE').toUpperCase()
   const isTruthfullyRunning = state.running && state.cdp_connected && rawStatus === 'RUNNING'
+  const isWaitingLogin =
+    state.running &&
+    !isTruthfullyRunning &&
+    (rawStatus.includes('WAITING LOGIN') || rawStatus.includes('ОЖИДАНИЕ ВХОДА'))
   const isLaunchingOrWaiting =
-    state.running && !isTruthfullyRunning && (rawStatus === 'LAUNCHING BROWSER...' || rawStatus === 'WAITING LOGIN')
+    state.running &&
+    !isTruthfullyRunning &&
+    (isWaitingLogin || rawStatus.includes('LAUNCHING'))
   const adsSkipped = state.stats.ads_skipped ?? 0
   const activeModeLabel = state.connection_mode || bridgeHealth?.mode || 'CHROME'
 
@@ -362,6 +368,7 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
     : state.running
     ? state.status_label || 'LAUNCHING BROWSER...'
     : state.status_label || 'IDLE'
+  const compactHeaderStatus = isWaitingLogin ? 'ОЖИДАНИЕ ВХОДА' : statusText
 
   return (
     <div
@@ -371,7 +378,7 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
     >
       {/* Header Status Bar + Bridge Status Badge + Ads Badge + Controls */}
       <div className="flex items-center justify-between gap-2 bg-[#09090B] border border-white/[0.07] rounded-lg px-2.5 py-2">
-        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               isTruthfullyRunning
@@ -384,7 +391,8 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
             }`}
           />
           <span
-            className={`font-mono-num text-[10.5px] truncate ${
+            title={statusText}
+            className={`font-mono-num text-[10.5px] truncate max-w-[170px] ${
               isTruthfullyRunning
                 ? 'text-emerald-300'
                 : isLaunchingOrWaiting
@@ -392,7 +400,7 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
                 : 'text-zinc-300'
             }`}
           >
-            {statusText}
+            {compactHeaderStatus}
           </span>
 
           {bridgeOnline ? (
@@ -462,6 +470,24 @@ export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate 
           </motion.button>
         </div>
       </div>
+
+      {/* Full Untruncated Login-Wait Banner when TikTok account login is required */}
+      <AnimatePresence initial={false}>
+        {isWaitingLogin && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 32, mass: 0.8 }}
+            className="overflow-hidden"
+          >
+            <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-400/30 rounded-lg px-2.5 py-1.5 text-[10px] text-amber-200 leading-snug">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+              <span className="font-mono-num break-words">{statusText}</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Expandable 1-Click Local Bridge Helper Box (when Bridge is offline) */}
       <AnimatePresence initial={false}>

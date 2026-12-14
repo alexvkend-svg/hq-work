@@ -488,12 +488,26 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
         </div>
       </div>
 
-      {studioMode === 'quiz' ? (
-        <MusicQuizStudio onExportDone={onRenderDone} />
-      ) : (
-        <>
-          {/* Top Toolbar: Source · Search · Найти · MP3/WAV · 9:16/16:9 */}
-          <div className="flex flex-wrap items-center gap-1.5 relative shrink-0 pb-2 border-b border-white/[0.07]">
+      {/* Keep MusicQuizStudio mounted across tab switches so state, uploads, and rendered video NEVER reset */}
+      <div
+        className={
+          studioMode === 'quiz' ? 'flex-1 min-h-0 flex overflow-hidden' : 'hidden'
+        }
+        aria-hidden={studioMode !== 'quiz'}
+      >
+        <MusicQuizStudio isActive={studioMode === 'quiz'} onExportDone={onRenderDone} />
+      </div>
+
+      <div
+        className={
+          studioMode === 'lyric'
+            ? 'flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden'
+            : 'hidden'
+        }
+        aria-hidden={studioMode !== 'lyric'}
+      >
+        {/* Top Toolbar: Source · Search · Найти · MP3/WAV · 9:16/16:9 */}
+        <div className="flex flex-wrap items-center gap-1.5 relative shrink-0 pb-2 border-b border-white/[0.07]">
         <form onSubmit={handleSearch} className="flex-1 min-w-[260px] flex items-center gap-1.5">
           <select
             value={platform}
@@ -896,8 +910,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
           </button>
         </div>
       </div>
-        </>
-      )}
+      </div>
     </div>
   )
 }

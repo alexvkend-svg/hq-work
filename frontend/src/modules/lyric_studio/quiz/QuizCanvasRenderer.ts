@@ -1209,14 +1209,14 @@ export function renderQuizFrame(
   ctx.fillStyle = 'rgba(255, 255, 255, 0.90)'
   ctx.fillText((config.topTitle || 'УГАДАЙ ТРЕК').toUpperCase(), cx, 198)
 
-  // Artist Name ("CUPSIZE") with crisp metallic white-silver gradient
+  // Artist Name with crisp metallic white-silver gradient
   ctx.font = `900 76px ${FONT_STACK}`
   const artistGrad = ctx.createLinearGradient(cx - 260, 232, cx + 260, 310)
   artistGrad.addColorStop(0, '#FFFFFF')
   artistGrad.addColorStop(0.55, '#F4F4F5')
   artistGrad.addColorStop(1, rgbCss(lerpRgb([255, 255, 255], bgPalette.glow, 0.32)))
   ctx.fillStyle = artistGrad
-  ctx.fillText((config.artistName || 'CUPSIZE').toUpperCase(), cx, 274)
+  ctx.fillText((config.artistName || 'АРТИСТ').toUpperCase(), cx, 274)
 
   // Subtitle ("если его слышно...")
   ctx.font = `500 31px ${FONT_STACK}`
@@ -1327,7 +1327,7 @@ export function renderQuizFrame(
       idx,
       idx === activeRound.correctIndex,
       coverImg,
-      config.artistName || 'CUPSIZE',
+      config.artistName || 'АРТИСТ',
       cardStartX,
       cardStartY + idx * (cardH + cardGap),
       cardW,

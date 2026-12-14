@@ -6,7 +6,7 @@ import threading
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -50,6 +50,7 @@ from modules.lyric_studio.services.quiz_service import (
     proxy_remote_asset,
     resolve_cached_file,
     search_artist_tracks,
+    transcode_blob_to_mp4,
 )
 from modules.lyric_studio.services.render_service import get_render_status, start_render_job
 
@@ -425,3 +426,40 @@ def api_quiz_cache_file(filename: str) -> FileResponse:
         media_type=ctype or "application/octet-stream",
         headers=headers,
     )
+
+
+@quiz_router.post("/export-mp4")
+@router.post("/quiz/export-mp4")
+async def api_quiz_export_mp4(
+    request: Request,
+    file: Optional[UploadFile] = File(default=None),
+) -> Response:
+    try:
+        input_ext = "webm"
+        if file is not None:
+            raw_bytes = await file.read()
+            fname = (file.filename or "").lower()
+            if fname.endswith(".mp4"):
+                input_ext = "mp4"
+            elif fname.endswith(".mkv"):
+                input_ext = "mkv"
+        else:
+            raw_bytes = await request.body()
+            ctype = (request.headers.get("content-type") or "").lower()
+            if "mp4" in ctype:
+                input_ext = "mp4"
+
+        if not raw_bytes or len(raw_bytes) < 128:
+            raise HTTPException(status_code=400, detail="Empty or invalid recorded video payload")
+
+        mp4_bytes = transcode_blob_to_mp4(raw_bytes, input_ext=input_ext)
+        headers = dict(QUIZ_CORS_HEADERS)
+        headers["Content-Disposition"] = 'attachment; filename="obhod_quiz.mp4"'
+        headers["Cache-Control"] = "no-store"
+        return Response(content=mp4_bytes, media_type="video/mp4", headers=headers)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"MP4 transcode failed: {exc}")

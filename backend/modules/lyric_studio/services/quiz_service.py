@@ -7,6 +7,7 @@ import math
 import random
 import re
 import subprocess
+import tempfile
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -139,7 +140,7 @@ def _make_proxy_url(remote_url: str) -> str:
     return remote_url
 
 
-def _search_itunes(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+def _search_itunes(query: str, limit: int = 50) -> List[Dict[str, Any]]:
     encoded = urllib.parse.quote(query)
     url = f"https://itunes.apple.com/search?term={encoded}&entity=song&limit={limit}"
     data = _http_get_json(url, timeout=8.0)
@@ -159,6 +160,7 @@ def _search_itunes(query: str, limit: int = 25) -> List[Dict[str, Any]]:
                 "id": f"itunes_{item.get('trackId') or hashlib.md5((artist + title).encode()).hexdigest()[:10]}",
                 "title": title,
                 "artist": artist or query,
+                "genre": (item.get("primaryGenreName") or "").strip(),
                 "coverUrl": cover,
                 "previewUrl": preview,
                 "webpageUrl": item.get("trackViewUrl") or "",
@@ -169,7 +171,7 @@ def _search_itunes(query: str, limit: int = 25) -> List[Dict[str, Any]]:
     return out
 
 
-def _search_deezer(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+def _search_deezer(query: str, limit: int = 50) -> List[Dict[str, Any]]:
     encoded = urllib.parse.quote(query)
     url = f"https://api.deezer.com/search?q={encoded}&limit={limit}"
     data = _http_get_json(url, timeout=8.0)
@@ -195,6 +197,7 @@ def _search_deezer(query: str, limit: int = 25) -> List[Dict[str, Any]]:
                 "id": f"deezer_{item.get('id') or hashlib.md5((artist + title).encode()).hexdigest()[:10]}",
                 "title": title,
                 "artist": artist or query,
+                "genre": "",
                 "coverUrl": cover,
                 "previewUrl": preview,
                 "webpageUrl": item.get("link") or "",
@@ -298,12 +301,12 @@ def search_artist_tracks(query: str, limit: int = 15) -> Dict[str, Any]:
 
     norm_query = _normalize_text(clean_query)
 
-    # Query iTunes and Deezer concurrently for fast turnaround
+    # Query iTunes and Deezer concurrently with limit=50 for plenty of unique tracks
     itunes_res: List[Dict[str, Any]] = []
     deezer_res: List[Dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=2) as pool:
-        f_it = pool.submit(_search_itunes, clean_query, 25)
-        f_dz = pool.submit(_search_deezer, clean_query, 25)
+        f_it = pool.submit(_search_itunes, clean_query, 50)
+        f_dz = pool.submit(_search_deezer, clean_query, 50)
         itunes_res = f_it.result()
         deezer_res = f_dz.result()
 
@@ -359,7 +362,7 @@ def search_artist_tracks(query: str, limit: int = 15) -> Dict[str, Any]:
             canonical_artist = top_artist
 
     final_tracks: List[Dict[str, Any]] = []
-    for item in ranked[: max(5, min(limit, 30))]:
+    for item in ranked[: max(5, min(limit, 50))]:
         t = {k: v for k, v in item.items() if k != "_score"}
         t["proxyCoverUrl"] = _make_proxy_url(t.get("coverUrl") or "")
         t["proxyPreviewUrl"] = _make_proxy_url(t.get("previewUrl") or "")
@@ -571,6 +574,36 @@ def _cache_track_audio(track: Dict[str, Any]) -> Tuple[Optional[Path], Optional[
     return None, None
 
 
+def _fetch_related_genre_tracks(genre: str, exclude_titles: set[str], needed: int) -> List[Dict[str, Any]]:
+    """
+    Fetches additional unique distractors from a similar genre when an artist's own discography
+    has fewer than roundCount * 3 distinct tracks.
+    """
+    queries: List[str] = []
+    clean_genre = (genre or "").strip()
+    if clean_genre:
+        queries.append(clean_genre)
+    queries.extend(["russian pop", "russian rap", "indie rock", "hip-hop"])
+
+    extras: List[Dict[str, Any]] = []
+    seen = set(exclude_titles)
+    for q in queries:
+        if len(extras) >= needed:
+            break
+        hits = _search_itunes(q, limit=40)
+        if not hits:
+            hits = _search_deezer(q, limit=40)
+        for t in hits:
+            nt = _normalize_text(t.get("title") or "")
+            if not nt or nt in seen:
+                continue
+            seen.add(nt)
+            extras.append(t)
+            if len(extras) >= needed:
+                break
+    return extras
+
+
 def prepare_quiz_rounds(
     artist: str,
     round_count: int = 3,
@@ -578,65 +611,154 @@ def prepare_quiz_rounds(
     tracks: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     count = max(3, min(5, int(round_count or 3)))
+    required_total = count * 3
     clean_artist = (artist or "").strip()
 
-    pool_tracks: List[Dict[str, Any]] = list(tracks or [])
+    pool_tracks: List[Dict[str, Any]] = []
+    seen_pool_norms: set[str] = set()
+    for t in list(tracks or []):
+        nt = _normalize_text(t.get("title") or "")
+        if nt and nt not in seen_pool_norms:
+            seen_pool_norms.add(nt)
+            pool_tracks.append(t)
+
     canonical_artist = clean_artist
-    if len(pool_tracks) < count + 2:
-        search_res = search_artist_tracks(clean_artist, limit=20)
+    # Always ensure we have at least roundCount * 3 unique tracks in the pool
+    if len(pool_tracks) < required_total:
+        search_res = search_artist_tracks(clean_artist, limit=50)
         canonical_artist = search_res.get("artist") or clean_artist
-        # Merge any supplied tracks with search results
-        seen_norms = {_normalize_text(t.get("title") or "") for t in pool_tracks}
         for t in search_res.get("tracks", []):
             nt = _normalize_text(t.get("title") or "")
-            if nt and nt not in seen_norms:
-                seen_norms.add(nt)
+            if nt and nt not in seen_pool_norms:
+                seen_pool_norms.add(nt)
                 pool_tracks.append(t)
 
     if not pool_tracks:
         raise ValueError(f"Не удалось найти треки для артиста «{clean_artist}»")
 
-    # Build chosen winning tracks list
+    # Strict cross-round uniqueness registry (normalized titles AND track IDs)
+    used_track_keys: set[str] = set()
+    used_track_ids: set[str] = set()
+
+    def _is_used(t: Dict[str, Any]) -> bool:
+        nt = _normalize_text(t.get("title") or "")
+        tid = str(t.get("id") or "").strip()
+        if not nt or nt in used_track_keys:
+            return True
+        if tid and tid in used_track_ids:
+            return True
+        return False
+
+    def _mark_used(t: Dict[str, Any]) -> None:
+        nt = _normalize_text(t.get("title") or "")
+        tid = str(t.get("id") or "").strip()
+        if nt:
+            used_track_keys.add(nt)
+        if tid:
+            used_track_ids.add(tid)
+
+    # 1. Reserve `count` unique winning tracks first so NO winner can appear as a distractor
     winners: List[Dict[str, Any]] = []
-    winner_norms: set[str] = set()
 
     for t in list(selected_tracks or []):
-        nt = _normalize_text(t.get("title") or "")
-        if nt and nt not in winner_norms:
-            winner_norms.add(nt)
+        if not _is_used(t):
+            _mark_used(t)
             winners.append(t)
         if len(winners) >= count:
             break
 
-    # Fill remaining winners from top playable tracks
     if len(winners) < count:
         for t in pool_tracks:
             if not t.get("previewUrl") and t.get("source") != "youtube":
                 continue
-            nt = _normalize_text(t.get("title") or "")
-            if nt and nt not in winner_norms:
-                winner_norms.add(nt)
+            if not _is_used(t):
+                _mark_used(t)
                 winners.append(t)
             if len(winners) >= count:
                 break
 
     if len(winners) < count:
         for t in pool_tracks:
-            nt = _normalize_text(t.get("title") or "")
-            if nt and nt not in winner_norms:
-                winner_norms.add(nt)
+            if not _is_used(t):
+                _mark_used(t)
                 winners.append(t)
             if len(winners) >= count:
                 break
 
-    # Concurrently cache winner audio + cover art and distractor cover art
+    # 2. Gather strictly unique distractor pool (count * 2 distractors needed)
+    distractor_pool: List[Dict[str, Any]] = [t for t in pool_tracks if not _is_used(t)]
+    needed_distractors = count * 2
+
+    if len(distractor_pool) < needed_distractors:
+        detected_genre = next((t.get("genre") for t in winners if t.get("genre")), "") or next(
+            (t.get("genre") for t in pool_tracks if t.get("genre")), ""
+        )
+        exclude_set = set(used_track_keys) | {_normalize_text(t.get("title") or "") for t in distractor_pool}
+        related = _fetch_related_genre_tracks(
+            detected_genre,
+            exclude_set,
+            needed_distractors - len(distractor_pool) + 4,
+        )
+        for rt in related:
+            if not _is_used(rt):
+                distractor_pool.append(rt)
+
+    # Shuffle distractor pool deterministically and allocate 2 unique distractors per round
+    rng = random.Random(f"{canonical_artist}:{len(winners)}:{winners[0].get('title', '')}")
+    rng.shuffle(distractor_pool)
+
+    fallback_titles = [
+        "Ночной рейс",
+        "Тёмный свет",
+        "Последний кадр",
+        "Без тебя",
+        "Эхо улиц",
+        "Не звони",
+        "Холодный ветер",
+        "Огни квартала",
+        "Пустой вокзал",
+        "Северный мост",
+        "Белый шум",
+        "До рассвета",
+        "Тишина в зале",
+        "Линия горизонта",
+        "Зеркала",
+    ]
+    fb_cursor = 0
+
+    round_distractors: List[List[Dict[str, Any]]] = []
+    d_idx = 0
+    for idx, win in enumerate(winners):
+        pair: List[Dict[str, Any]] = []
+        while d_idx < len(distractor_pool) and len(pair) < 2:
+            cand = distractor_pool[d_idx]
+            d_idx += 1
+            if not _is_used(cand):
+                _mark_used(cand)
+                pair.append(cand)
+        while len(pair) < 2:
+            fb_title = fallback_titles[fb_cursor % len(fallback_titles)]
+            fb_cursor += 1
+            if _normalize_text(fb_title) in used_track_keys:
+                fb_title = f"{fb_title} #{fb_cursor}"
+            fb_obj = {
+                "id": f"fb_d_{idx}_{len(pair)}_{fb_cursor}",
+                "title": fb_title,
+                "coverUrl": "",
+            }
+            _mark_used(fb_obj)
+            pair.append(fb_obj)
+        round_distractors.append(pair)
+
+    # 3. Concurrently cache winner audio + cover art and chosen distractor cover art
     all_cover_urls: set[str] = set()
-    for t in pool_tracks[:20]:
-        if t.get("coverUrl"):
-            all_cover_urls.add(t["coverUrl"])
     for t in winners:
         if t.get("coverUrl"):
             all_cover_urls.add(t["coverUrl"])
+    for pair in round_distractors:
+        for d in pair:
+            if d.get("coverUrl"):
+                all_cover_urls.add(d["coverUrl"])
 
     cached_covers: Dict[str, str] = {}
     cached_audio_results: Dict[int, Tuple[Optional[str], float, float]] = {}
@@ -675,31 +797,9 @@ def prepare_quiz_rounds(
             return None
         return cached_covers.get(raw) or _make_proxy_url(raw)
 
-    # Assemble rounds with 2 real distractors from the same artist's discography
-    rng = random.Random(f"{canonical_artist}:{len(winners)}:{winners[0].get('title', '')}")
-    fallback_titles = ["Ночной рейс", "Тёмный свет", "Последний кадр", "Без тебя", "Эхо улиц", "Не звони"]
-
     rounds_out: List[Dict[str, Any]] = []
     for idx, win in enumerate(winners):
-        win_norm = _normalize_text(win.get("title") or "")
-        distractor_candidates = [
-            t for t in pool_tracks if _normalize_text(t.get("title") or "") != win_norm
-        ]
-        rng.shuffle(distractor_candidates)
-
-        distractors: List[Dict[str, Any]] = []
-        used_norms = {win_norm}
-        for cand in distractor_candidates:
-            cn = _normalize_text(cand.get("title") or "")
-            if cn and cn not in used_norms:
-                used_norms.add(cn)
-                distractors.append(cand)
-            if len(distractors) >= 2:
-                break
-
-        while len(distractors) < 2:
-            fb_title = fallback_titles[(idx * 2 + len(distractors)) % len(fallback_titles)]
-            distractors.append({"title": fb_title, "coverUrl": win.get("coverUrl") or ""})
+        distractors = round_distractors[idx]
 
         # Deterministic varied slot placement so correct answer isn't always option 0
         correct_slot = (idx * 2 + 1) % 3
@@ -746,6 +846,63 @@ def prepare_quiz_rounds(
         "rounds": rounds_out,
         "tracksCount": len(pool_tracks),
     }
+
+
+def transcode_blob_to_mp4(raw_bytes: bytes, input_ext: str = "webm") -> bytes:
+    """
+    Transcodes a recorded MediaRecorder video blob (WebM/MP4) into a 100% genuine,
+    Windows Media Player / QuickTime / Telegram / TikTok compatible H.264 + AAC MP4
+    with faststart moov atom.
+    """
+    if not raw_bytes or len(raw_bytes) < 128:
+        raise ValueError("Uploaded video payload is empty or too small")
+
+    safe_ext = re.sub(r"[^a-z0-9]", "", (input_ext or "webm").lower()) or "webm"
+    with tempfile.TemporaryDirectory(prefix="obhod_quiz_mp4_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        in_file = tmp_path / f"input.{safe_ext}"
+        out_file = tmp_path / "output.mp4"
+        in_file.write_bytes(raw_bytes)
+
+        cmd = [
+            FFMPEG_BIN,
+            "-y",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            str(in_file),
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-profile:v",
+            "high",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-movflags",
+            "+faststart",
+            str(out_file),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=180)
+        if proc.returncode != 0 or not out_file.exists() or out_file.stat().st_size < 256:
+            stderr_msg = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"ffmpeg MP4 transcode failed: {stderr_msg or proc.returncode}")
+
+        mp4_bytes = out_file.read_bytes()
+        if b"ftyp" not in mp4_bytes[:32]:
+            raise RuntimeError("Transcoded output does not contain valid MP4 ftyp header")
+        return mp4_bytes
 
 
 def resolve_cached_file(filename: str) -> Optional[Path]:

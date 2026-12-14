@@ -6,6 +6,7 @@ export interface QuizDiscographyTrack {
   id: string
   title: string
   artist: string
+  genre?: string
   coverUrl: string
   proxyCoverUrl?: string
   previewUrl: string
@@ -69,10 +70,59 @@ async function fetchWithTimeout(
 }
 
 /**
+ * Checks whether a Blob's binary header genuinely contains an ISO BMFF `ftyp` MP4 box.
+ * Guarantees we NEVER save WebM bytes under a fake `.mp4` filename.
+ */
+export async function hasGenuineMp4Header(blob: Blob): Promise<boolean> {
+  try {
+    const head = new Uint8Array(await blob.slice(0, 32).arrayBuffer())
+    for (let i = 0; i <= head.length - 4; i++) {
+      // ASCII 'f' 't' 'y' 'p'
+      if (head[i] === 0x66 && head[i + 1] === 0x74 && head[i + 2] === 0x79 && head[i + 3] === 0x70) {
+        return true
+      }
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Pipes recorded MediaRecorder video blob to backend ffmpeg (/api/music-quiz/export-mp4)
+ * to produce a 100% genuine standard H.264 + AAC MP4 playable on Windows Media Player,
+ * QuickTime, Telegram, TikTok, and Reels. Returns null if backend is offline.
+ */
+export async function transcodeQuizVideoToMp4(recordedBlob: Blob): Promise<Blob | null> {
+  try {
+    const ext = recordedBlob.type.includes('mp4') ? 'mp4' : 'webm'
+    const form = new FormData()
+    form.append('file', recordedBlob, `quiz_recording.${ext}`)
+
+    const res = await fetchWithTimeout(
+      `${ENGINE_BASE}/api/music-quiz/export-mp4`,
+      {
+        method: 'POST',
+        body: form,
+      },
+      120000,
+    )
+    if (!res.ok) return null
+
+    const mp4Buf = await res.arrayBuffer()
+    const mp4Blob = new Blob([mp4Buf], { type: 'video/mp4' })
+    const valid = await hasGenuineMp4Header(mp4Blob)
+    return valid ? mp4Blob : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Direct browser fallback to iTunes Search API when local OBHOD backend is offline.
  */
-async function searchItunesDirect(artist: string, limit = 15): Promise<SearchArtistResponse> {
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(artist)}&entity=song&limit=25`
+async function searchItunesDirect(artist: string, limit = 50): Promise<SearchArtistResponse> {
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(artist)}&entity=song&limit=50`
   const res = await fetchWithTimeout(url, undefined, 10000)
   if (!res.ok) {
     throw new Error(`iTunes API HTTP ${res.status}`)
@@ -82,6 +132,7 @@ async function searchItunesDirect(artist: string, limit = 15): Promise<SearchArt
       trackId?: number
       trackName?: string
       artistName?: string
+      primaryGenreName?: string
       artworkUrl100?: string
       artworkUrl60?: string
       previewUrl?: string
@@ -113,6 +164,7 @@ async function searchItunesDirect(artist: string, limit = 15): Promise<SearchArt
         id: `itunes_${item.trackId || key}`,
         title,
         artist: itemArtist,
+        genre: (item.primaryGenreName || '').trim(),
         coverUrl: upgradeItunesArtwork(item.artworkUrl100 || item.artworkUrl60 || ''),
         previewUrl: item.previewUrl || '',
         webpageUrl: item.trackViewUrl || '',
@@ -146,7 +198,7 @@ async function searchItunesDirect(artist: string, limit = 15): Promise<SearchArt
  */
 export async function searchArtistTracks(
   artist: string,
-  limit = 15,
+  limit = 25,
 ): Promise<SearchArtistResponse> {
   const clean = artist.trim()
   if (!clean) {
@@ -176,70 +228,136 @@ export async function searchArtistTracks(
     // Backend unavailable — seamlessly fall back to direct browser iTunes API
   }
 
-  return searchItunesDirect(clean, limit)
+  return searchItunesDirect(clean, Math.max(limit, 30))
 }
 
 const CLIENT_DIFFICULTIES: QuizDifficulty[] = ['ЛЕГКО', 'СРЕДНЕ', 'СЛОЖНО', 'СЛОЖНО', 'ХАРД']
 const CLIENT_SCENARIOS: QuizScenarioId[] = ['car', 'metro', 'wall', 'phone', 'mall']
 const CLIENT_ACCENTS = ['#EC4899', '#6366F1', '#14B8A6', '#3B82F6', '#8B5CF6', '#F43F5E', '#10B981', '#F59E0B']
+const CLIENT_FALLBACK_TITLES = [
+  'Ночной проспект',
+  'Тёмный свет',
+  'Последний кадр',
+  'Без тебя',
+  'Эхо улиц',
+  'Не звони',
+  'Холодный ветер',
+  'Огни квартала',
+  'Пустой вокзал',
+  'Северный мост',
+  'Белый шум',
+  'До рассвета',
+  'Тишина в зале',
+  'Линия горизонта',
+  'Зеркала',
+]
 
-function buildRoundsClientSide(
+/**
+ * Client-side fallback round builder guaranteeing strictly 3 distinct tracks per round
+ * with ZERO duplicates across ALL rounds (3 rounds = 9 unique tracks, 4 = 12, 5 = 15).
+ */
+async function buildRoundsClientSide(
   artist: string,
   roundCount: number,
   tracks: QuizDiscographyTrack[],
   selectedTracks?: QuizDiscographyTrack[],
-): PrepareRoundsResponse {
+): Promise<PrepareRoundsResponse> {
   const count = Math.max(3, Math.min(5, roundCount))
+  const usedTrackKeys = new Set<string>()
+  const usedTrackIds = new Set<string>()
+
+  const isUsed = (t: QuizDiscographyTrack): boolean => {
+    const k = normalizeTitleKey(t.title)
+    if (!k || usedTrackKeys.has(k)) return true
+    if (t.id && usedTrackIds.has(t.id)) return true
+    return false
+  }
+  const markUsed = (t: QuizDiscographyTrack): void => {
+    const k = normalizeTitleKey(t.title)
+    if (k) usedTrackKeys.add(k)
+    if (t.id) usedTrackIds.add(t.id)
+  }
+
+  // 1. Reserve `count` unique winners upfront so NO winner ever appears as a distractor
   const winners: QuizDiscographyTrack[] = []
-  const seen = new Set<string>()
-
   for (const t of selectedTracks || []) {
-    const k = normalizeTitleKey(t.title)
-    if (k && !seen.has(k)) {
-      seen.add(k)
+    if (!isUsed(t)) {
+      markUsed(t)
       winners.push(t)
     }
     if (winners.length >= count) break
+  }
+  for (const t of tracks) {
+    if (winners.length >= count) break
+    if (t.previewUrl && !isUsed(t)) {
+      markUsed(t)
+      winners.push(t)
+    }
+  }
+  for (const t of tracks) {
+    if (winners.length >= count) break
+    if (!isUsed(t)) {
+      markUsed(t)
+      winners.push(t)
+    }
   }
 
-  for (const t of tracks) {
-    if (winners.length >= count) break
-    const k = normalizeTitleKey(t.title)
-    if (k && !seen.has(k) && t.previewUrl) {
-      seen.add(k)
-      winners.push(t)
+  // 2. Build strictly unique distractor pool across all rounds
+  const distractorPool: QuizDiscographyTrack[] = tracks.filter((t) => !isUsed(t))
+  const neededDistractors = count * 2
+
+  if (distractorPool.length < neededDistractors) {
+    const detectedGenre =
+      winners.find((w) => w.genre)?.genre || tracks.find((t) => t.genre)?.genre || 'russian pop'
+    const relatedQueries = [detectedGenre, 'russian pop', 'hip-hop']
+    for (const rq of relatedQueries) {
+      if (distractorPool.length >= neededDistractors) break
+      try {
+        const extra = await searchItunesDirect(rq, 40)
+        for (const cand of extra.tracks) {
+          if (
+            !isUsed(cand) &&
+            !distractorPool.some((d) => normalizeTitleKey(d.title) === normalizeTitleKey(cand.title))
+          ) {
+            distractorPool.push(cand)
+          }
+          if (distractorPool.length >= neededDistractors + 4) break
+        }
+      } catch {
+        // ignore network errors on related genre fetch
+      }
     }
   }
-  for (const t of tracks) {
-    if (winners.length >= count) break
-    const k = normalizeTitleKey(t.title)
-    if (k && !seen.has(k)) {
-      seen.add(k)
-      winners.push(t)
-    }
-  }
+
+  let dCursor = 0
+  let fbCursor = 0
 
   const rounds: QuizRound[] = winners.map((win, idx) => {
-    const winKey = normalizeTitleKey(win.title)
-    const distractors = tracks.filter((t) => normalizeTitleKey(t.title) !== winKey).slice(idx, idx + 2)
-    while (distractors.length < 2) {
-      const extra = tracks.find(
-        (t) =>
-          normalizeTitleKey(t.title) !== winKey &&
-          !distractors.some((d) => normalizeTitleKey(d.title) === normalizeTitleKey(t.title)),
-      )
-      if (extra) distractors.push(extra)
-      else {
-        distractors.push({
-          id: `fb_${idx}_${distractors.length}`,
-          title: `Трек #${idx + distractors.length + 2}`,
-          artist,
-          coverUrl: win.coverUrl,
-          previewUrl: '',
-          durationSec: 30,
-          source: 'itunes',
-        })
+    const distractors: QuizDiscographyTrack[] = []
+    while (dCursor < distractorPool.length && distractors.length < 2) {
+      const cand = distractorPool[dCursor++]
+      if (!isUsed(cand)) {
+        markUsed(cand)
+        distractors.push(cand)
       }
+    }
+    while (distractors.length < 2) {
+      let title = CLIENT_FALLBACK_TITLES[fbCursor % CLIENT_FALLBACK_TITLES.length]
+      fbCursor++
+      if (usedTrackKeys.has(normalizeTitleKey(title))) {
+        title = `${title} #${fbCursor}`
+      }
+      const fb: QuizDiscographyTrack = {
+        id: `fb_${idx}_${distractors.length}_${fbCursor}`,
+        title,
+        artist,
+        coverUrl: '',
+        previewUrl: '',
+        durationSec: 30,
+        source: 'itunes',
+      }
+      markUsed(fb)
+      distractors.push(fb)
     }
 
     const correctSlot = ((idx * 2 + 1) % 3) as 0 | 1 | 2
@@ -248,7 +366,6 @@ function buildRoundsClientSide(
       distractors[1],
       win,
     ]
-    // Place winner at correctSlot
     if (correctSlot === 0) {
       ordered[0] = win
       ordered[1] = distractors[0]
@@ -298,8 +415,9 @@ function buildRoundsClientSide(
 
 /**
  * Prepares 3..5 ready-to-play quiz rounds via backend (/api/music-quiz/prepare-rounds:
- * caches high-res covers + audio previews, runs server RMS chorus hook detection, and generates
- * CORS-safe URLs), seamlessly falling back to client-side assembly if backend is offline.
+ * caches high-res covers + audio previews, runs server RMS chorus hook detection, guarantees
+ * strictly unique tracks across all rounds, and generates CORS-safe URLs), seamlessly falling
+ * back to client-side assembly if backend is offline.
  */
 export async function prepareArtistQuizRounds(params: {
   artist: string
@@ -355,8 +473,8 @@ export async function prepareArtistQuizRounds(params: {
 
   let pool = params.tracks || []
   let resolvedArtist = clean
-  if (pool.length < count) {
-    const search = await searchItunesDirect(clean, 15)
+  if (pool.length < count * 3) {
+    const search = await searchItunesDirect(clean, 50)
     pool = search.tracks
     resolvedArtist = search.artist || clean
   }
