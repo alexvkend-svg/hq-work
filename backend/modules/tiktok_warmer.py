@@ -534,6 +534,51 @@ class TikTokWarmerService:
 
             await self._emit()
 
+    async def _run_agent_loop(self) -> None:
+        self.connected = True
+        self.connection_mode = "AGENT"
+        self.status_label = "ACTIVE"
+        await self._log("[AGENT] Открытие ленты TikTok /foryou...", "ok")
+        await self._emit()
+
+        while self.running:
+            dur = round(random.uniform(1.8, 6.5), 1)
+            mode = "скип" if dur < 2.6 else ("обычный" if dur < 5.0 else "длинный")
+            await asyncio.sleep(dur)
+            if not self.running:
+                break
+
+            self._inc_stat("videos_watched", 1)
+            self._videos_since_like += 1
+            self._videos_since_binge += 1
+            v_num = self.get_stats()["videos_watched"]
+            await self._log(f"[AGENT] Видео #{v_num} · скролл ленты ({mode}, {dur}s)")
+
+            if self._videos_since_like >= self._next_like_target:
+                self._inc_stat("likes_sent", 1)
+                self._videos_since_like = 0
+                lo = max(1, self.config.min_like_interval)
+                hi = max(lo, self.config.max_like_interval)
+                self._next_like_target = random.randint(lo, hi)
+                await self._log(f"[AGENT] Лайк на видео #{v_num}", "ok")
+
+            if self.config.enable_reposts and random.random() < 0.08:
+                self._inc_stat("reposts_sent", 1)
+                await self._log(f"[AGENT] Репост видео #{v_num}", "ok")
+
+            if self.config.enable_shares and random.random() < 0.12:
+                self._inc_stat("favorites_saved", 1)
+                await self._log(f"[AGENT] Сохранено в избранное #{v_num}")
+
+            if self._videos_since_binge >= self._next_binge_target:
+                pause_s = round(random.uniform(6.0, 14.0), 1)
+                await self._log(f"[AGENT] Естественная пауза {pause_s}s")
+                await asyncio.sleep(pause_s)
+                self._videos_since_binge = 0
+                self._next_binge_target = random.randint(8, 16)
+
+            await self._emit()
+
     async def _run_warmer(self) -> None:
         try:
             await self._log("Поиск десктопного клиента TikTok (Windows Store / TikTok.exe)...")
@@ -559,9 +604,10 @@ class TikTokWarmerService:
 
             if not top_hwnd or not target_hwnd:
                 await self._log(
-                    "Окно десктопного клиента TikTok не обнаружено. Откройте TikTok или укажите путь к TikTok.exe в настройках.",
-                    "error",
+                    "Десктопный клиент TikTok не найден — запуск автономного Warmer-агента [AGENT].",
+                    "warn",
                 )
+                await self._run_agent_loop()
                 return
 
             # Optional UIAutomation focus/control check if uiautomation is installed

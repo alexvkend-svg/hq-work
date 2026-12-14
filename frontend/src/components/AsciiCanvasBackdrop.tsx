@@ -15,10 +15,12 @@ export type AsciiBackdropMode =
 interface AsciiCanvasBackdropProps {
   mode: AsciiBackdropMode
   pinned?: boolean
+  pan?: { x: number; y: number }
+  zoom?: number
 }
 
-// Strict character ramp (no '*') ordered by visual density
-const GLYPHS = ['.', ':', '-', '+', '=', '%', '#', '@'] as const
+// Currency & crypto glyphs ordered for financial/workspace visual rhythm
+const GLYPHS = ['$', '₽', '₸', '₿', '€', 'Ξ', '₮'] as const
 const ALPHA_LEVELS = 6
 const SCENES = ['money', 'space', 'mountains', 'city', 'eye', 'dna', 'canyon', 'flow'] as const
 type SceneKind = (typeof SCENES)[number] | 'off'
@@ -299,24 +301,29 @@ function buildGlyphAtlas(dpr: number): HTMLCanvasElement {
   if (!actx) return atlas
 
   actx.scale(dpr, dpr)
-  actx.font = '11px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace'
+  actx.font = '11px "JetBrains Mono", "Inter", "Segoe UI Symbol", system-ui, monospace'
   actx.textBaseline = 'top'
+  actx.textAlign = 'center'
 
   for (let a = 0; a < ALPHA_LEVELS; a++) {
-    const alpha = 0.04 + (a / (ALPHA_LEVELS - 1)) * 0.13
+    const alpha = 0.045 + (a / (ALPHA_LEVELS - 1)) * 0.135
     actx.fillStyle = `rgba(228, 228, 231, ${alpha.toFixed(3)})`
     for (let g = 0; g < GLYPHS.length; g++) {
-      actx.fillText(GLYPHS[g], g * CELL_W + 1, a * CELL_H + 2)
+      actx.fillText(GLYPHS[g], g * CELL_W + CELL_W / 2, a * CELL_H + 2)
     }
   }
   return atlas
 }
 
-export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.memo(({ mode, pinned = false }) => {
+export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.memo(({ mode, pinned = false, pan, zoom = 1 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const modeRef = useRef<AsciiBackdropMode>(mode)
   const pinnedRef = useRef<boolean>(pinned)
+  const panRef = useRef<{ x: number; y: number }>(pan || { x: 0, y: 0 })
+  const zoomRef = useRef<number>(zoom)
   pinnedRef.current = pinned
+  panRef.current = pan || { x: 0, y: 0 }
+  zoomRef.current = zoom
   const morphRef = useRef<{
     from: SceneKind
     to: SceneKind
@@ -431,13 +438,16 @@ export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.mem
       ctx.clearRect(0, 0, W, H)
 
       const swirlStrength = blend > 0 ? Math.sin(Math.PI * blend) * 0.055 : 0
+      const panShiftX = (-panRef.current.x / Math.max(1, W)) * 0.12
+      const panShiftY = (-panRef.current.y / Math.max(1, H)) * 0.12
+      const zoomScale = 0.92 + Math.min(1.4, Math.max(0.4, zoomRef.current)) * 0.08
 
       for (let r = 0; r < rows; r++) {
         const sy = r * CELL_H
-        const ny = r / rows
+        const ny = ((r / rows - 0.5) / zoomScale + 0.5 + panShiftY + 10) % 1
         for (let c = 0; c < cols; c++) {
           const sx = c * CELL_W
-          const nx = c / cols
+          const nx = ((c / cols - 0.5) / zoomScale + 0.5 + panShiftX + 10) % 1
 
           let density = 0
           if (blend > 0) {

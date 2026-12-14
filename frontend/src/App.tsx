@@ -19,6 +19,7 @@ import { AsciiEdgeEffect } from './components/AsciiEdgeEffect'
 import { AuthOnboarding, buildDefaultNodes } from './components/AuthOnboarding'
 import { NodeCanvas } from './components/NodeCanvas'
 import { CommandPalette } from './components/CommandPalette'
+import { ObhodPayPopup } from './components/ObhodPayPopup'
 import { GlassySidebar, SidebarAction } from './components/GlassySidebar'
 import { WeeklyReviewModal } from './components/WeeklyReviewModal'
 import { SettingsModal } from './components/SettingsModal'
@@ -811,9 +812,25 @@ export const App: React.FC = () => {
   const tidyWebTree = () => {
     const root = nodes.find((n) => n.kind === 'root')
     if (!root) return
-    const rx = 380
-    const ry = 200
-    const updated = nodes.map((n) => ({ ...n }))
+    const rx = 520
+    const ry = 320
+    const PILL_STEP_Y = 104 // ~52px pill height + 52px vertical gap (40-60px)
+    const BRANCH_GAP_Y = 72
+
+    const updated = nodes.map((n) => {
+      const isSpecial =
+        n.kind === 'root' ||
+        n.kind === 'branch' ||
+        n.kind === 'lyric-workspace' ||
+        n.kind === 'weekly-branch' ||
+        n.kind === 'settings-branch'
+      return {
+        ...n,
+        expanded: isSpecial ? n.expanded : false,
+        collapsedChildren: n.kind === 'root' || n.kind === 'branch' ? false : n.collapsedChildren,
+      }
+    })
+
     const byId = new Map(updated.map((n) => [n.id, n]))
     const rNode = byId.get(root.id)
     if (rNode) {
@@ -822,50 +839,74 @@ export const App: React.FC = () => {
     }
 
     const topBranches = updated.filter((n) => n.parentId === root.id)
-    // 4-directional radial tree layout (Left, Top-Right, Bottom-Right, Bottom)
-    const dirOffsets: Record<string, { bx: number; by: number; dirX: number; stepY: number }> = {
-      'branch-content': { bx: rx - 290, by: ry, dirX: -280, stepY: 112 },
-      'branch-orders': { bx: rx + 300, by: ry - 110, dirX: 250, stepY: 78 },
-      'branch-tools': { bx: rx + 300, by: ry + 115, dirX: 250, stepY: 115 },
-    }
+    const leftBranchIds = new Set(['branch-content'])
+    const leftBranches = topBranches.filter((b) => leftBranchIds.has(b.id))
+    const rightBranches = topBranches.filter((b) => !leftBranchIds.has(b.id))
 
-    let extraIdx = 0
-    for (const br of topBranches) {
-      const cfg = dirOffsets[br.id] || {
-        bx: rx + (extraIdx % 2 === 0 ? -240 : 240),
-        by: ry + 210 + Math.floor(extraIdx / 2) * 160,
-        dirX: extraIdx % 2 === 0 ? -260 : 260,
-        stepY: 110,
-      }
-      if (!dirOffsets[br.id]) extraIdx++
-      br.x = cfg.bx
-      br.y = cfg.by
-
-      const children = updated.filter((c) => c.parentId === br.id)
-      const heights = children.map((c) => (c.expanded ? (c.height || 340) + 28 : cfg.stepY))
-      const totalH = heights.reduce((a, b) => a + b, 0)
-      let curY = br.y - totalH / 2 + (heights[0] || 0) / 2
-      children.forEach((ch, i) => {
-        ch.x = br.x + cfg.dirX
-        ch.y = Math.round(curY)
-        const nextH = heights[i] / 2 + (heights[i + 1] ?? 0) / 2
-        curY += nextH
+    const layoutSide = (branchList: typeof topBranches, side: 'left' | 'right') => {
+      if (branchList.length === 0) return { minY: ry, maxY: ry + 68 }
+      const spans = branchList.map((br) => {
+        const children = updated.filter((c) => c.parentId === br.id)
+        const h = Math.max(PILL_STEP_Y, children.length * PILL_STEP_Y)
+        return { br, children, h }
       })
+      const totalH =
+        spans.reduce((acc, s) => acc + s.h, 0) + Math.max(0, spans.length - 1) * BRANCH_GAP_Y
+      let cursorY = ry + 34 - totalH / 2
+      let sideMinY = Infinity
+      let sideMaxY = -Infinity
+
+      for (const { br, children, h } of spans) {
+        const centerY = cursorY + h / 2
+        br.x = side === 'left' ? rx - 310 : rx + 320
+        br.y = Math.round(centerY - 26)
+        sideMinY = Math.min(sideMinY, br.y)
+        sideMaxY = Math.max(sideMaxY, br.y + 52)
+
+        const childStartY = centerY - ((children.length - 1) * PILL_STEP_Y) / 2 - 26
+        children.forEach((ch, idx) => {
+          ch.x = side === 'left' ? br.x - 295 : br.x + 265
+          ch.y = Math.round(childStartY + idx * PILL_STEP_Y)
+          sideMinY = Math.min(sideMinY, ch.y)
+          sideMaxY = Math.max(sideMaxY, ch.y + 52)
+        })
+
+        cursorY += h + BRANCH_GAP_Y
+      }
+      return { minY: sideMinY, maxY: sideMaxY }
     }
 
-    // Place orphan custom nodes neatly below root in a clean row
+    const leftBounds = layoutSide(leftBranches, 'left')
+    const rightBounds = layoutSide(rightBranches, 'right')
+
+    // Place orphan custom nodes neatly below the tree in a symmetric grid
     const placed = new Set<string>([root.id, ...topBranches.map((b) => b.id)])
-    topBranches.forEach((b) => updated.filter((c) => c.parentId === b.id).forEach((c) => placed.add(c.id)))
-    const orphans = updated.filter((n) => !placed.has(n.id) && n.kind !== 'lyric-workspace' && n.kind !== 'weekly-branch' && n.kind !== 'settings-branch')
+    topBranches.forEach((b) =>
+      updated.filter((c) => c.parentId === b.id).forEach((c) => placed.add(c.id)),
+    )
+    const orphans = updated.filter(
+      (n) =>
+        !placed.has(n.id) &&
+        n.kind !== 'lyric-workspace' &&
+        n.kind !== 'weekly-branch' &&
+        n.kind !== 'settings-branch',
+    )
+    const baseOrphanY = Math.max(ry + 150, leftBounds.maxY + 64, rightBounds.maxY + 64)
+    const cols = Math.min(3, Math.max(1, orphans.length))
+    const colPitch = 282
     orphans.forEach((n, idx) => {
-      n.x = rx - 140 + (idx % 3) * 260
-      n.y = ry + 170 + Math.floor(idx / 3) * 140
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      const rowCols = Math.min(cols, orphans.length - row * cols)
+      const startX = rx + 105 - ((rowCols - 1) * colPitch + 232) / 2
+      n.x = Math.round(startX + col * colPitch)
+      n.y = Math.round(baseOrphanY + row * PILL_STEP_Y)
     })
 
     sound.play('branchOpen')
     handleNodesChange(updated)
-    setFocusRequest({ nodeId: root.id, ts: Date.now() })
-    showToast('Паутина выровнена (4-сторонний Tree Layout)')
+    setFocusRequest({ nodeId: '__fit__', ts: Date.now() })
+    showToast('Паутина выровнена и свёрнута в компактные плашки')
   }
 
   const handleQuickAction = async (action: string) => {
@@ -1415,6 +1456,8 @@ export const App: React.FC = () => {
         onApply={handleApplyUpdate}
         onDismiss={() => setUpdateInfo(null)}
       />
+
+      <ObhodPayPopup />
 
       {confirmClearWeb && (
         <div

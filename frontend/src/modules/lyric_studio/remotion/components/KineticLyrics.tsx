@@ -144,8 +144,8 @@ export const KineticLyrics: React.FC<KineticLyricsProps> = ({
 
           const highlightColor = w.color || (w.highlight ? accent : secondaryAccent)
           const scaleX = shouldStretch && isActive ? 1 + wordProgress * 0.12 : 1
-          const scale = isStarted ? interpolate(pop, [0, 1], [0.9, isActive ? 1.07 : 1.0]) : 0.96
-          const translateY = isStarted ? interpolate(pop, [0, 1], [14, 0]) : 4
+          const scale = isStarted ? interpolate(pop, [0, 1], [0.92, isActive ? 1.08 : 1.0]) : 0.96
+          const translateY = isStarted ? interpolate(pop, [0, 1], [12, 0]) : 3
 
           return (
             <span
@@ -158,16 +158,17 @@ export const KineticLyrics: React.FC<KineticLyricsProps> = ({
                 // Readable upcoming words: rgba(255, 255, 255, 0.44) at full opacity 1!
                 color: !isStarted
                   ? 'rgba(255, 255, 255, 0.44)'
-                  : w.highlight
-                    ? highlightColor
-                    : '#FFFFFF',
-                textShadow:
-                  isStarted && (w.highlight || isActive)
-                    ? `0 0 24px ${highlightColor}66, 0 6px 20px rgba(0,0,0,0.55)`
-                    : '0 4px 14px rgba(0,0,0,0.38)',
+                  : isActive
+                  ? '#FFFFFF'
+                  : 'rgba(255, 255, 255, 0.92)',
+                textShadow: isActive
+                  ? `0 0 28px ${highlightColor}66, 0 4px 18px rgba(0, 0, 0, 0.45)`
+                  : isStarted
+                  ? '0 2px 10px rgba(0, 0, 0, 0.35)'
+                  : 'none',
                 transform: `translateY(${translateY}px) scale(${scale}) scaleX(${scaleX})`,
-                opacity: 1,
                 transformOrigin: 'center bottom',
+                transition: 'color 140ms ease-out',
               }}
             >
               {visibleText}

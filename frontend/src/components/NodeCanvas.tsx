@@ -150,14 +150,15 @@ function getMinBounds(node: WorkspaceNode): { minW: number; minH: number } {
 }
 
 const DEFAULT_WIDTH = (node: WorkspaceNode) => {
+  if (node.kind === 'root') return node.width || 210
+  if (node.kind === 'branch') return node.width || 200
+  if (node.kind === 'lyric-workspace') return node.width || 880
+  if (node.kind === 'weekly-branch') return node.width || 640
+  if (node.kind === 'settings-branch') return node.width || 500
+  if (!node.expanded) return 232
   if (node.width) return node.width
-  if (node.kind === 'root') return 210
-  if (node.kind === 'branch') return 200
-  if (node.kind === 'lyric-workspace') return 880
-  if (node.kind === 'weekly-branch') return 640
-  if (node.kind === 'settings-branch') return 500
   if (node.kind === 'browser') return 520
-  return node.expanded ? 344 : 232
+  return 344
 }
 
 const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
@@ -474,6 +475,42 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
   useEffect(() => {
     if (!focusRequest || !containerRef.current) return
+    const rect = containerRef.current.getBoundingClientRect()
+
+    if (focusRequest.nodeId === '__fit__') {
+      const targetNodes = visibleNodes.length > 0 ? visibleNodes : nodes
+      if (targetNodes.length === 0) return
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const n of targetNodes) {
+        const w = nodeSizes[n.id]?.w || DEFAULT_WIDTH(n)
+        const h = nodeSizes[n.id]?.h || DEFAULT_HEIGHT(n)
+        if (n.x < minX) minX = n.x
+        if (n.y < minY) minY = n.y
+        if (n.x + w > maxX) maxX = n.x + w
+        if (n.y + h > maxY) maxY = n.y + h
+      }
+      const graphW = Math.max(200, maxX - minX)
+      const graphH = Math.max(160, maxY - minY)
+      const pad = 110
+      const fitZoom = Math.min(
+        0.96,
+        Math.max(0.45, Math.min((rect.width - pad) / graphW, (rect.height - pad) / graphH)),
+      )
+      const cx = (minX + maxX) / 2
+      const cy = (minY + maxY) / 2
+      const targetPan = {
+        x: Math.round(rect.width / 2 - cx * fitZoom),
+        y: Math.round(rect.height / 2 - cy * fitZoom),
+      }
+      animateCameraTo(targetPan, fitZoom, 560)
+      return () => {
+        if (camAnimRef.current) cancelAnimationFrame(camAnimRef.current)
+      }
+    }
+
     const target = nodes.find((n) => n.id === focusRequest.nodeId)
     if (!target) return
 
@@ -481,7 +518,6 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
       prevViewportRef.current = { x: panRef.current.x, y: panRef.current.y, zoom: zoomRef.current }
     }
 
-    const rect = containerRef.current.getBoundingClientRect()
     const nw = DEFAULT_WIDTH(target)
     const nh = DEFAULT_HEIGHT(target)
     const startZoom = zoomRef.current
@@ -723,11 +759,14 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           : undefined
       }
     >
-      <AsciiCanvasBackdrop mode={asciiMode} pinned={asciiPinned} />
+      <AsciiCanvasBackdrop mode={asciiMode} pinned={asciiPinned} pan={pan} zoom={zoom} />
       <div
-        className="absolute z-10 top-0 left-0 origin-top-left"
+        className={`hq-canvas-world absolute z-10 top-0 left-0 origin-top-left ${
+          zoom < 0.85 ? 'hq-low-zoom' : ''
+        }`}
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          willChange: 'auto',
         }}
       >
         <svg className="overflow-visible absolute top-0 left-0" width="1" height="1">
@@ -782,7 +821,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 <path
                   pathLength={1}
                   strokeDasharray="1"
-                  style={{ animation: 'hq-draw-edge 260ms cubic-bezier(0.22, 1, 0.36, 1)' }}
+                  style={{ animation: 'hq-draw-edge 400ms cubic-bezier(0.22, 1, 0.36, 1) both' }}
                   d={edge.pathD}
                   fill="none"
                   stroke={strokeColor}
@@ -799,6 +838,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                         ? 'rgba(255, 255, 255, 0.85)'
                         : 'rgba(255, 255, 255, 0.42)'
                     }
+                    style={{ animation: 'hq-dot-fade 520ms ease-out both' }}
                     className="pointer-events-none"
                   >
                     <animateMotion dur="2.6s" repeatCount="indefinite" path={edge.pathD} />
@@ -964,13 +1004,12 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
               {/* Inner animated content wrapper (keeps outer node x/y transform 100% synced with SVG edges) */}
               <motion.div
-                initial={isRoot ? false : { opacity: 0, scale: 0.88 }}
+                initial={isRoot ? false : { opacity: 0, scale: 0.92 }}
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{
-                  type: 'spring',
-                  stiffness: 360,
-                  damping: 28,
-                  delay: isRoot ? 0 : 0.16 + Math.min(idx * 0.045, 0.24),
+                  duration: 0.35,
+                  ease: [0.22, 1, 0.36, 1],
+                  delay: isRoot ? 0 : 0.3 + Math.min(idx * 0.03, 0.16),
                 }}
                 className="flex flex-col flex-1 min-h-0"
               >

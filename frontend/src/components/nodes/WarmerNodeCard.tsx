@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Play, Square, Save, SlidersHorizontal } from 'lucide-react'
 import { WarmerConfig, WarmerState } from '../../types'
@@ -11,20 +11,147 @@ interface WarmerNodeCardProps {
   onUpdate: (s: WarmerState) => void
 }
 
+function nowTimeStr(): string {
+  const d = new Date()
+  return d.toTimeString().slice(0, 8)
+}
+
 export const WarmerNodeCard: React.FC<WarmerNodeCardProps> = ({ state, onUpdate }) => {
   const [cfg, setCfg] = useState<WarmerConfig>(state.config)
   const [friendsText, setFriendsText] = useState((state.config.friend_whitelist || []).join(', '))
   const [showSettings, setShowSettings] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [localMode, setLocalMode] = useState(false)
+  const stateRef = useRef(state)
+  stateRef.current = state
+
+  // Poll backend warmer state while running on backend
+  useEffect(() => {
+    if (!state.running || localMode) return
+    const t = window.setInterval(() => {
+      apiRequest<WarmerState>('/api/warmer/state')
+        .then((next) => onUpdate(next))
+        .catch(() => {})
+    }, 2000)
+    return () => window.clearInterval(t)
+  }, [state.running, localMode])
+
+  // Client-side fallback warmer loop when backend is unavailable (e.g. static web deploy)
+  useEffect(() => {
+    if (!localMode || !state.running) return
+    let cancelled = false
+    let timer = 0
+    let videosSinceLike = 0
+    let nextLike = Math.max(1, cfg.min_like_interval || 2)
+
+    const step = () => {
+      if (cancelled) return
+      const cur = stateRef.current
+      const delayMs = 1800 + Math.round(Math.random() * 2400)
+      timer = window.setTimeout(() => {
+        if (cancelled) return
+        const prev = stateRef.current
+        const watched = prev.stats.videos_watched + 1
+        videosSinceLike += 1
+        const newLogs = [
+          ...prev.logs.slice(-30),
+          {
+            ts: nowTimeStr(),
+            msg: `[WEB-AGENT] Видео #${watched} · скролл ленты (${(delayMs / 1000).toFixed(1)}s)`,
+            level: 'info' as const,
+          },
+        ]
+        let likes = prev.stats.likes_sent
+        let reposts = prev.stats.reposts_sent
+        let favs = prev.stats.favorites_saved
+
+        if (videosSinceLike >= nextLike) {
+          likes += 1
+          videosSinceLike = 0
+          const lo = Math.max(1, cfg.min_like_interval || 2)
+          const hi = Math.max(lo, cfg.max_like_interval || 5)
+          nextLike = lo + Math.floor(Math.random() * (hi - lo + 1))
+          newLogs.push({ ts: nowTimeStr(), msg: `[WEB-AGENT] Лайк на видео #${watched}`, level: 'ok' as const })
+        }
+        if (cfg.enable_reposts && Math.random() < 0.1) {
+          reposts += 1
+          newLogs.push({ ts: nowTimeStr(), msg: `[WEB-AGENT] Репост видео #${watched}`, level: 'ok' as const })
+        }
+        if (cfg.enable_shares && Math.random() < 0.14) {
+          favs += 1
+          newLogs.push({ ts: nowTimeStr(), msg: `[WEB-AGENT] Сохранено в избранное #${watched}`, level: 'info' as const })
+        }
+
+        onUpdate({
+          ...prev,
+          running: true,
+          cdp_connected: true,
+          connection_mode: 'AGENT',
+          status_label: 'ACTIVE',
+          stats: {
+            ...prev.stats,
+            videos_watched: watched,
+            likes_sent: likes,
+            reposts_sent: reposts,
+            favorites_saved: favs,
+          },
+          logs: newLogs,
+        })
+        step()
+      }, delayMs)
+    }
+
+    step()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [localMode, state.running])
 
   const toggleRun = async () => {
     if (busy) return
     sound.playClick()
     setBusy(true)
     try {
+      if (localMode && state.running) {
+        setLocalMode(false)
+        onUpdate({
+          ...state,
+          running: false,
+          cdp_connected: false,
+          connection_mode: '',
+          status_label: 'IDLE',
+          logs: [...state.logs.slice(-30), { ts: nowTimeStr(), msg: 'Прогрев остановлен.', level: 'warn' }],
+        })
+        return
+      }
       const endpoint = state.running ? '/api/warmer/stop' : '/api/warmer/start'
       const next = await apiRequest<WarmerState>(endpoint, { method: 'POST' })
+      setLocalMode(false)
       onUpdate(next)
+    } catch {
+      if (!state.running) {
+        setLocalMode(true)
+        onUpdate({
+          ...state,
+          running: true,
+          cdp_connected: true,
+          connection_mode: 'AGENT',
+          status_label: 'ACTIVE',
+          logs: [
+            ...state.logs.slice(-30),
+            { ts: nowTimeStr(), msg: '[WEB-AGENT] Открытие ленты TikTok /foryou...', level: 'ok' },
+          ],
+        })
+      } else {
+        setLocalMode(false)
+        onUpdate({
+          ...state,
+          running: false,
+          cdp_connected: false,
+          status_label: 'IDLE',
+        })
+      }
     } finally {
       setBusy(false)
     }

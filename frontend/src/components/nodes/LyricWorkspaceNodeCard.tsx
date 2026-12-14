@@ -17,7 +17,12 @@ import {
 import { api, RenderStatus, SearchTrackItem, TrackLoadedResponse } from '../../modules/lyric_studio/api'
 import { ScenarioEditor } from '../../modules/lyric_studio/components/ScenarioEditor'
 import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
-import { AspectRatio, Scenario } from '../../modules/lyric_studio/types/scenario'
+import { AspectRatio, LyricWord, Scenario } from '../../modules/lyric_studio/types/scenario'
+import {
+  autoAlignLyricsByEnergy,
+  buildWordsForLine,
+  groupLyricsIntoLines,
+} from '../../modules/lyric_studio/utils/lyricSync'
 import { WorkspaceNode } from '../../types'
 import { sound } from '../../services/sound'
 
@@ -89,11 +94,114 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
       .join('\n'),
   )
   const [renderJob, setRenderJob] = useState<RenderStatus | null>(null)
+  const [tapMode, setTapMode] = useState(false)
+  const [tapLineIdx, setTapLineIdx] = useState(0)
+  const [aligningEnergy, setAligningEnergy] = useState(false)
 
   const fps = scenario.fps || 30
   const durationInFrames = Math.max(90, Math.round(((scenario.durationMs || 22000) / 1000) * fps))
   const isVertical = scenario.aspectRatio === '9:16'
   const syncOffsetMs = scenario.theme.syncOffsetMs ?? 80
+  const lineGroups = React.useMemo(() => groupLyricsIntoLines(scenario.lyrics), [scenario.lyrics])
+
+  const handleAutoBeatAlign = async () => {
+    const text = editableLyrics.trim()
+    if (!text) return
+    sound.playClick()
+    setAligningEnergy(true)
+    try {
+      const res = await autoAlignLyricsByEnergy(
+        text,
+        scenario.track?.audioUrl,
+        (scenario.durationMs || 22000) / 1000,
+      )
+      if (res.words.length > 0) {
+        onScenarioChange({
+          ...scenario,
+          lyrics: res.words,
+          theme: { ...scenario.theme, bpm: res.bpmEstimate },
+        })
+        sound.playSuccess()
+        setStatusMsg(`Авто-тайминг: ${res.bpmEstimate} BPM (${res.method})`)
+      }
+    } finally {
+      setAligningEnergy(false)
+    }
+  }
+
+  const handleTapBeat = () => {
+    const rawLines = editableLyrics
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+    if (rawLines.length === 0) return
+
+    const player = playerRef.current
+    if (player && !player.isPlaying()) {
+      try {
+        player.play()
+      } catch {
+        // ignore
+      }
+    }
+    const frameNow = player ? player.getCurrentFrame() : 0
+    const nowMs = Math.max(0, Math.round((frameNow / fps) * 1000))
+    const idx = Math.min(tapLineIdx, rawLines.length - 1)
+    const totalMs = scenario.durationMs || 22000
+
+    // Ensure baseline line groups exist for all editable lines
+    const baseGroups = rawLines.map((lineText, i) => {
+      const existing = lineGroups.find((g) => g.lineIndex === i)
+      const fallbackStart = Math.round((i / rawLines.length) * totalMs)
+      const fallbackEnd = Math.round(((i + 1) / rawLines.length) * totalMs)
+      return {
+        lineIndex: i,
+        text: lineText,
+        startMs: existing ? existing.startMs : fallbackStart,
+        endMs: existing ? existing.endMs : fallbackEnd,
+      }
+    })
+
+    if (idx > 0) {
+      baseGroups[idx - 1].endMs = Math.max(baseGroups[idx - 1].startMs + 260, nowMs - 40)
+    }
+    baseGroups[idx].startMs = nowMs
+    const nextLineStart = baseGroups[idx + 1]?.startMs
+    baseGroups[idx].endMs =
+      nextLineStart && nextLineStart > nowMs + 320
+        ? nextLineStart - 40
+        : Math.min(totalMs, nowMs + 2200)
+
+    const rebuilt: LyricWord[] = []
+    for (const g of baseGroups) {
+      rebuilt.push(...buildWordsForLine(g.text, g.lineIndex, g.startMs, g.endMs))
+    }
+
+    sound.playClick()
+    onScenarioChange({ ...scenario, lyrics: rebuilt })
+    if (idx + 1 < rawLines.length) {
+      setTapLineIdx(idx + 1)
+      setStatusMsg(`Бит #${idx + 1}: ${(nowMs / 1000).toFixed(2)}s → жми Пробел для следующей`)
+    } else {
+      setTapMode(false)
+      setTapLineIdx(0)
+      sound.playSuccess()
+      setStatusMsg('Все строки отбиты по битам!')
+    }
+  }
+
+  useEffect(() => {
+    if (!tapMode || activeTab !== 'lyrics') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'TEXTAREA' || tag === 'INPUT') return
+      e.preventDefault()
+      handleTapBeat()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [tapMode, activeTab, tapLineIdx, editableLyrics, scenario, lineGroups])
 
   // Stop & detach any audio/video on unmount so ghost audio can never leak
   useEffect(() => {
@@ -495,34 +603,88 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
               <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono-num text-[10px] text-zinc-400">
-                    Сдвиг текста (мс): {syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs} мс
+                    Сдвиг текста: {syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs} мс
                   </span>
-                  <input
-                    type="range"
-                    min={-500}
-                    max={500}
-                    step={10}
-                    value={syncOffsetMs}
-                    onChange={(e) =>
-                      onScenarioChange({
-                        ...scenario,
-                        theme: { ...scenario.theme, syncOffsetMs: Number(e.target.value) },
-                      })
-                    }
-                    className="w-36 accent-zinc-100"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onScenarioChange({
+                          ...scenario,
+                          theme: { ...scenario.theme, syncOffsetMs: Math.max(-500, syncOffsetMs - 50) },
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-[#18181B] border border-white/10 font-mono-num text-[9.5px] text-zinc-300 hover:text-white"
+                    >
+                      -50ms
+                    </button>
+                    <input
+                      type="range"
+                      min={-500}
+                      max={500}
+                      step={10}
+                      value={syncOffsetMs}
+                      onChange={(e) =>
+                        onScenarioChange({
+                          ...scenario,
+                          theme: { ...scenario.theme, syncOffsetMs: Number(e.target.value) },
+                        })
+                      }
+                      className="w-28 accent-zinc-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onScenarioChange({
+                          ...scenario,
+                          theme: { ...scenario.theme, syncOffsetMs: Math.min(500, syncOffsetMs + 50) },
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-[#18181B] border border-white/10 font-mono-num text-[9.5px] text-zinc-300 hover:text-white"
+                    >
+                      +50ms
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   value={editableLyrics}
                   onChange={(e) => setEditableLyrics(e.target.value)}
-                  rows={5}
-                  placeholder="Очищенный текст песни (можно поправить и нажать «Пересинхронизировать»)..."
+                  rows={4}
+                  placeholder="Очищенный текст песни (каждая строка — отдельный блок)..."
                   className="w-full rounded-lg bg-[#111114] border border-white/10 p-2 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/25 resize-y"
                 />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono-num text-[9.5px] text-zinc-500">
-                    Слов в таймлайне: {scenario.lyrics.length}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={aligningEnergy || !editableLyrics.trim()}
+                      onClick={handleAutoBeatAlign}
+                      className="h-7 px-2.5 rounded-lg bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-zinc-200 text-[10.5px] font-medium inline-flex items-center gap-1 disabled:opacity-45"
+                    >
+                      {aligningEnergy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+                      <span>Авто-тайминг по битам</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!tapMode) {
+                          setTapMode(true)
+                          setTapLineIdx(0)
+                          handleTapBeat()
+                        } else {
+                          handleTapBeat()
+                        }
+                      }}
+                      className={`h-7 px-2.5 rounded-lg text-[10.5px] font-medium inline-flex items-center gap-1 border ${
+                        tapMode
+                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                          : 'bg-[#18181B] hover:bg-zinc-800 border-white/10 text-zinc-200'
+                      }`}
+                    >
+                      <span>{tapMode ? `Поймать бит (#${tapLineIdx + 1} · Space)` : 'Поймать бит (Space)'}</span>
+                    </button>
+                  </div>
+
                   <button
                     type="button"
                     disabled={pipelineBusy || !loadedTrack}
@@ -536,6 +698,32 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
                     <span>Пересинхронизировать</span>
                   </button>
                 </div>
+
+                {/* Interactive Line Timecode List */}
+                {lineGroups.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto space-y-1 pr-1 border-t border-white/[0.06] pt-2">
+                    {lineGroups.map((lg, i) => (
+                      <button
+                        key={lg.lineIndex}
+                        type="button"
+                        onClick={() => {
+                          setTapMode(true)
+                          setTapLineIdx(i)
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded text-left text-[10.5px] transition-colors ${
+                          tapMode && tapLineIdx === i
+                            ? 'bg-emerald-500/15 border border-emerald-400/35 text-white'
+                            : 'bg-[#111114] border border-white/[0.05] text-zinc-300 hover:border-white/15'
+                        }`}
+                      >
+                        <span className="truncate">{lg.text}</span>
+                        <span className="font-mono-num text-[9.5px] text-zinc-500 shrink-0">
+                          {(lg.startMs / 1000).toFixed(2)}s–{(lg.endMs / 1000).toFixed(2)}s
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <ScenarioEditor

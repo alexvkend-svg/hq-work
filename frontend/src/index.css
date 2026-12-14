@@ -5,10 +5,19 @@
 @keyframes hq-draw-edge {
   from {
     stroke-dashoffset: 1;
-    opacity: 0.2;
+    opacity: 0.15;
   }
   to {
     stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes hq-dot-fade {
+  0%, 75% {
+    opacity: 0;
+  }
+  100% {
     opacity: 1;
   }
 }
@@ -30,6 +39,23 @@ body,
   padding: 0;
   background-color: #09090B;
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+}
+
+.hq-canvas-world {
+  will-change: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+}
+
+.hq-low-zoom .liquid-glass,
+.hq-low-zoom [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(14, 16, 22, 0.92) !important;
 }
 
 .font-mono-num {
@@ -46,14 +72,15 @@ body,
 /* Apple iOS 26 / visionOS Authentic Liquid Glass */
 .liquid-glass {
   position: relative;
+  will-change: auto;
   background: linear-gradient(
     145deg,
     rgba(255, 255, 255, 0.14) 0%,
     rgba(255, 255, 255, 0.05) 45%,
     rgba(255, 255, 255, 0.02) 100%
   );
-  backdrop-filter: blur(36px) saturate(190%) brightness(1.08);
-  -webkit-backdrop-filter: blur(36px) saturate(190%) brightness(1.08);
+  backdrop-filter: blur(22px) saturate(175%) brightness(1.06);
+  -webkit-backdrop-filter: blur(22px) saturate(175%) brightness(1.06);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
     inset 0 1px 1px rgba(255, 255, 255, 0.42),
