@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
+import { AnimatePresence, motion } from 'framer-motion'
 import {
   Radar,
   Flame,
@@ -171,17 +171,36 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.height) return node.height
   if (node.kind === 'browser') return 420
   if (node.kind === 'ai' || node.kind === 'ai-local') return 420
-  if (node.kind === 'radar') return 390
+  if (node.kind === 'radar') return 330
+  if (node.kind === 'lyric') return 215
   if (node.kind === 'markets') return 370
   if (node.kind === 'warmer') return 340
-  return 320
+  return 300
 }
 
-// Cubic-bezier(0.22, 1, 0.36, 1) ease-out approximation for 60fps JS node+edge animation
-function easeOutExpoish(t: number): number {
+const COLLISION_PAD = 28
+
+// Exact cubic-bezier(0.22, 1, 0.36, 1) ease-out for 60fps JS node+edge animation
+function easeOutCubicBezier(t: number): number {
   if (t <= 0) return 0
   if (t >= 1) return 1
-  return 1 - Math.pow(1 - t, 3.4)
+  const p1x = 0.22
+  const p1y = 1
+  const p2x = 0.36
+  const p2y = 1
+  const sampleX = (u: number) =>
+    (((1 - 3 * p2x + 3 * p1x) * u + (3 * p2x - 6 * p1x)) * u + 3 * p1x) * u
+  const sampleY = (u: number) =>
+    (((1 - 3 * p2y + 3 * p1y) * u + (3 * p2y - 6 * p1y)) * u + 3 * p1y) * u
+  let lo = 0
+  let hi = 1
+  let u = t
+  for (let i = 0; i < 12; i++) {
+    u = (lo + hi) * 0.5
+    if (sampleX(u) < t) lo = u
+    else hi = u
+  }
+  return sampleY(u)
 }
 
 function getBoxForCollision(
@@ -189,18 +208,29 @@ function getBoxForCollision(
   sizes: Record<string, NodeSize>,
   anchorId: string,
 ): { w: number; h: number } {
-  const w = DEFAULT_WIDTH(node)
+  const isSpecialBranch =
+    node.kind === 'lyric-workspace' ||
+    node.kind === 'weekly-branch' ||
+    node.kind === 'settings-branch'
   const measured = sizes[node.id]
+
   if (node.id === anchorId) {
-    // Use generous expanded box for the newly opened anchor card
+    const w = Math.max(DEFAULT_WIDTH(node), measured && node.expanded ? measured.w : 0)
     const h = Math.max(DEFAULT_HEIGHT(node), measured && node.expanded ? measured.h : 0)
     return { w, h }
   }
-  if (!node.expanded && node.kind !== 'lyric-workspace' && node.kind !== 'weekly-branch' && node.kind !== 'settings-branch') {
-    const h = measured && measured.h > 30 && measured.h < 100 ? measured.h : DEFAULT_HEIGHT(node)
+
+  if (!node.expanded && !isSpecialBranch) {
+    const w = DEFAULT_WIDTH(node)
+    const h =
+      measured && measured.h >= 36 && measured.h <= 110 ? measured.h : DEFAULT_HEIGHT(node)
     return { w, h }
   }
-  return { w: measured?.w || w, h: measured?.h || DEFAULT_HEIGHT(node) }
+
+  return {
+    w: measured && measured.w > 120 ? measured.w : DEFAULT_WIDTH(node),
+    h: measured && measured.h > 100 ? measured.h : DEFAULT_HEIGHT(node),
+  }
 }
 
 function resolveNodeCollisions(
@@ -208,7 +238,7 @@ function resolveNodeCollisions(
   visibleIds: Set<string>,
   anchorId: string,
   sizes: Record<string, NodeSize>,
-  pad = 24,
+  pad = COLLISION_PAD,
 ): WorkspaceNode[] {
   const result = allNodes.map((n) => ({ ...n }))
   const anchor = result.find((n) => n.id === anchorId)
@@ -221,10 +251,92 @@ function resolveNodeCollisions(
   }
 
   const anchorBox = boxMap.get(anchorId)!
+  const anchorLeft = anchor.x
+  const anchorRight = anchor.x + anchorBox.w
   const anchorCx = anchor.x + anchorBox.w / 2
-  const anchorCy = anchor.y + anchorBox.h / 2
+  const anchorHeaderCy = anchor.y + Math.min(anchorBox.h, 58) / 2
 
-  for (let pass = 0; pass < 16; pass++) {
+  // Phase 1: Identify same-column nodes and cascade strictly vertically (ZERO horizontal drift!)
+  const sameColumnIds = new Set<string>([anchorId])
+  const sameColumnOthers: WorkspaceNode[] = []
+  for (const n of movable) {
+    if (n.id === anchorId || n.kind === 'root') continue
+    const nb = boxMap.get(n.id)!
+    const horizAligned = Math.abs(n.x - anchor.x) < 120
+    const sameBranchAndOverlappingX =
+      Boolean(anchor.parentId && anchor.parentId !== 'root' && n.parentId === anchor.parentId) &&
+      n.x < anchorRight + pad &&
+      n.x + nb.w > anchorLeft - pad
+    if (horizAligned || sameBranchAndOverlappingX) {
+      sameColumnIds.add(n.id)
+      sameColumnOthers.push(n)
+    }
+  }
+
+  // Split by header vertical order relative to anchor (anchor expands downward from anchor.y)
+  const above: WorkspaceNode[] = []
+  const below: WorkspaceNode[] = []
+  for (const n of sameColumnOthers) {
+    const nb = boxMap.get(n.id)!
+    const nCy = n.y + nb.h / 2
+    if (n.y < anchor.y || (n.y === anchor.y && nCy < anchorHeaderCy)) {
+      above.push(n)
+    } else {
+      below.push(n)
+    }
+  }
+
+  // Sort above bottom-to-top (closest to anchor first), below top-to-bottom (closest to anchor first)
+  above.sort((a, b) => b.y - a.y)
+  below.sort((a, b) => a.y - b.y)
+
+  const enforceColumnCascade = () => {
+    let ceilingY = anchor.y - pad
+    for (const n of above) {
+      const nb = boxMap.get(n.id)!
+      if (n.y + nb.h > ceilingY) {
+        n.y = Math.round(ceilingY - nb.h)
+      }
+      ceilingY = n.y - pad
+    }
+
+    let floorY = anchor.y + anchorBox.h + pad
+    for (const n of below) {
+      const nb = boxMap.get(n.id)!
+      if (n.y < floorY) {
+        n.y = Math.round(floorY)
+      }
+      floorY = n.y + nb.h + pad
+    }
+  }
+
+  enforceColumnCascade()
+
+  // Helper to check if placing `node` at (nx, ny) would collide with any pinned node (anchor or root)
+  const pinnedNodes = movable.filter((n) => n.id === anchorId || n.kind === 'root')
+  const wouldCollideWithPinned = (node: WorkspaceNode, nx: number, ny: number): boolean => {
+    const nb = boxMap.get(node.id)!
+    for (const pin of pinnedNodes) {
+      if (pin.id === node.id) continue
+      const pb = boxMap.get(pin.id)!
+      const ox = Math.min(nx + nb.w + pad - pin.x, pin.x + pb.w + pad - nx)
+      const oy = Math.min(ny + nb.h + pad - pin.y, pin.y + pb.h + pad - ny)
+      if (ox > 0 && oy > 0) return true
+    }
+    return false
+  }
+
+  // Phase 2: Clean multi-pass outward AABB push for remaining cross-column overlaps
+  // Keeps anchor & root fixed, and never drifts same-column nodes horizontally.
+  const anchorCy = anchor.y + anchorBox.h / 2
+  const getPriority = (n: WorkspaceNode, box: { w: number; h: number }) => {
+    if (n.id === anchorId) return -3
+    if (n.kind === 'root') return -2
+    if (sameColumnIds.has(n.id)) return -1
+    return Math.hypot(n.x + box.w / 2 - anchorCx, n.y + box.h / 2 - anchorCy)
+  }
+
+  for (let pass = 0; pass < 20; pass++) {
     let movedAny = false
 
     for (let i = 0; i < movable.length; i++) {
@@ -238,25 +350,15 @@ function resolveNodeCollisions(
         const penY = Math.min(a.y + ba.h + pad - b.y, b.y + bb.h + pad - a.y)
         if (penX <= 0 || penY <= 0) continue
 
-        // Decide which node yields: anchor and root stay pinned; otherwise the one further from anchor yields
-        let mover = b
         let fixed = a
-        let mb = bb
+        let mover = b
         let fb = ba
-        if (b.id === anchorId || (b.kind === 'root' && a.id !== anchorId)) {
-          mover = a
+        let mb = bb
+        if (getPriority(b, bb) < getPriority(a, ba)) {
           fixed = b
-          mb = ba
+          mover = a
           fb = bb
-        } else if (a.id !== anchorId && a.kind !== 'root') {
-          const distA = Math.hypot(a.x + ba.w / 2 - anchorCx, a.y + ba.h / 2 - anchorCy)
-          const distB = Math.hypot(b.x + bb.w / 2 - anchorCx, b.y + bb.h / 2 - anchorCy)
-          if (distA > distB) {
-            mover = a
-            fixed = b
-            mb = ba
-            fb = bb
-          }
+          mb = ba
         }
 
         if (mover.id === anchorId || mover.kind === 'root') continue
@@ -265,24 +367,54 @@ function resolveNodeCollisions(
         const fCy = fixed.y + fb.h / 2
         const mCx = mover.x + mb.w / 2
         const mCy = mover.y + mb.h / 2
-        const sameColumn = Math.abs(mCx - fCx) < (fb.w + mb.w) * 0.45
 
-        if (sameColumn || penY <= penX) {
-          const dirY = mCy >= fCy ? 1 : -1
+        const moverInAnchorCol = sameColumnIds.has(mover.id)
+        const alignedVertically = Math.abs(mCx - fCx) < (fb.w + mb.w) * 0.45
+
+        const pushVertically = () => {
+          const refY = fixed.id === anchorId ? anchorHeaderCy : fCy
+          const dirY = mCy >= refY ? 1 : -1
           mover.y = Math.round(
             dirY > 0 ? fixed.y + fb.h + pad : fixed.y - mb.h - pad,
           )
+        }
+
+        if (moverInAnchorCol || alignedVertically || penY <= penX) {
+          pushVertically()
         } else {
-          const dirX = mCx >= fCx ? 1 : -1
-          mover.x = Math.round(
+          const dirX = mCx >= anchorCx ? 1 : -1
+          let candidateX = Math.round(
             dirX > 0 ? fixed.x + fb.w + pad : fixed.x - mb.w - pad,
           )
+          // Verify candidateX actually clears fixed along X
+          const clearsFixed =
+            dirX > 0
+              ? candidateX >= fixed.x + fb.w + pad
+              : candidateX + mb.w + pad <= fixed.x
+          if (!clearsFixed) {
+            const fallbackDirX = mCx >= fCx ? 1 : -1
+            candidateX = Math.round(
+              fallbackDirX > 0 ? fixed.x + fb.w + pad : fixed.x - mb.w - pad,
+            )
+          }
+
+          // Avoid horizontal sandwich oscillation between anchor and root
+          if (wouldCollideWithPinned(mover, candidateX, mover.y)) {
+            pushVertically()
+          } else {
+            mover.x = candidateX
+          }
         }
+
         movedAny = true
       }
     }
 
-    if (!movedAny) break
+    if (movedAny) {
+      enforceColumnCascade()
+    } else {
+      break
+    }
   }
 
   return result
@@ -545,20 +677,23 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   }
 
   const [animCoords, setAnimCoords] = useState<Record<string, { x: number; y: number }>>({})
+  const animCoordsRef = useRef<Record<string, { x: number; y: number }>>({})
   const nodeAnimRef = useRef<number>(0)
-  const lastExpandedIdRef = useRef<string | null>(null)
+  const expandWatchRef = useRef<{ id: string; until: number } | null>(null)
+  const prevNodeSizesRef = useRef<Record<string, NodeSize>>({})
 
   const animateDisplacedNodes = (
     beforeNodes: WorkspaceNode[],
     afterNodes: WorkspaceNode[],
-    duration = 350,
+    duration = 440,
   ) => {
     if (nodeAnimRef.current) cancelAnimationFrame(nodeAnimRef.current)
     const beforeMap = new Map(beforeNodes.map((n) => [n.id, { x: n.x, y: n.y }]))
+    const currentVisual = animCoordsRef.current
     const pairs: Array<{ id: string; sx: number; sy: number; tx: number; ty: number }> = []
     for (const n of afterNodes) {
-      const prev = beforeMap.get(n.id)
-      if (prev && (Math.abs(prev.x - n.x) > 1 || Math.abs(prev.y - n.y) > 1)) {
+      const prev = currentVisual[n.id] ?? beforeMap.get(n.id)
+      if (prev && (Math.abs(prev.x - n.x) > 0.5 || Math.abs(prev.y - n.y) > 0.5)) {
         pairs.push({ id: n.id, sx: prev.x, sy: prev.y, tx: n.x, ty: n.y })
       }
     }
@@ -567,7 +702,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     const startTime = performance.now()
     const step = (now: number) => {
       const p = Math.min(1, (now - startTime) / duration)
-      const ease = easeOutExpoish(p)
+      const ease = easeOutCubicBezier(p)
       if (p < 1) {
         const next: Record<string, { x: number; y: number }> = {}
         for (const item of pairs) {
@@ -576,9 +711,11 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
             y: item.sy + (item.ty - item.sy) * ease,
           }
         }
+        animCoordsRef.current = next
         setAnimCoords(next)
         nodeAnimRef.current = requestAnimationFrame(step)
       } else {
+        animCoordsRef.current = {}
         setAnimCoords({})
         nodeAnimRef.current = 0
       }
@@ -858,27 +995,57 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
     const toggled = nodes.map((n) => (n.id === id ? { ...n, expanded: willExpand } : n))
     if (willExpand) {
-      lastExpandedIdRef.current = id
-      const resolved = resolveNodeCollisions(toggled, visibleIds, id, nodeSizes, 24)
-      animateDisplacedNodes(toggled, resolved, 350)
+      expandWatchRef.current = { id, until: performance.now() + 750 }
+      const resolved = resolveNodeCollisions(toggled, visibleIds, id, nodeSizes, COLLISION_PAD)
+      animateDisplacedNodes(toggled, resolved, 440)
       onNodesChange(resolved)
     } else {
-      if (lastExpandedIdRef.current === id) lastExpandedIdRef.current = null
+      if (expandWatchRef.current?.id === id) expandWatchRef.current = null
       onNodesChange(toggled)
     }
   }
 
-  // Follow-up collision pass if a newly expanded node renders taller than its initial estimate
+  // Continuously observe nodeSizes for 750ms after expand (and when an expanded card grows dynamically)
+  // so smooth height animation & async content always maintain an exact 28px collision gap
   useEffect(() => {
-    const id = lastExpandedIdRef.current
-    if (!id) return
-    const anchor = nodes.find((n) => n.id === id && n.expanded)
-    if (!anchor || !nodeSizes[id]) return
-    lastExpandedIdRef.current = null
-    const resolved = resolveNodeCollisions(nodes, visibleIds, id, nodeSizes, 24)
-    const changed = resolved.some((n, idx) => n.x !== nodes[idx].x || n.y !== nodes[idx].y)
+    const prevSizes = prevNodeSizesRef.current
+    prevNodeSizesRef.current = nodeSizes
+
+    if (draggingId || resizing) return
+
+    const now = performance.now()
+    let anchorId: string | null = null
+
+    if (expandWatchRef.current) {
+      if (now <= expandWatchRef.current.until) {
+        anchorId = expandWatchRef.current.id
+      } else {
+        expandWatchRef.current = null
+      }
+    }
+
+    if (!anchorId) {
+      for (const n of nodes) {
+        if (!n.expanded) continue
+        const prev = prevSizes[n.id]
+        const cur = nodeSizes[n.id]
+        if (prev && cur && (cur.h > prev.h + 4 || cur.w > prev.w + 4)) {
+          anchorId = n.id
+          break
+        }
+      }
+    }
+
+    if (!anchorId) return
+    const anchor = nodes.find((n) => n.id === anchorId && n.expanded)
+    if (!anchor || !nodeSizes[anchorId]) return
+
+    const resolved = resolveNodeCollisions(nodes, visibleIds, anchorId, nodeSizes, COLLISION_PAD)
+    const changed = resolved.some(
+      (n, idx) => Math.abs(n.x - nodes[idx].x) > 0.5 || Math.abs(n.y - nodes[idx].y) > 0.5,
+    )
     if (changed) {
-      animateDisplacedNodes(nodes, resolved, 280)
+      animateDisplacedNodes(nodes, resolved, 440)
       onNodesChange(resolved)
     }
   }, [nodeSizes])
@@ -1130,6 +1297,10 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 width: cardWidth,
                 height: cardHeight,
                 zIndex: nodeZIndex,
+                transition:
+                  resizing?.id === node.id
+                    ? undefined
+                    : 'width 360ms cubic-bezier(0.22, 1, 0.36, 1)',
                 ...(isWarmerActive
                   ? {
                       borderColor: 'rgba(16, 185, 129, 0.55)',
@@ -1165,7 +1336,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 node.kind === 'ai-local'
                   ? 'liquid-glass bg-[#0b0b0f]/80 border-emerald-400/25'
                   : node.kind === 'radar'
-                  ? 'liquid-glass bg-[#0b0b0f]/82 border-white/[0.16]'
+                  ? 'liquid-glass bg-[#0b0b0f]/[0.82] border-white/[0.16]'
                   : isWarmerActive
                   ? 'bg-[#111114] border-emerald-500/55'
                   : active
@@ -1304,132 +1475,143 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 </div>
               </div>
 
-              {/* Adaptive Node Body */}
-              {(node.expanded || isSpecialBranch) && !isRoot && !isBranch && (
-                <div
-                  onWheel={(e) => e.stopPropagation()}
-                  className="border-t border-white/[0.07] p-3 flex-1 min-h-0 overflow-y-auto flex flex-col"
-                >
-                  {node.kind === 'radar' && (
-                    <RadarNodeCard
-                      countryFilter={node.countryFilter || 'KZ'}
-                      orders={radarOrders}
-                      sources={radarSources}
-                      onOrdersUpdate={onRadarUpdate}
-                      onSendOrderToAI={onSendOrderToAI}
-                    />
-                  )}
-                  {node.kind === 'warmer' && (
-                    <WarmerNodeCard state={warmerState} onUpdate={onWarmerUpdate} />
-                  )}
-                  {node.kind === 'lyric' && (
-                    <LyricStudioNodeCard
-                      node={node}
-                      lastRenderName={lastLyricRender}
-                      onOpenStudio={onOpenLyricStudio}
-                      onDelete={deleteNode}
-                    />
-                  )}
-                  {node.kind === 'lyric-workspace' && (
-                    <LyricWorkspaceNodeCard
-                      node={node}
-                      scenario={lyricScenario}
-                      onScenarioChange={onLyricScenarioChange}
-                      onCloseBranch={onCloseLyricWorkspace}
-                      onRenderDone={onLyricRenderDone}
-                    />
-                  )}
-                  {node.kind === 'weekly-branch' && (
-                    <WeeklyBranchNodeCard
-                      node={node}
-                      userName={userName}
-                      initialReview={initialWeeklyReview}
-                      onClose={(id) => onCloseWeeklyBranch?.(id)}
-                    />
-                  )}
-                  {node.kind === 'settings-branch' && (
-                    <SettingsBranchNodeCard
-                      node={node}
-                      onClose={(id) => onCloseSettingsBranch?.(id)}
-                      onSavedToast={onNotify}
-                    />
-                  )}
-                  {node.kind === 'ai' && (
-                    <AIWorkspaceNodeCard
-                      node={node}
-                      linkedRadarOrder={isConnectedToRadar(node.id) ? radarOrders[0] || null : null}
-                      onChange={(updated) =>
-                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
-                      }
-                      onBranchReply={onBranchAIReply}
-                      onDelete={deleteNode}
-                    />
-                  )}
-                  {node.kind === 'ai-local' && (
-                    <LocalAINodeCard
-                      node={node}
-                      modelId={localAiModelId}
-                      modelName={localAiModelName}
-                      onChange={(updated) =>
-                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
-                      }
-                    />
-                  )}
-                  {node.kind === 'markets' && (
-                    <MarketsNodeCard node={node} onDelete={deleteNode} />
-                  )}
-                  {node.kind === 'media' && (
-                    <MediaNodeCard
-                      node={node}
-                      progress={mediaProgress}
-                      onProgressUpdate={onMediaProgressUpdate}
-                      onDelete={deleteNode}
-                    />
-                  )}
-                  {node.kind === 'vault' && (
-                    <VaultNodeCard node={node} onDelete={deleteNode} onCopied={onNotify} />
-                  )}
-                  {node.kind === 'launcher' && (
-                    <LauncherNodeCard
-                      node={node}
-                      onChange={(updated) =>
-                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
-                      }
-                      onDelete={deleteNode}
-                    />
-                  )}
-                  {node.kind === 'focus' && (
-                    <FocusAmbientNodeCard node={node} onDelete={deleteNode} />
-                  )}
-                  {node.kind === 'uptime' && (
-                    <UptimeNodeCard
-                      node={node}
-                      onChange={(updated) =>
-                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
-                      }
-                      onDelete={deleteNode}
-                    />
-                  )}
-                  {node.kind === 'browser' && (
-                    <DarkBrowserNodeCard
-                      node={node}
-                      onChange={(updated) =>
-                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
-                      }
-                      onDelete={deleteNode}
-                    />
-                  )}
-                  {(node.kind === 'project' || node.kind === 'note') && (
-                    <CustomNodeCard
-                      node={node}
-                      onChange={(updated) =>
-                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
-                      }
-                      onDelete={deleteNode}
-                    />
-                  )}
-                </div>
-              )}
+              {/* Adaptive Node Body (butter-smooth expand/collapse) */}
+              <AnimatePresence initial={false}>
+                {(node.expanded || isSpecialBranch) && !isRoot && !isBranch && (
+                  <motion.div
+                    key="node-body"
+                    initial={isSpecialBranch ? false : { height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+                    className="overflow-hidden flex-1 min-h-0 flex flex-col"
+                  >
+                    <div
+                      onWheel={(e) => e.stopPropagation()}
+                      className="border-t border-white/[0.07] p-3 flex-1 min-h-0 overflow-y-auto flex flex-col"
+                    >
+                      {node.kind === 'radar' && (
+                        <RadarNodeCard
+                          countryFilter={node.countryFilter || 'KZ'}
+                          orders={radarOrders}
+                          sources={radarSources}
+                          onOrdersUpdate={onRadarUpdate}
+                          onSendOrderToAI={onSendOrderToAI}
+                        />
+                      )}
+                      {node.kind === 'warmer' && (
+                        <WarmerNodeCard state={warmerState} onUpdate={onWarmerUpdate} />
+                      )}
+                      {node.kind === 'lyric' && (
+                        <LyricStudioNodeCard
+                          node={node}
+                          lastRenderName={lastLyricRender}
+                          onOpenStudio={onOpenLyricStudio}
+                          onDelete={deleteNode}
+                        />
+                      )}
+                      {node.kind === 'lyric-workspace' && (
+                        <LyricWorkspaceNodeCard
+                          node={node}
+                          scenario={lyricScenario}
+                          onScenarioChange={onLyricScenarioChange}
+                          onCloseBranch={onCloseLyricWorkspace}
+                          onRenderDone={onLyricRenderDone}
+                        />
+                      )}
+                      {node.kind === 'weekly-branch' && (
+                        <WeeklyBranchNodeCard
+                          node={node}
+                          userName={userName}
+                          initialReview={initialWeeklyReview}
+                          onClose={(id) => onCloseWeeklyBranch?.(id)}
+                        />
+                      )}
+                      {node.kind === 'settings-branch' && (
+                        <SettingsBranchNodeCard
+                          node={node}
+                          onClose={(id) => onCloseSettingsBranch?.(id)}
+                          onSavedToast={onNotify}
+                        />
+                      )}
+                      {node.kind === 'ai' && (
+                        <AIWorkspaceNodeCard
+                          node={node}
+                          linkedRadarOrder={isConnectedToRadar(node.id) ? radarOrders[0] || null : null}
+                          onChange={(updated) =>
+                            onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                          }
+                          onBranchReply={onBranchAIReply}
+                          onDelete={deleteNode}
+                        />
+                      )}
+                      {node.kind === 'ai-local' && (
+                        <LocalAINodeCard
+                          node={node}
+                          modelId={localAiModelId}
+                          modelName={localAiModelName}
+                          onChange={(updated) =>
+                            onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                          }
+                        />
+                      )}
+                      {node.kind === 'markets' && (
+                        <MarketsNodeCard node={node} onDelete={deleteNode} />
+                      )}
+                      {node.kind === 'media' && (
+                        <MediaNodeCard
+                          node={node}
+                          progress={mediaProgress}
+                          onProgressUpdate={onMediaProgressUpdate}
+                          onDelete={deleteNode}
+                        />
+                      )}
+                      {node.kind === 'vault' && (
+                        <VaultNodeCard node={node} onDelete={deleteNode} onCopied={onNotify} />
+                      )}
+                      {node.kind === 'launcher' && (
+                        <LauncherNodeCard
+                          node={node}
+                          onChange={(updated) =>
+                            onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                          }
+                          onDelete={deleteNode}
+                        />
+                      )}
+                      {node.kind === 'focus' && (
+                        <FocusAmbientNodeCard node={node} onDelete={deleteNode} />
+                      )}
+                      {node.kind === 'uptime' && (
+                        <UptimeNodeCard
+                          node={node}
+                          onChange={(updated) =>
+                            onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                          }
+                          onDelete={deleteNode}
+                        />
+                      )}
+                      {node.kind === 'browser' && (
+                        <DarkBrowserNodeCard
+                          node={node}
+                          onChange={(updated) =>
+                            onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                          }
+                          onDelete={deleteNode}
+                        />
+                      )}
+                      {(node.kind === 'project' || node.kind === 'note') && (
+                        <CustomNodeCard
+                          node={node}
+                          onChange={(updated) =>
+                            onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                          }
+                          onDelete={deleteNode}
+                        />
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
               </motion.div>
 
               {/* 8-Way Interactive Resize Handles (4 Edges 8px + 4 Corners 12x12px) */}

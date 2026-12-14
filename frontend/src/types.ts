@@ -130,6 +130,11 @@ export interface WarmerConfig {
   enable_reposts: boolean
   enable_shares: boolean
   friend_whitelist: string[]
+  like_chance?: number
+  favorite_chance?: number
+  repost_chance?: number
+  share_chance?: number
+  skip_ads?: boolean
 }
 
 export interface WarmerState {
@@ -145,6 +150,7 @@ export interface WarmerState {
     reposts_sent: number
     shares_friends: number
     favorites_saved: number
+    ads_skipped?: number
   }
   logs: { ts: string; level: string; msg: string }[]
 }
