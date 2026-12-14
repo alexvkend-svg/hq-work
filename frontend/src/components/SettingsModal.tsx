@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { X, Save, RefreshCw, UploadCloud } from 'lucide-react'
 import { AIConfig } from '../types'
 import { apiRequest } from '../services/api'
+import { getLocalAiUrl, LOCAL_AI_DEFAULT_URL, setLocalAiUrl } from '../services/localAi'
 import { MorphButton } from './MorphButton'
 
 interface SettingsModalProps {
@@ -21,11 +22,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
   const [workApps, setWorkApps] = useState('')
   const [distApps, setDistApps] = useState('')
   const [afkSec, setAfkSec] = useState(180)
+  const [localAiUrlInput, setLocalAiUrlInput] = useState(() => getLocalAiUrl())
   const [gitBusy, setGitBusy] = useState<'check' | 'push' | null>(null)
   const [gitMsg, setGitMsg] = useState('')
 
   useEffect(() => {
     if (!open) return
+    setLocalAiUrlInput(getLocalAiUrl())
     apiRequest<AIConfig>('/api/ai/config')
       .then((c) => setAiCfg(c))
       .catch(() => {})
@@ -39,6 +42,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
   }, [open])
 
   const saveAll = async () => {
+    setLocalAiUrl(localAiUrlInput)
     await apiRequest('/api/ai/config', {
       method: 'POST',
       body: JSON.stringify(aiCfg),
@@ -135,6 +139,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onS
                     />
                   </div>
                 )}
+
+                <div className="pt-1">
+                  <label className="block text-[10px] text-zinc-500 mb-1">Локальный ИИ (URL)</label>
+                  <input
+                    value={localAiUrlInput}
+                    onChange={(e) => setLocalAiUrlInput(e.target.value)}
+                    onBlur={() => setLocalAiUrl(localAiUrlInput)}
+                    placeholder={LOCAL_AI_DEFAULT_URL}
+                    className="w-full bg-[#09090B] border border-white/10 rounded-lg px-2.5 py-1.5 font-mono-num text-xs text-zinc-200 focus:outline-none focus:border-white/25"
+                  />
+                </div>
               </div>
 
               <div className="space-y-2.5 pt-4 border-t border-white/[0.08]">

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { RefreshCw, Save, UploadCloud, X } from 'lucide-react'
 import { AIConfig, WorkspaceNode } from '../../types'
 import { apiRequest } from '../../services/api'
+import { getLocalAiUrl, LOCAL_AI_DEFAULT_URL, setLocalAiUrl } from '../../services/localAi'
 import { MorphButton } from '../MorphButton'
 
 interface SettingsBranchNodeCardProps {
@@ -24,10 +25,12 @@ export const SettingsBranchNodeCard: React.FC<SettingsBranchNodeCardProps> = ({
   const [workApps, setWorkApps] = useState('')
   const [distApps, setDistApps] = useState('')
   const [afkSec, setAfkSec] = useState(180)
+  const [localAiUrlInput, setLocalAiUrlInput] = useState(() => getLocalAiUrl())
   const [gitBusy, setGitBusy] = useState<'check' | 'push' | null>(null)
   const [gitMsg, setGitMsg] = useState('')
 
   useEffect(() => {
+    setLocalAiUrlInput(getLocalAiUrl())
     apiRequest<AIConfig>('/api/ai/config')
       .then((c) => setAiCfg(c))
       .catch(() => {})
@@ -43,6 +46,7 @@ export const SettingsBranchNodeCard: React.FC<SettingsBranchNodeCardProps> = ({
   }, [])
 
   const saveAll = async () => {
+    setLocalAiUrl(localAiUrlInput)
     await apiRequest('/api/ai/config', {
       method: 'POST',
       body: JSON.stringify(aiCfg),
@@ -125,6 +129,17 @@ export const SettingsBranchNodeCard: React.FC<SettingsBranchNodeCardProps> = ({
               />
             </div>
           )}
+
+          <div className="pt-1">
+            <label className="block text-[10px] text-zinc-500 mb-1">Локальный ИИ (URL)</label>
+            <input
+              value={localAiUrlInput}
+              onChange={(e) => setLocalAiUrlInput(e.target.value)}
+              onBlur={() => setLocalAiUrl(localAiUrlInput)}
+              placeholder={LOCAL_AI_DEFAULT_URL}
+              className="w-full bg-[#09090B] border border-white/10 rounded-lg px-2.5 py-1.5 font-mono-num text-xs text-zinc-200 focus:outline-none focus:border-white/25"
+            />
+          </div>
         </div>
 
         <div className="space-y-2 pt-3 border-t border-white/[0.08]">

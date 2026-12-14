@@ -12,6 +12,7 @@ export type NodeKind =
   | 'weekly-branch'
   | 'settings-branch'
   | 'ai'
+  | 'ai-local'
   | 'markets'
   | 'media'
   | 'vault'

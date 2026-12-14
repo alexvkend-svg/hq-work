@@ -13,6 +13,7 @@ import {
   WorkspaceNode,
 } from './types'
 import { apiRequest, connectEngineWS } from './services/api'
+import { checkLocalAiHealth, LOCAL_AI_URL_CHANGED_EVENT } from './services/localAi'
 import { sound } from './services/sound'
 import { AsciiEdgeEffect } from './components/AsciiEdgeEffect'
 import { AuthOnboarding, buildDefaultNodes } from './components/AuthOnboarding'
@@ -72,6 +73,7 @@ const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
   'weekly-branch': { title: 'Итоги недели', subtitle: 'Телеметрия · Пн–Вс' },
   'settings-branch': { title: 'Настройки OBHOD Space', subtitle: 'AI · Телеметрия · GitHub' },
   ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
+  'ai-local': { title: 'ИИ Локал', subtitle: 'llama-server · Local' },
   markets: { title: 'Markets & Converter', subtitle: 'Fiat · Crypto Live' },
   media: { title: 'Media Downloader', subtitle: 'TikTok No-WM · YT' },
   vault: { title: 'Буфер и Сниппеты', subtitle: 'Буфер + Шаблоны' },
@@ -125,6 +127,9 @@ export const App: React.FC = () => {
   const [saveBadgeVisible, setSaveBadgeVisible] = useState(false)
 
   const [engineOnline, setEngineOnline] = useState(false)
+  const [localAiOnline, setLocalAiOnline] = useState(false)
+  const [localAiModelId, setLocalAiModelId] = useState('')
+  const [localAiModelName, setLocalAiModelName] = useState('')
   const [warmerState, setWarmerState] = useState<WarmerState>(DEFAULT_WARMER)
   const [mediaProgress, setMediaProgress] = useState<MediaProgress>(DEFAULT_MEDIA)
   const [radarOrders, setRadarOrders] = useState<RadarOrder[]>([])
@@ -407,6 +412,72 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [paletteKeybind, recordingKeybind])
+
+  // Silent background health check for local llama-server (every 15s when tab is active)
+  useEffect(() => {
+    let active = true
+    const probe = async () => {
+      try {
+        const res = await checkLocalAiHealth()
+        if (!active) return
+        setLocalAiOnline(res.ok)
+        setLocalAiModelId(res.modelId)
+        setLocalAiModelName(res.modelName)
+      } catch {
+        if (!active) return
+        setLocalAiOnline(false)
+      }
+    }
+
+    probe()
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        probe()
+      }
+    }, 15000)
+
+    const onUrlChanged = () => {
+      probe()
+    }
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        probe()
+      }
+    }
+
+    window.addEventListener(LOCAL_AI_URL_CHANGED_EVENT, onUrlChanged)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      clearInterval(interval)
+      window.removeEventListener(LOCAL_AI_URL_CHANGED_EVENT, onUrlChanged)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
+  // Ensure the hidden-by-default 'ИИ Локал' node exists in workspace once local server responds 200 OK
+  useEffect(() => {
+    if (!localAiOnline || !user) return
+    setNodes((prev) => {
+      if (!prev.length || prev.some((n) => n.kind === 'ai-local')) return prev
+      const aiNode = prev.find((n) => n.kind === 'ai')
+      const rootNode = prev.find((n) => n.kind === 'root')
+      const localNode: WorkspaceNode = {
+        id: 'ai-local-main',
+        parentId: aiNode?.parentId || rootNode?.id || 'root',
+        kind: 'ai-local',
+        title: 'ИИ Локал',
+        subtitle: localAiModelName || 'llama-server',
+        x: aiNode ? aiNode.x + 380 : (rootNode?.x || 380) + 360,
+        y: aiNode ? aiNode.y : (rootNode?.y || 200) + 120,
+        width: 360,
+        height: 440,
+        expanded: true,
+        aiMessages: [],
+      }
+      return [...prev, localNode]
+    })
+  }, [localAiOnline, localAiModelName, user])
 
   const persistWorkspace = (
     nextNodes: WorkspaceNode[],
@@ -1302,6 +1373,9 @@ export const App: React.FC = () => {
           onCloseSettingsBranch={closeSettingsBranch}
           focusRequest={focusRequest}
           restoreViewportRequest={restoreViewportRequest}
+          localAiOnline={localAiOnline}
+          localAiModelId={localAiModelId}
+          localAiModelName={localAiModelName}
         />
       </main>
 

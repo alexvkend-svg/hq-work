@@ -25,6 +25,7 @@ import {
   Unlink,
   CalendarRange,
   Settings,
+  Cpu,
 } from 'lucide-react'
 import {
   MediaProgress,
@@ -44,6 +45,7 @@ import { WarmerNodeCard } from './nodes/WarmerNodeCard'
 import { LyricStudioNodeCard } from './nodes/LyricStudioNodeCard'
 import { LyricWorkspaceNodeCard } from './nodes/LyricWorkspaceNodeCard'
 import { AIWorkspaceNodeCard } from './nodes/AIWorkspaceNodeCard'
+import { LocalAINodeCard } from './nodes/LocalAINodeCard'
 import { MarketsNodeCard } from './nodes/MarketsNodeCard'
 import { MediaNodeCard } from './nodes/MediaNodeCard'
 import { VaultNodeCard } from './nodes/VaultNodeCard'
@@ -105,6 +107,9 @@ interface NodeCanvasProps {
   onCloseSettingsBranch?: (nodeId: string) => void
   focusRequest?: { nodeId: string; ts: number } | null
   restoreViewportRequest?: { ts: number } | null
+  localAiOnline?: boolean
+  localAiModelId?: string
+  localAiModelName?: string
 }
 
 const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
@@ -118,6 +123,7 @@ const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
   'settings-branch': <Settings className="w-3.5 h-3.5 text-zinc-100" />,
   browser: <Globe className="w-3.5 h-3.5 text-zinc-200" />,
   ai: <Sparkles className="w-3.5 h-3.5 text-zinc-200" />,
+  'ai-local': <Cpu className="w-3.5 h-3.5 text-emerald-300" />,
   markets: <TrendingUp className="w-3.5 h-3.5 text-zinc-300" />,
   media: <Download className="w-3.5 h-3.5 text-zinc-300" />,
   vault: <ClipboardList className="w-3.5 h-3.5 text-zinc-300" />,
@@ -137,6 +143,7 @@ function getMinBounds(node: WorkspaceNode): { minW: number; minH: number } {
   if (node.kind === 'settings-branch') return { minW: 380, minH: 360 }
   if (node.kind === 'browser') return { minW: 340, minH: 260 }
   if (node.kind === 'ai') return { minW: 280, minH: 260 }
+  if (node.kind === 'ai-local') return { minW: 300, minH: 300 }
   if (node.kind === 'radar') return { minW: 290, minH: 230 }
   if (node.kind === 'warmer') return { minW: 270, minH: 220 }
   return { minW: 250, minH: 160 }
@@ -247,6 +254,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   onCloseSettingsBranch,
   focusRequest,
   restoreViewportRequest,
+  localAiOnline = false,
+  localAiModelId = '',
+  localAiModelName = '',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [pan, setPan] = useState({ x: 265, y: 120 })
@@ -405,6 +415,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   }
 
   const isNodeVisible = (node: WorkspaceNode): boolean => {
+    if (node.kind === 'ai-local' && !localAiOnline) return false
     let curr: WorkspaceNode | undefined = node
     while (curr && curr.parentId) {
       const parent = nodes.find((n) => n.id === curr!.parentId)
@@ -915,12 +926,14 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   moved: false,
                 }
               }}
-              className={`group/node absolute rounded-xl border flex flex-col bg-[#111114] ${
-                isWarmerActive
-                  ? 'border-emerald-500/55'
+              className={`group/node absolute rounded-xl border flex flex-col ${
+                node.kind === 'ai-local'
+                  ? 'liquid-glass bg-[#0b0b0f]/80 border-emerald-400/25'
+                  : isWarmerActive
+                  ? 'bg-[#111114] border-emerald-500/55'
                   : active
-                  ? 'border-white/[0.16]'
-                  : 'border-white/[0.08] hover:border-white/[0.14]'
+                  ? 'bg-[#111114] border-white/[0.16]'
+                  : 'bg-[#111114] border-white/[0.08] hover:border-white/[0.14]'
               }`}
             >
               {/* 4-Side Connection Handles */}
@@ -1026,6 +1039,12 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                       ACTIVE
                     </span>
                   )}
+                  {node.kind === 'ai-local' && (
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 font-mono-num text-[9px] text-emerald-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      ONLINE
+                    </span>
+                  )}
                   {hasChildren && (
                     <button
                       type="button"
@@ -1102,6 +1121,16 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                       }
                       onBranchReply={onBranchAIReply}
                       onDelete={deleteNode}
+                    />
+                  )}
+                  {node.kind === 'ai-local' && (
+                    <LocalAINodeCard
+                      node={node}
+                      modelId={localAiModelId}
+                      modelName={localAiModelName}
+                      onChange={(updated) =>
+                        onNodesChange(nodes.map((n) => (n.id === updated.id ? updated : n)))
+                      }
                     />
                   )}
                   {node.kind === 'markets' && (
