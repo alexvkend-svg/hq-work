@@ -233,191 +233,100 @@ function getBoxForCollision(
   }
 }
 
-function resolveNodeCollisions(
+function findNearestFreeSlot(
   allNodes: WorkspaceNode[],
   visibleIds: Set<string>,
-  anchorId: string,
+  targetNode: WorkspaceNode,
+  homeX: number,
+  homeY: number,
+  currentX: number,
+  currentY: number,
   sizes: Record<string, NodeSize>,
   pad = COLLISION_PAD,
-): WorkspaceNode[] {
-  const result = allNodes.map((n) => ({ ...n }))
-  const anchor = result.find((n) => n.id === anchorId)
-  if (!anchor) return result
+): { x: number; y: number } {
+  const box = getBoxForCollision(targetNode, sizes, targetNode.id)
+  const others: Array<{ x: number; y: number; w: number; h: number }> = []
+  let rootCx = 625
 
-  const movable = result.filter((n) => visibleIds.has(n.id))
-  const boxMap = new Map<string, { w: number; h: number }>()
-  for (const n of movable) {
-    boxMap.set(n.id, getBoxForCollision(n, sizes, anchorId))
+  for (const n of allNodes) {
+    if (!visibleIds.has(n.id)) continue
+    const nb = getBoxForCollision(n, sizes, targetNode.id)
+    if (n.kind === 'root') {
+      rootCx = n.x + nb.w / 2
+    }
+    if (n.id === targetNode.id) continue
+    others.push({ x: n.x, y: n.y, w: nb.w, h: nb.h })
   }
 
-  const anchorBox = boxMap.get(anchorId)!
-  const anchorLeft = anchor.x
-  const anchorRight = anchor.x + anchorBox.w
-  const anchorCx = anchor.x + anchorBox.w / 2
-  const anchorHeaderCy = anchor.y + Math.min(anchorBox.h, 58) / 2
+  const isFree = (cx: number, cy: number): boolean => {
+    for (const o of others) {
+      const ox = Math.min(cx + box.w + pad - o.x, o.x + o.w + pad - cx)
+      const oy = Math.min(cy + box.h + pad - o.y, o.y + o.h + pad - cy)
+      if (ox > 0 && oy > 0) return false
+    }
+    return true
+  }
 
-  // Phase 1: Identify same-column nodes and cascade strictly vertically (ZERO horizontal drift!)
-  const sameColumnIds = new Set<string>([anchorId])
-  const sameColumnOthers: WorkspaceNode[] = []
-  for (const n of movable) {
-    if (n.id === anchorId || n.kind === 'root') continue
-    const nb = boxMap.get(n.id)!
-    const horizAligned = Math.abs(n.x - anchor.x) < 120
-    const sameBranchAndOverlappingX =
-      Boolean(anchor.parentId && anchor.parentId !== 'root' && n.parentId === anchor.parentId) &&
-      n.x < anchorRight + pad &&
-      n.x + nb.w > anchorLeft - pad
-    if (horizAligned || sameBranchAndOverlappingX) {
-      sameColumnIds.add(n.id)
-      sameColumnOthers.push(n)
+  // Fast path: already collision-free at current spot (zero jitter on resize/growth)
+  if (isFree(currentX, currentY)) {
+    return { x: Math.round(currentX), y: Math.round(currentY) }
+  }
+  if ((currentX !== homeX || currentY !== homeY) && isFree(homeX, homeY)) {
+    return { x: Math.round(homeX), y: Math.round(homeY) }
+  }
+
+  const homeCx = homeX + box.w / 2
+  const outwardSign = homeCx >= rootCx ? 1 : -1
+
+  let best: { x: number; y: number; score: number } | null = null
+  const consider = (cx: number, cy: number) => {
+    const rx = Math.round(cx)
+    const ry = Math.round(cy)
+    if (!isFree(rx, ry)) return
+    const dist = Math.hypot(rx - homeX, ry - homeY)
+    const dxFromHome = rx - homeX
+    const inwardPenalty =
+      Math.abs(dxFromHome) > 24 && Math.sign(dxFromHome) !== outwardSign ? 48 : 0
+    const score = dist + inwardPenalty
+    if (!best || score < best.score) {
+      best = { x: rx, y: ry, score }
     }
   }
 
-  // Split by header vertical order relative to anchor (anchor expands downward from anchor.y)
-  const above: WorkspaceNode[] = []
-  const below: WorkspaceNode[] = []
-  for (const n of sameColumnOthers) {
-    const nb = boxMap.get(n.id)!
-    const nCy = n.y + nb.h / 2
-    if (n.y < anchor.y || (n.y === anchor.y && nCy < anchorHeaderCy)) {
-      above.push(n)
-    } else {
-      below.push(n)
+  // 1) Exact-flush edge & corner slots around visible nodes for crisp 28px clearance
+  for (const o of others) {
+    consider(o.x + o.w + pad, homeY)
+    consider(o.x - box.w - pad, homeY)
+    consider(homeX, o.y + o.h + pad)
+    consider(homeX, o.y - box.h - pad)
+    consider(o.x + o.w + pad, o.y)
+    consider(o.x - box.w - pad, o.y)
+    consider(o.x + o.w + pad, o.y + o.h - box.h)
+    consider(o.x - box.w - pad, o.y + o.h - box.h)
+    consider(o.x, o.y + o.h + pad)
+    consider(o.x, o.y - box.h - pad)
+  }
+
+  // 2) Concentric radial / spiral search expanding outward from (homeX, homeY)
+  const radii: number[] = []
+  for (let r = 28; r <= 448; r += 28) radii.push(r)
+  for (let r = 496; r <= 1600; r += 48) radii.push(r)
+
+  const angleSteps = 24
+  for (const r of radii) {
+    if (best && r > best.score + 64) break
+    for (let k = 0; k < angleSteps; k++) {
+      const a = (k / angleSteps) * Math.PI * 2
+      consider(homeX + Math.cos(a) * r, homeY + Math.sin(a) * r)
     }
   }
 
-  // Sort above bottom-to-top (closest to anchor first), below top-to-bottom (closest to anchor first)
-  above.sort((a, b) => b.y - a.y)
-  below.sort((a, b) => a.y - b.y)
+  if (best) return { x: best.x, y: best.y }
 
-  const enforceColumnCascade = () => {
-    let ceilingY = anchor.y - pad
-    for (const n of above) {
-      const nb = boxMap.get(n.id)!
-      if (n.y + nb.h > ceilingY) {
-        n.y = Math.round(ceilingY - nb.h)
-      }
-      ceilingY = n.y - pad
-    }
-
-    let floorY = anchor.y + anchorBox.h + pad
-    for (const n of below) {
-      const nb = boxMap.get(n.id)!
-      if (n.y < floorY) {
-        n.y = Math.round(floorY)
-      }
-      floorY = n.y + nb.h + pad
-    }
+  return {
+    x: Math.round(homeX + outwardSign * (box.w + pad * 2)),
+    y: Math.round(homeY),
   }
-
-  enforceColumnCascade()
-
-  // Helper to check if placing `node` at (nx, ny) would collide with any pinned node (anchor or root)
-  const pinnedNodes = movable.filter((n) => n.id === anchorId || n.kind === 'root')
-  const wouldCollideWithPinned = (node: WorkspaceNode, nx: number, ny: number): boolean => {
-    const nb = boxMap.get(node.id)!
-    for (const pin of pinnedNodes) {
-      if (pin.id === node.id) continue
-      const pb = boxMap.get(pin.id)!
-      const ox = Math.min(nx + nb.w + pad - pin.x, pin.x + pb.w + pad - nx)
-      const oy = Math.min(ny + nb.h + pad - pin.y, pin.y + pb.h + pad - ny)
-      if (ox > 0 && oy > 0) return true
-    }
-    return false
-  }
-
-  // Phase 2: Clean multi-pass outward AABB push for remaining cross-column overlaps
-  // Keeps anchor & root fixed, and never drifts same-column nodes horizontally.
-  const anchorCy = anchor.y + anchorBox.h / 2
-  const getPriority = (n: WorkspaceNode, box: { w: number; h: number }) => {
-    if (n.id === anchorId) return -3
-    if (n.kind === 'root') return -2
-    if (sameColumnIds.has(n.id)) return -1
-    return Math.hypot(n.x + box.w / 2 - anchorCx, n.y + box.h / 2 - anchorCy)
-  }
-
-  for (let pass = 0; pass < 20; pass++) {
-    let movedAny = false
-
-    for (let i = 0; i < movable.length; i++) {
-      for (let j = i + 1; j < movable.length; j++) {
-        const a = movable[i]
-        const b = movable[j]
-        const ba = boxMap.get(a.id)!
-        const bb = boxMap.get(b.id)!
-
-        const penX = Math.min(a.x + ba.w + pad - b.x, b.x + bb.w + pad - a.x)
-        const penY = Math.min(a.y + ba.h + pad - b.y, b.y + bb.h + pad - a.y)
-        if (penX <= 0 || penY <= 0) continue
-
-        let fixed = a
-        let mover = b
-        let fb = ba
-        let mb = bb
-        if (getPriority(b, bb) < getPriority(a, ba)) {
-          fixed = b
-          mover = a
-          fb = bb
-          mb = ba
-        }
-
-        if (mover.id === anchorId || mover.kind === 'root') continue
-
-        const fCx = fixed.x + fb.w / 2
-        const fCy = fixed.y + fb.h / 2
-        const mCx = mover.x + mb.w / 2
-        const mCy = mover.y + mb.h / 2
-
-        const moverInAnchorCol = sameColumnIds.has(mover.id)
-        const alignedVertically = Math.abs(mCx - fCx) < (fb.w + mb.w) * 0.45
-
-        const pushVertically = () => {
-          const refY = fixed.id === anchorId ? anchorHeaderCy : fCy
-          const dirY = mCy >= refY ? 1 : -1
-          mover.y = Math.round(
-            dirY > 0 ? fixed.y + fb.h + pad : fixed.y - mb.h - pad,
-          )
-        }
-
-        if (moverInAnchorCol || alignedVertically || penY <= penX) {
-          pushVertically()
-        } else {
-          const dirX = mCx >= anchorCx ? 1 : -1
-          let candidateX = Math.round(
-            dirX > 0 ? fixed.x + fb.w + pad : fixed.x - mb.w - pad,
-          )
-          // Verify candidateX actually clears fixed along X
-          const clearsFixed =
-            dirX > 0
-              ? candidateX >= fixed.x + fb.w + pad
-              : candidateX + mb.w + pad <= fixed.x
-          if (!clearsFixed) {
-            const fallbackDirX = mCx >= fCx ? 1 : -1
-            candidateX = Math.round(
-              fallbackDirX > 0 ? fixed.x + fb.w + pad : fixed.x - mb.w - pad,
-            )
-          }
-
-          // Avoid horizontal sandwich oscillation between anchor and root
-          if (wouldCollideWithPinned(mover, candidateX, mover.y)) {
-            pushVertically()
-          } else {
-            mover.x = candidateX
-          }
-        }
-
-        movedAny = true
-      }
-    }
-
-    if (movedAny) {
-      enforceColumnCascade()
-    } else {
-      break
-    }
-  }
-
-  return result
 }
 
 function getAnchors(node: WorkspaceNode, size?: NodeSize): Record<Side, { x: number; y: number; nx: number; ny: number }> {
@@ -678,49 +587,86 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
   const [animCoords, setAnimCoords] = useState<Record<string, { x: number; y: number }>>({})
   const animCoordsRef = useRef<Record<string, { x: number; y: number }>>({})
+  const activeGlidesRef = useRef<
+    Map<
+      string,
+      { sx: number; sy: number; tx: number; ty: number; startTime: number; duration: number }
+    >
+  >(new Map())
   const nodeAnimRef = useRef<number>(0)
   const expandWatchRef = useRef<{ id: string; until: number } | null>(null)
   const prevNodeSizesRef = useRef<Record<string, NodeSize>>({})
 
-  const animateDisplacedNodes = (
-    beforeNodes: WorkspaceNode[],
-    afterNodes: WorkspaceNode[],
-    duration = 440,
-  ) => {
-    if (nodeAnimRef.current) cancelAnimationFrame(nodeAnimRef.current)
-    const beforeMap = new Map(beforeNodes.map((n) => [n.id, { x: n.x, y: n.y }]))
-    const currentVisual = animCoordsRef.current
-    const pairs: Array<{ id: string; sx: number; sy: number; tx: number; ty: number }> = []
-    for (const n of afterNodes) {
-      const prev = currentVisual[n.id] ?? beforeMap.get(n.id)
-      if (prev && (Math.abs(prev.x - n.x) > 0.5 || Math.abs(prev.y - n.y) > 0.5)) {
-        pairs.push({ id: n.id, sx: prev.x, sy: prev.y, tx: n.x, ty: n.y })
-      }
-    }
-    if (pairs.length === 0) return
-
-    const startTime = performance.now()
+  const startGlideLoop = () => {
+    if (nodeAnimRef.current) return
     const step = (now: number) => {
-      const p = Math.min(1, (now - startTime) / duration)
-      const ease = easeOutCubicBezier(p)
-      if (p < 1) {
-        const next: Record<string, { x: number; y: number }> = {}
-        for (const item of pairs) {
-          next[item.id] = {
-            x: item.sx + (item.tx - item.sx) * ease,
-            y: item.sy + (item.ty - item.sy) * ease,
-          }
-        }
-        animCoordsRef.current = next
-        setAnimCoords(next)
-        nodeAnimRef.current = requestAnimationFrame(step)
-      } else {
+      const glides = activeGlidesRef.current
+      if (glides.size === 0) {
         animCoordsRef.current = {}
         setAnimCoords({})
+        nodeAnimRef.current = 0
+        return
+      }
+      const next: Record<string, { x: number; y: number }> = {}
+      for (const [id, g] of Array.from(glides.entries())) {
+        const p = Math.min(1, (now - g.startTime) / g.duration)
+        if (p < 1) {
+          const ease = easeOutCubicBezier(p)
+          next[id] = {
+            x: g.sx + (g.tx - g.sx) * ease,
+            y: g.sy + (g.ty - g.sy) * ease,
+          }
+        } else {
+          glides.delete(id)
+        }
+      }
+      animCoordsRef.current = next
+      setAnimCoords(next)
+      if (glides.size > 0) {
+        nodeAnimRef.current = requestAnimationFrame(step)
+      } else {
         nodeAnimRef.current = 0
       }
     }
     nodeAnimRef.current = requestAnimationFrame(step)
+  }
+
+  const glideNodeTo = (
+    id: string,
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    duration = 380,
+  ) => {
+    const live = animCoordsRef.current[id]
+    const sx = live ? live.x : fromX
+    const sy = live ? live.y : fromY
+    if (Math.abs(sx - toX) <= 0.5 && Math.abs(sy - toY) <= 0.5) {
+      cancelNodeGlide(id)
+      return
+    }
+    activeGlidesRef.current.set(id, {
+      sx,
+      sy,
+      tx: toX,
+      ty: toY,
+      startTime: performance.now(),
+      duration,
+    })
+    const seeded = { ...animCoordsRef.current, [id]: { x: sx, y: sy } }
+    animCoordsRef.current = seeded
+    setAnimCoords(seeded)
+    startGlideLoop()
+  }
+
+  const cancelNodeGlide = (id: string) => {
+    if (activeGlidesRef.current.delete(id)) {
+      const next = { ...animCoordsRef.current }
+      delete next[id]
+      animCoordsRef.current = next
+      setAnimCoords(next)
+    }
   }
 
   useEffect(() => {
@@ -896,7 +842,17 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
 
       onNodesChange(
         nodes.map((n) =>
-          n.id === resizing.id ? { ...n, x: nextX, y: nextY, width: nextW, height: nextH } : n,
+          n.id === resizing.id
+            ? {
+                ...n,
+                homeX: n.homeX ?? n.x,
+                homeY: n.homeY ?? n.y,
+                x: nextX,
+                y: nextY,
+                width: nextW,
+                height: nextH,
+              }
+            : n,
         ),
       )
       return
@@ -910,12 +866,25 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
       const dx = (e.clientX - dragStartRef.current.mouseX) / zoom
       const dy = (e.clientY - dragStartRef.current.mouseY) / zoom
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+        if (!dragStartRef.current.moved) {
+          cancelNodeGlide(draggingId)
+        }
         dragStartRef.current.moved = true
       }
+      if (!dragStartRef.current.moved) return
       const nextX = dragStartRef.current.nodeX + dx
       const nextY = dragStartRef.current.nodeY + dy
       onNodesChange(
-        nodes.map((n) => (n.id === draggingId ? { ...n, x: nextX, y: nextY } : n)),
+        nodes.map((n) =>
+          n.id === draggingId
+            ? {
+                ...n,
+                x: nextX,
+                y: nextY,
+                ...(n.expanded ? {} : { homeX: nextX, homeY: nextY }),
+              }
+            : n,
+        ),
       )
       return
     }
@@ -993,20 +962,43 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     if (willExpand) sound.playExpand()
     else sound.playClose()
 
-    const toggled = nodes.map((n) => (n.id === id ? { ...n, expanded: willExpand } : n))
     if (willExpand) {
-      expandWatchRef.current = { id, until: performance.now() + 750 }
-      const resolved = resolveNodeCollisions(toggled, visibleIds, id, nodeSizes, COLLISION_PAD)
-      animateDisplacedNodes(toggled, resolved, 440)
-      onNodesChange(resolved)
+      const homeX = cur.homeX ?? cur.x
+      const homeY = cur.homeY ?? cur.y
+      const expandedCandidate: WorkspaceNode = { ...cur, expanded: true, homeX, homeY }
+      const slot = findNearestFreeSlot(
+        nodes,
+        visibleIds,
+        expandedCandidate,
+        homeX,
+        homeY,
+        homeX,
+        homeY,
+        nodeSizes,
+        COLLISION_PAD,
+      )
+      expandWatchRef.current = { id, until: performance.now() + 600 }
+      glideNodeTo(id, cur.x, cur.y, slot.x, slot.y, 380)
+      onNodesChange(
+        nodes.map((n) =>
+          n.id === id ? { ...n, expanded: true, homeX, homeY, x: slot.x, y: slot.y } : n,
+        ),
+      )
     } else {
       if (expandWatchRef.current?.id === id) expandWatchRef.current = null
-      onNodesChange(toggled)
+      const homeX = cur.homeX ?? cur.x
+      const homeY = cur.homeY ?? cur.y
+      glideNodeTo(id, cur.x, cur.y, homeX, homeY, 380)
+      onNodesChange(
+        nodes.map((n) =>
+          n.id === id ? { ...n, expanded: false, homeX, homeY, x: homeX, y: homeY } : n,
+        ),
+      )
     }
   }
 
-  // Continuously observe nodeSizes for 750ms after expand (and when an expanded card grows dynamically)
-  // so smooth height animation & async content always maintain an exact 28px collision gap
+  // Observe nodeSizes for ~600ms after expand (and if an open card grows taller)
+  // Self-relocates ONLY the growing card to the nearest free slot; all other nodes stay 100% stationary
   useEffect(() => {
     const prevSizes = prevNodeSizesRef.current
     prevNodeSizesRef.current = nodeSizes
@@ -1040,13 +1032,24 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     const anchor = nodes.find((n) => n.id === anchorId && n.expanded)
     if (!anchor || !nodeSizes[anchorId]) return
 
-    const resolved = resolveNodeCollisions(nodes, visibleIds, anchorId, nodeSizes, COLLISION_PAD)
-    const changed = resolved.some(
-      (n, idx) => Math.abs(n.x - nodes[idx].x) > 0.5 || Math.abs(n.y - nodes[idx].y) > 0.5,
+    const homeX = anchor.homeX ?? anchor.x
+    const homeY = anchor.homeY ?? anchor.y
+    const slot = findNearestFreeSlot(
+      nodes,
+      visibleIds,
+      anchor,
+      homeX,
+      homeY,
+      anchor.x,
+      anchor.y,
+      nodeSizes,
+      COLLISION_PAD,
     )
-    if (changed) {
-      animateDisplacedNodes(nodes, resolved, 440)
-      onNodesChange(resolved)
+    if (Math.abs(slot.x - anchor.x) > 0.5 || Math.abs(slot.y - anchor.y) > 0.5) {
+      glideNodeTo(anchor.id, anchor.x, anchor.y, slot.x, slot.y, 380)
+      onNodesChange(
+        nodes.map((n) => (n.id === anchor.id ? { ...n, x: slot.x, y: slot.y } : n)),
+      )
     }
   }, [nodeSizes])
 
@@ -1263,12 +1266,8 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           const isWarmerActive =
             node.kind === 'warmer' && warmerState.running && warmerState.cdp_connected
           const cardWidth = DEFAULT_WIDTH(node)
-          const cardHeight =
-            node.expanded && node.height
-              ? node.height
-              : isSpecialBranch
-              ? DEFAULT_HEIGHT(node)
-              : undefined
+          const cardHeight = isSpecialBranch ? DEFAULT_HEIGHT(node) : undefined
+          const cardBorderRadius = node.expanded || isSpecialBranch ? 12 : 16
           const showAscii = isRoot || hoveredId === node.id
           const nodeZIndex =
             draggingId === node.id || resizing?.id === node.id
@@ -1296,11 +1295,12 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 top: node.y,
                 width: cardWidth,
                 height: cardHeight,
+                borderRadius: cardBorderRadius,
                 zIndex: nodeZIndex,
                 transition:
                   resizing?.id === node.id
                     ? undefined
-                    : 'width 360ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    : 'width 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1)',
                 ...(isWarmerActive
                   ? {
                       borderColor: 'rgba(16, 185, 129, 0.55)',
@@ -1475,19 +1475,40 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 </div>
               </div>
 
-              {/* Adaptive Node Body (butter-smooth expand/collapse) */}
+              {/* Adaptive Node Body (silky-smooth synchronized expand/collapse) */}
               <AnimatePresence initial={false}>
                 {(node.expanded || isSpecialBranch) && !isRoot && !isBranch && (
                   <motion.div
                     key="node-body"
-                    initial={isSpecialBranch ? false : { height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
-                    className="overflow-hidden flex-1 min-h-0 flex flex-col"
+                    initial={isSpecialBranch ? false : { height: 0 }}
+                    animate={{
+                      height: 'auto',
+                      transition: { duration: 0.36, ease: [0.22, 1, 0.36, 1] },
+                    }}
+                    exit={{
+                      height: 0,
+                      transition: { duration: 0.36, ease: [0.22, 1, 0.36, 1] },
+                    }}
+                    className={`overflow-hidden ${isSpecialBranch ? 'flex-1 min-h-0 flex flex-col' : ''}`}
                   >
-                    <div
+                    <motion.div
+                      initial={isSpecialBranch ? false : { opacity: 0, y: 6 }}
+                      animate={{
+                        opacity: 1,
+                        y: 0,
+                        transition: { duration: 0.24, delay: 0.1, ease: [0.22, 1, 0.36, 1] },
+                      }}
+                      exit={{
+                        opacity: 0,
+                        y: -6,
+                        transition: { duration: 0.18, ease: 'easeOut' },
+                      }}
                       onWheel={(e) => e.stopPropagation()}
+                      style={
+                        !isSpecialBranch && node.height
+                          ? { height: Math.max(120, node.height - 58) }
+                          : undefined
+                      }
                       className="border-t border-white/[0.07] p-3 flex-1 min-h-0 overflow-y-auto flex flex-col"
                     >
                       {node.kind === 'radar' && (
@@ -1608,7 +1629,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                           onDelete={deleteNode}
                         />
                       )}
-                    </div>
+                    </motion.div>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -1639,6 +1660,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                         e.stopPropagation()
                         setFocusedId(node.id)
                         if (e.button !== 0) return
+                        cancelNodeGlide(node.id)
                         const sz = nodeSizes[node.id]
                         setResizing({
                           id: node.id,

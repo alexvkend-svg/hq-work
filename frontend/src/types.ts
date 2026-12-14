@@ -55,6 +55,8 @@ export interface WorkspaceNode {
   subtitle?: string
   x: number
   y: number
+  homeX?: number
+  homeY?: number
   width?: number
   height?: number
   expanded: boolean

@@ -941,6 +941,8 @@ export const App: React.FC = () => {
         n.kind === 'settings-branch'
       return {
         ...n,
+        homeX: undefined,
+        homeY: undefined,
         expanded: isSpecial ? n.expanded : false,
         collapsedChildren: n.kind === 'root' || n.kind === 'branch' ? false : n.collapsedChildren,
       }

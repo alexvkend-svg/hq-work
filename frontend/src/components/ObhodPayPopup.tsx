@@ -3,15 +3,14 @@ import { AnimatePresence, motion } from 'framer-motion'
 import {
   ArrowUpRight,
   Coins,
+  Cpu,
   CreditCard,
   Flame,
-  Gift,
   Megaphone,
   Radio,
   Sparkles,
   Star,
-  TrendingUp,
-  Users,
+  Terminal,
   X,
   Zap,
 } from 'lucide-react'
@@ -73,9 +72,9 @@ const TelegramPlaneIcon: React.FC<{ className?: string }> = ({ className = 'w-3 
   </svg>
 )
 
-// 12 distinct lively promo variations:
-// - 5 for @obhodpaybot
-// - 4 for @obhodpay
+// Rotating promo variations:
+// - 5 service promos for @obhodpaybot
+// - 3 AI & App Updates promos for @obhodpay
 // - 3 native ad cards ("Тут могла быть ваша реклама")
 const PROMO_VARIANTS: PromoVariant[] = [
   // 1) Bot #1 — Steam 0%
@@ -91,17 +90,17 @@ const PROMO_VARIANTS: PromoVariant[] = [
     icon: <Zap className="w-3.5 h-3.5 text-emerald-300 shrink-0" />,
     dotClass: 'bg-emerald-400',
   },
-  // 2) Channel #1 — Live FX & crypto rates
+  // 2) Channel Variation A — AI & App Updates
   {
-    id: 'channel-rates',
+    id: 'channel-ai-software',
     kind: 'channel',
     badge: 'OBHOD КАНАЛ',
-    title: 'Живые курсы валют и крипты',
-    description: 'Свежие котировки USDT, USD, KZT и RUB каждый день — удобно следить за выгодным моментом.',
+    title: 'Новости ИИ и обновы софта',
+    description: 'Свежие релизы нейросетей, апдейты OBHOD Space и наши новые инструменты без воды.',
     handle: '@obhodpay',
     url: OBHOD_CHANNEL_URL,
-    cta: 'Смотреть',
-    icon: <TrendingUp className="w-3.5 h-3.5 text-sky-300 shrink-0" />,
+    cta: 'Читать',
+    icon: <Radio className="w-3.5 h-3.5 text-sky-300 shrink-0" />,
     dotClass: 'bg-sky-400',
   },
   // 3) Bot #2 — Foreign subscriptions
@@ -141,17 +140,17 @@ const PROMO_VARIANTS: PromoVariant[] = [
     icon: <Star className="w-3.5 h-3.5 text-amber-300 shrink-0" />,
     dotClass: 'bg-emerald-400',
   },
-  // 6) Channel #2 — Bonuses & giveaways
+  // 6) Channel Variation B — Studio projects & patch notes
   {
-    id: 'channel-giveaways',
+    id: 'channel-studio-updates',
     kind: 'channel',
-    badge: 'OBHOD КАНАЛ',
-    title: 'Розыгрыши, бонусы и промокоды',
-    description: 'Регулярные дропы кэшбэка, подарочных карт и закрытых промокодов для подписчиков канала.',
+    badge: 'OBHOD STUDIO',
+    title: 'Что нового в наших проектах',
+    description: 'Разборы ИИ-фишек, патчноуты обновлений и закрытые анонсы в основном канале.',
     handle: '@obhodpay',
     url: OBHOD_CHANNEL_URL,
-    cta: 'Забрать',
-    icon: <Gift className="w-3.5 h-3.5 text-sky-300 shrink-0" />,
+    cta: 'Перейти',
+    icon: <Terminal className="w-3.5 h-3.5 text-sky-300 shrink-0" />,
     dotClass: 'bg-sky-400',
   },
   // 7) Bot #4 — Fast USDT / KZT / RUB exchange
@@ -178,17 +177,17 @@ const PROMO_VARIANTS: PromoVariant[] = [
     icon: <Megaphone className="w-3.5 h-3.5 text-amber-300 shrink-0" />,
     dotClass: 'bg-amber-400',
   },
-  // 9) Channel #3 — Updates & drops
+  // 9) Channel Variation C — AI & Dev News
   {
-    id: 'channel-updates',
+    id: 'channel-ai-dev-news',
     kind: 'channel',
-    badge: 'OBHOD КАНАЛ',
-    title: 'Обновления и дропы OBHOD',
-    description: 'Узнавайте первыми о новых платёжных направлениях, функциях OBHOD Space и выгодных лимитах.',
+    badge: 'AI & DEV NEWS',
+    title: 'Главное из мира нейросетей',
+    description: 'Тестируем новые модели, делимся промптами и выкатываем обновы наших программ.',
     handle: '@obhodpay',
     url: OBHOD_CHANNEL_URL,
-    cta: 'Подписаться',
-    icon: <Radio className="w-3.5 h-3.5 text-sky-300 shrink-0" />,
+    cta: 'Открыть',
+    icon: <Cpu className="w-3.5 h-3.5 text-sky-300 shrink-0" />,
     dotClass: 'bg-sky-400',
   },
   // 10) Bot #5 — Digital gift cards
@@ -204,20 +203,7 @@ const PROMO_VARIANTS: PromoVariant[] = [
     icon: <CreditCard className="w-3.5 h-3.5 text-emerald-300 shrink-0" />,
     dotClass: 'bg-emerald-400',
   },
-  // 11) Channel #4 — Community perks
-  {
-    id: 'channel-community',
-    kind: 'channel',
-    badge: 'OBHOD КАНАЛ',
-    title: 'Привилегии комьюнити OBHOD',
-    description: 'Инсайды по зарубежным оплатам, полезные гайды и специальные условия для участников канала.',
-    handle: '@obhodpay',
-    url: OBHOD_CHANNEL_URL,
-    cta: 'Открыть',
-    icon: <Users className="w-3.5 h-3.5 text-sky-300 shrink-0" />,
-    dotClass: 'bg-sky-400',
-  },
-  // 12) Ad #3 — Native workspace offer
+  // 11) Ad #3 — Native workspace offer
   {
     id: 'ad-partner',
     kind: 'ad',
