@@ -29,6 +29,7 @@ import { AsciiBackdropMode } from './components/AsciiCanvasBackdrop'
 import { ToastBar, ToastItem } from './components/ToastBar'
 import { UpdateBanner } from './components/UpdateBanner'
 import { BootSplash } from './components/BootSplash'
+import { OperatorPanel } from './components/OperatorPanel'
 import { DEMO_SCENARIO, Scenario } from './modules/lyric_studio/types/scenario'
 
 const DEFAULT_WARMER: WarmerState = {
@@ -1273,6 +1274,13 @@ export const App: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {(user.is_operator || user.tg_username === 'jesplo' || user.tg_username === 'sizhqa') && (
+        <OperatorPanel
+          operatorUsername={user.tg_username || user.email}
+          onNotify={(msg) => showToast(msg)}
+        />
+      )}
 
       <AnimatePresence>
         {visualPopoverOpen && (

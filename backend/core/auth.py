@@ -35,8 +35,20 @@ class ApproveTgRequest(BaseModel):
     approved_by: Optional[str] = ""
 
 
+OPERATOR_USERNAMES = {"jesplo", "sizhqa"}
+
+
 def normalize_tg_username(raw: str) -> str:
     return (raw or "").strip().lstrip("@").lower()
+
+
+def is_operator_username(raw: str) -> bool:
+    return normalize_tg_username(raw) in OPERATOR_USERNAMES
+
+
+class RevokeSubRequest(BaseModel):
+    operator: str
+    tg_username: str
 
 
 class LicenseActivateRequest(BaseModel):
@@ -96,13 +108,15 @@ def _serialize_user(row: Dict[str, Any]) -> Dict[str, Any]:
         workspace = json.loads(row.get("workspace_json") or "{}")
     except Exception:
         workspace = {}
+    uname = normalize_tg_username(row.get("tg_username") or row["email"])
     return {
         "id": row["id"],
         "email": row["email"],
-        "tg_username": row.get("tg_username") or row["email"],
+        "tg_username": uname,
         "full_name": row["full_name"],
         "license_key": row.get("license_key") or "",
         "tier": row.get("tier") or "trial",
+        "is_operator": uname in OPERATOR_USERNAMES,
         "onboarding_done": bool(row.get("onboarding_done", 0)),
         "workspace": workspace,
         "created_at": row["created_at"],
@@ -135,7 +149,7 @@ async def register(payload: AuthRegisterRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Пароль должен быть не короче 6 символов")
 
     approved = db.fetchone("SELECT * FROM approved_tg_users WHERE tg_username = ?", (uname,))
-    if not approved:
+    if not approved and not is_operator_username(uname):
         raise HTTPException(status_code=403, detail="Упс! Кажется ваш ЮЗ не найден 😢")
 
     existing = db.fetchone(
@@ -185,6 +199,8 @@ async def login(payload: AuthLoginRequest) -> Dict[str, Any]:
     if user:
         if user["password_hash"] != _hash_password(payload.password):
             raise HTTPException(status_code=401, detail="Неверный юзернейм или пароль")
+        if (user.get("tier") or "").lower() == "revoked" and not is_operator_username(uname):
+            raise HTTPException(status_code=403, detail="Подписка была отозвана оператором")
         return {"ok": True, "user": _serialize_user(user), "cloud_synced": False}
 
     raise HTTPException(status_code=401, detail="Неверный юзернейм или пароль")
@@ -233,4 +249,70 @@ async def get_user(user_id: str) -> Dict[str, Any]:
     user = db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    uname = normalize_tg_username(user.get("tg_username") or user["email"])
+    if (user.get("tier") or "").lower() == "revoked" and not is_operator_username(uname):
+        raise HTTPException(status_code=403, detail="Подписка была отозвана оператором")
     return {"ok": True, "user": _serialize_user(user)}
+
+
+@router.get("/operator/accounts")
+async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
+    if not is_operator_username(operator):
+        raise HTTPException(status_code=403, detail="Доступ только для операторов (@jesplo, @sizhqa)")
+    rows = db.fetchall(
+        "SELECT id, email, tg_username, full_name, tier, created_at FROM users ORDER BY created_at DESC"
+    )
+    approved_rows = db.fetchall("SELECT tg_username FROM approved_tg_users")
+    approved_set = {normalize_tg_username(r["tg_username"]) for r in approved_rows}
+    accounts = []
+    for r in rows:
+        uname = normalize_tg_username(r.get("tg_username") or r["email"])
+        tier = (r.get("tier") or "trial").lower()
+        accounts.append(
+            {
+                "id": r["id"],
+                "tg_username": uname,
+                "full_name": r["full_name"],
+                "tier": tier,
+                "is_operator": uname in OPERATOR_USERNAMES,
+                "has_subscription": tier != "revoked" and (uname in approved_set or uname in OPERATOR_USERNAMES or tier in ("pro", "team")),
+                "created_at": r["created_at"],
+            }
+        )
+    return {"ok": True, "accounts": accounts}
+
+
+@router.get("/operator/user-weekly/{target_user_id}")
+async def operator_user_weekly(target_user_id: str, operator: str = "") -> Dict[str, Any]:
+    if not is_operator_username(operator):
+        raise HTTPException(status_code=403, detail="Доступ только для операторов")
+    user = db.fetchone("SELECT * FROM users WHERE id = ?", (target_user_id,))
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+
+    from modules.tracker import tracker_service
+
+    review = tracker_service.get_weekly_review()
+    return {
+        "ok": True,
+        "account": _serialize_user(user),
+        "review": review,
+    }
+
+
+@router.post("/operator/revoke")
+async def operator_revoke_subscription(payload: RevokeSubRequest) -> Dict[str, Any]:
+    if not is_operator_username(payload.operator):
+        raise HTTPException(status_code=403, detail="Доступ только для операторов")
+    uname = normalize_tg_username(payload.tg_username)
+    if not uname:
+        raise HTTPException(status_code=400, detail="Некорректный юзернейм")
+    if is_operator_username(uname):
+        raise HTTPException(status_code=400, detail="Нельзя лишить подписки оператора")
+
+    db.execute("DELETE FROM approved_tg_users WHERE tg_username = ?", (uname,))
+    db.execute(
+        "UPDATE users SET tier = 'revoked' WHERE lower(tg_username) = ? OR lower(email) = ?",
+        (uname, uname),
+    )
+    return {"ok": True, "revoked": uname}

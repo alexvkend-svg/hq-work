@@ -79,6 +79,7 @@ export interface UserProfile {
   full_name: string
   license_key: string
   tier: Tier
+  is_operator?: boolean
   onboarding_done: boolean
   workspace: {
     nodes?: WorkspaceNode[]
