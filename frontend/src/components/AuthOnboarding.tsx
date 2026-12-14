@@ -10,6 +10,53 @@ interface AuthOnboardingProps {
   onComplete: (user: UserProfile) => void
 }
 
+export const REGIONAL_RADAR_NODES: WorkspaceNode[] = [
+  {
+    id: 'radar-kz',
+    parentId: 'branch-orders',
+    kind: 'radar',
+    title: 'Заказы • Казахстан',
+    subtitle: 'KZ · Онлайн',
+    countryFilter: 'KZ',
+    x: 920,
+    y: -70,
+    expanded: false,
+  },
+  {
+    id: 'radar-ru',
+    parentId: 'branch-orders',
+    kind: 'radar',
+    title: 'Заказы • Россия',
+    subtitle: 'RU · Онлайн',
+    countryFilter: 'RU',
+    x: 920,
+    y: 5,
+    expanded: false,
+  },
+  {
+    id: 'radar-by',
+    parentId: 'branch-orders',
+    kind: 'radar',
+    title: 'Заказы • Беларусь',
+    subtitle: 'BY · Онлайн',
+    countryFilter: 'BY',
+    x: 920,
+    y: 80,
+    expanded: false,
+  },
+  {
+    id: 'radar-global',
+    parentId: 'branch-orders',
+    kind: 'radar',
+    title: 'Заказы • Зарубеж',
+    subtitle: 'Global · US / EU Remote',
+    countryFilter: 'GLOBAL',
+    x: 920,
+    y: 155,
+    expanded: false,
+  },
+]
+
 // Clean 3-branch structure around central HQ WORK core (NO System Monitor!)
 export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => {
   const nodes: WorkspaceNode[] = [
@@ -82,7 +129,7 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
     )
   }
 
-  // Branch 2: Заказы (Top-Right — 4 отдельных ветки по странам)
+  // Branch 2: Заказы (Top-Right — 4 отдельных ветки по регионам)
   if (enabledModules.includes('orders')) {
     nodes.push(
       {
@@ -90,55 +137,12 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         parentId: 'root',
         kind: 'branch',
         title: 'Заказы',
-        subtitle: 'Только онлайн · СНГ',
+        subtitle: 'KZ · RU · BY · Global',
         x: 680,
         y: 65,
         expanded: false,
       },
-      {
-        id: 'radar-kz',
-        parentId: 'branch-orders',
-        kind: 'radar',
-        title: 'Заказы KZ',
-        subtitle: 'Казахстан · Онлайн',
-        countryFilter: 'KZ',
-        x: 920,
-        y: -70,
-        expanded: false,
-      },
-      {
-        id: 'radar-ru',
-        parentId: 'branch-orders',
-        kind: 'radar',
-        title: 'Заказы RU',
-        subtitle: 'Россия · Онлайн',
-        countryFilter: 'RU',
-        x: 920,
-        y: 5,
-        expanded: false,
-      },
-      {
-        id: 'radar-by',
-        parentId: 'branch-orders',
-        kind: 'radar',
-        title: 'Заказы BY',
-        subtitle: 'Беларусь · Онлайн',
-        countryFilter: 'BY',
-        x: 920,
-        y: 80,
-        expanded: false,
-      },
-      {
-        id: 'radar-ua',
-        parentId: 'branch-orders',
-        kind: 'radar',
-        title: 'Заказы UA',
-        subtitle: 'Украина · Онлайн',
-        countryFilter: 'UA',
-        x: 920,
-        y: 155,
-        expanded: false,
-      },
+      ...REGIONAL_RADAR_NODES.map((n) => ({ ...n })),
     )
   }
 

@@ -14,30 +14,54 @@ from core.database import db
 
 router = APIRouter(prefix="/api/radar", tags=["radar"])
 
+SUPPORTED_COUNTRIES = ("KZ", "RU", "BY", "GLOBAL")
+
 NICHE_KEYWORDS = {
-    "sites": ["сайт", "лендинг", "react", "next", "wordpress", "tilda", "верстка", "frontend", "веб", "web"],
-    "bots": ["бот", "telegram", "aiogram", "telebot", "discord", "автоматизация", "парсер", "скрипт"],
-    "design": ["дизайн", "figma", "ui", "ux", "логотип", "баннер", "оформление", "презентация"],
-    "editing": ["монтаж", "видео", "reels", "shorts", "premiere", "after effects", "capcut"],
-    "smm": ["smm", "таргет", "реклама", "продвижение", "контент", "tiktok"],
-    "scripts": ["python", "скрипт", "парсинг", "api", "интеграция", "fastapi", "selenium", "playwright"],
+    "sites": [
+        "сайт", "лендинг", "react", "next", "nextjs", "next.js", "wordpress",
+        "tilda", "верстка", "frontend", "веб", "web", "website", "landing",
+        "typescript", "javascript", "html", "css", "tailwind", "shopify",
+        "webflow", "fullstack", "full-stack", "full stack",
+    ],
+    "bots": [
+        "бот", "bot", "telegram", "aiogram", "telebot", "discord",
+        "автоматизация", "automation", "парсер", "скрипт", "scraper",
+        "scraping", "n8n", "zapier", "webhook", "chatbot",
+    ],
+    "design": [
+        "дизайн", "design", "designer", "figma", "ui", "ux", "логотип",
+        "logo", "баннер", "оформление", "презентация", "branding", "graphic",
+    ],
+    "editing": [
+        "монтаж", "видео", "video", "editor", "editing", "reels", "shorts",
+        "premiere", "after effects", "capcut", "motion", "youtube", "davinci",
+    ],
+    "smm": [
+        "smm", "таргет", "реклама", "продвижение", "контент", "tiktok",
+        "marketing", "social media", "seo", "growth", "copywriting",
+    ],
+    "scripts": [
+        "python", "скрипт", "script", "парсинг", "scraping", "parser",
+        "api", "интеграция", "integration", "fastapi", "selenium",
+        "playwright", "nodejs", "node.js", "backend", "automation",
+    ],
 }
 
 TELEGRAM_CHANNELS_BY_COUNTRY = {
     "KZ": ["freelance_kz", "it_kz_jobs", "kz_freelance"],
     "RU": ["freelance_ru_orders", "dev_orders_cis", "work_for_it"],
     "BY": ["freelance_by", "it_belarus_jobs"],
-    "UA": ["freelance_ua_orders", "it_ua_freelance"],
+    "GLOBAL": ["remote_dev_jobs", "remotedevjobs", "freelance_remote_jobs"],
 }
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 
 
 class RadarFilterRequest(BaseModel):
-    countries: List[str] = ["KZ", "RU", "BY", "UA"]
+    countries: List[str] = ["KZ", "RU", "BY", "GLOBAL"]
     niches: List[str] = ["sites", "bots", "scripts"]
     keywords: List[str] = []
     stop_words: List[str] = []
@@ -45,21 +69,51 @@ class RadarFilterRequest(BaseModel):
     telegram_channels: List[str] = []
 
 
+def _normalize_country(code: str) -> Optional[str]:
+    c = (code or "").strip().upper()
+    if c == "UA":
+        return "GLOBAL"
+    if c in SUPPORTED_COUNTRIES:
+        return c
+    return None
+
+
+def _normalize_countries(countries: List[str]) -> List[str]:
+    if not countries:
+        return list(SUPPORTED_COUNTRIES)
+    normalized: List[str] = []
+    for raw in countries:
+        c = _normalize_country(raw)
+        if c and c not in normalized:
+            normalized.append(c)
+    return normalized
+
+
 def _extract_budget_num(text: str) -> int:
     if not text:
         return 0
     cleaned = text.replace(" ", "").replace("\xa0", "")
-    nums = re.findall(r"\d+", cleaned)
-    if not nums:
-        return 0
-    val = int(nums[0])
-    if "$" in text or "usd" in text.lower():
+    cleaned = re.sub(r"(?<=\d),(?=\d{3}\b)", "", cleaned)
+    k_match = re.search(r"(\d+(?:[.,]\d+)?)\s*k\b", cleaned, re.IGNORECASE)
+    if k_match:
+        val = int(float(k_match.group(1).replace(",", ".")) * 1000)
+    else:
+        nums = re.findall(r"\d+", cleaned)
+        if not nums:
+            return 0
+        val = int(nums[0])
+    lower = text.lower()
+    if "$" in text or "usd" in lower:
         return val * 95
-    if "₸" in text or "kzt" in text.lower() or "тг" in text.lower():
+    if "€" in text or "eur" in lower:
+        return val * 105
+    if "£" in text or "gbp" in lower:
+        return val * 120
+    if "₸" in text or "kzt" in lower or "тг" in lower:
         return int(val * 0.2)
-    if "byn" in text.lower():
+    if "byn" in lower:
         return val * 30
-    if "грн" in text.lower() or "uah" in text.lower():
+    if "грн" in lower or "uah" in lower:
         return int(val * 2.4)
     return val
 
@@ -136,39 +190,139 @@ async def _fetch_fl_rss(client: httpx.AsyncClient) -> Dict[str, Any]:
         return {"source": "FL.ru", "status": "error", "error": str(exc)[:80], "items": []}
 
 
-async def _fetch_freelancehunt(client: httpx.AsyncClient) -> Dict[str, Any]:
+async def _fetch_remoteok(client: httpx.AsyncClient) -> Dict[str, Any]:
     items: List[Dict[str, Any]] = []
     try:
-        r = await client.get("https://freelancehunt.com/projects", headers=HEADERS)
+        r = await client.get("https://remoteok.com/api", headers=HEADERS)
         r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
-        for row in soup.select("table.project-list tr")[:20]:
-            a = row.select_one("a.biggest") or row.select_one("a[href*='/project/']")
-            if not a:
+        data = r.json()
+        if not isinstance(data, list):
+            return {"source": "RemoteOK", "status": "ok", "items": []}
+        for job in data:
+            if not isinstance(job, dict) or not job.get("position") or not job.get("url"):
                 continue
-            title = a.get_text(strip=True)
-            url = a.get("href", "")
-            if url.startswith("/"):
-                url = f"https://freelancehunt.com{url}"
-            price_el = row.select_one(".price") or row.select_one("td:nth-child(2)")
-            budget = price_el.get_text(" ", strip=True) if price_el else "Договорная"
+            position = str(job.get("position", "")).strip()
+            company = str(job.get("company", "")).strip()
+            title = f"{position} — {company}" if company else position
+            url = str(job.get("url", "")).strip()
+            sal_min = int(job.get("salary_min") or 0)
+            sal_max = int(job.get("salary_max") or 0)
+            if sal_min > 0 and sal_max > 0:
+                budget = f"${sal_min:,} - ${sal_max:,}"
+                budget_num = sal_max * 95
+            elif sal_max > 0 or sal_min > 0:
+                val = sal_max or sal_min
+                budget = f"${val:,}"
+                budget_num = val * 95
+            else:
+                budget = "Remote / Negotiable"
+                budget_num = 0
+            tags = [str(t).strip() for t in (job.get("tags") or []) if t]
+            loc = str(job.get("location") or "Worldwide").strip()
+            raw_desc = re.sub(r"<[^>]+>", " ", str(job.get("description") or ""))
+            clean_desc = re.sub(r"\s+", " ", raw_desc).strip()
+            prefix = f"[{loc}] {', '.join(tags[:6])}" if tags else f"[{loc}]"
+            desc = f"{prefix} · {clean_desc}"[:220] if clean_desc else prefix[:220]
+            pub = str(job.get("date") or "Today")[:10]
             items.append(
                 {
-                    "id": _make_id("Freelancehunt", url, title),
-                    "source": "Freelancehunt",
-                    "country": "UA",
+                    "id": _make_id("RemoteOK", url, title),
+                    "source": "RemoteOK",
+                    "country": "GLOBAL",
+                    "title": title,
+                    "budget": budget,
+                    "budget_num": budget_num,
+                    "url": url,
+                    "niche": "dev",
+                    "description": desc,
+                    "published_at": pub,
+                }
+            )
+            if len(items) >= 25:
+                break
+        return {"source": "RemoteOK", "status": "ok", "items": items}
+    except Exception as exc:
+        return {"source": "RemoteOK", "status": "error", "error": str(exc)[:80], "items": []}
+
+
+async def _fetch_weworkremotely_rss(client: httpx.AsyncClient) -> Dict[str, Any]:
+    items: List[Dict[str, Any]] = []
+    try:
+        r = await client.get("https://weworkremotely.com/remote-jobs.rss", headers=HEADERS)
+        r.raise_for_status()
+        root = ET.fromstring(r.text)
+        for item in root.findall("./channel/item")[:25]:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            if not title or not link:
+                continue
+            raw_desc = (item.findtext("description") or "").strip()
+            clean_desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw_desc)).strip()
+            region = (item.findtext("region") or "Anywhere").strip()
+            category = (item.findtext("category") or "").strip()
+            skills = (item.findtext("skills") or "").strip()
+            pub = (item.findtext("pubDate") or "Recently").strip()[:16]
+            m = re.search(r"(\$\s?\d[\d,.]*\s*[kK]?(?:\s*[-–]\s*\$?\s?\d[\d,.]*\s*[kK]?)?)", f"{title} {clean_desc}")
+            budget = m.group(1).strip() if m else "Remote / Negotiable"
+            meta = " · ".join(p for p in (f"[{region}]", category, skills) if p)
+            desc = f"{meta} · {clean_desc}"[:220] if meta else clean_desc[:220]
+            items.append(
+                {
+                    "id": _make_id("WeWorkRemotely", link, title),
+                    "source": "WeWorkRemotely",
+                    "country": "GLOBAL",
                     "title": title,
                     "budget": budget,
                     "budget_num": _extract_budget_num(budget),
-                    "url": url,
+                    "url": link,
                     "niche": "dev",
-                    "description": "",
-                    "published_at": "Сегодня",
+                    "description": desc,
+                    "published_at": pub,
                 }
             )
-        return {"source": "Freelancehunt", "status": "ok", "items": items}
+        return {"source": "WeWorkRemotely", "status": "ok", "items": items}
     except Exception as exc:
-        return {"source": "Freelancehunt", "status": "error", "error": str(exc)[:80], "items": []}
+        return {"source": "WeWorkRemotely", "status": "error", "error": str(exc)[:80], "items": []}
+
+
+async def _fetch_remotive(client: httpx.AsyncClient) -> Dict[str, Any]:
+    items: List[Dict[str, Any]] = []
+    try:
+        r = await client.get("https://remotive.com/api/remote-jobs?limit=25", headers=HEADERS)
+        r.raise_for_status()
+        data = r.json()
+        for job in (data.get("jobs") or [])[:25]:
+            raw_title = str(job.get("title") or "").strip()
+            company = str(job.get("company_name") or "").strip()
+            url = str(job.get("url") or "").strip()
+            if not raw_title or not url:
+                continue
+            title = f"{raw_title} — {company}" if company else raw_title
+            salary = str(job.get("salary") or "").strip() or "Remote / Negotiable"
+            tags = [str(t).strip() for t in (job.get("tags") or []) if t]
+            loc = str(job.get("candidate_required_location") or "Worldwide").strip()
+            raw_desc = re.sub(r"<[^>]+>", " ", str(job.get("description") or ""))
+            clean_desc = re.sub(r"\s+", " ", raw_desc).strip()
+            prefix = f"[{loc}] {', '.join(tags[:6])}" if tags else f"[{loc}]"
+            desc = f"{prefix} · {clean_desc}"[:220] if clean_desc else prefix[:220]
+            pub = str(job.get("publication_date") or "Today")[:10]
+            items.append(
+                {
+                    "id": _make_id("Remotive", url, title),
+                    "source": "Remotive",
+                    "country": "GLOBAL",
+                    "title": title,
+                    "budget": salary,
+                    "budget_num": _extract_budget_num(salary),
+                    "url": url,
+                    "niche": "dev",
+                    "description": desc,
+                    "published_at": pub,
+                }
+            )
+        return {"source": "Remotive", "status": "ok", "items": items}
+    except Exception as exc:
+        return {"source": "Remotive", "status": "error", "error": str(exc)[:80], "items": []}
 
 
 async def _fetch_telegram_channel(client: httpx.AsyncClient, channel: str, country: str) -> Dict[str, Any]:
@@ -220,7 +374,10 @@ class RadarService:
 
     def _is_online_only(self, item: Dict[str, Any]) -> bool:
         text = f"{item.get('title', '')} {item.get('description', '')}".lower()
-        remote_markers = ("удалён", "удален", "remote", "онлайн", "online", "фриланс", "freelance")
+        remote_markers = (
+            "удалён", "удален", "remote", "онлайн", "online",
+            "фриланс", "freelance", "anywhere", "worldwide",
+        )
         if any(m in text for m in remote_markers):
             return True
         offline_markers = (
@@ -241,6 +398,10 @@ class RadarService:
             "г. минск",
             "г. санкт-петербург",
             "полный день в офисе",
+            "on-site",
+            "onsite",
+            "in-office",
+            "relocation required",
         )
         return not any(m in text for m in offline_markers)
 
@@ -270,15 +431,26 @@ class RadarService:
 
     async def scan(self, filters: RadarFilterRequest) -> Dict[str, Any]:
         self.scanning = True
-        countries = [c.upper() for c in filters.countries] or ["KZ", "RU", "BY", "UA"]
+        countries = _normalize_countries(filters.countries)
+        now = time.time()
+
+        if not countries:
+            self.last_sources = []
+            self.scanning = False
+            payload = {"orders": [], "sources": [], "scanned_at": now}
+            if self._broadcaster:
+                await self._broadcaster({"type": "radar:update", "data": payload})
+            return payload
 
         async with httpx.AsyncClient(timeout=9.0, follow_redirects=True) as client:
             tasks = []
             if "RU" in countries:
                 tasks.append(_fetch_habr(client))
                 tasks.append(_fetch_fl_rss(client))
-            if "UA" in countries:
-                tasks.append(_fetch_freelancehunt(client))
+            if "GLOBAL" in countries:
+                tasks.append(_fetch_remoteok(client))
+                tasks.append(_fetch_weworkremotely_rss(client))
+                tasks.append(_fetch_remotive(client))
 
             seen_ch = set()
             for c in countries:
@@ -297,7 +469,7 @@ class RadarService:
 
         sources_status: List[Dict[str, Any]] = []
         matched: List[Dict[str, Any]] = []
-        now = time.time()
+        seen_ids = set()
 
         for res in results:
             if isinstance(res, Exception):
@@ -311,9 +483,14 @@ class RadarService:
                 }
             )
             for item in res.get("items", []):
-                if item["country"] not in countries:
+                norm_country = _normalize_country(str(item.get("country") or ""))
+                if not norm_country or norm_country not in countries:
+                    continue
+                item["country"] = norm_country
+                if item["id"] in seen_ids:
                     continue
                 if self._matches_filters(item, filters):
+                    seen_ids.add(item["id"])
                     item["online"] = True
                     matched.append(item)
                     db.execute(
@@ -345,17 +522,34 @@ class RadarService:
             await self._broadcaster({"type": "radar:update", "data": payload})
         return payload
 
-    def get_cached(self) -> Dict[str, Any]:
+    def get_cached(self, country: Optional[str] = None) -> Dict[str, Any]:
+        if country:
+            norm = _normalize_country(country)
+            if not norm:
+                return {"orders": [], "sources": self.last_sources}
+            rows = db.fetchall(
+                "SELECT * FROM orders_cache WHERE country = ? ORDER BY created_at DESC LIMIT 60",
+                (norm,),
+            )
+            return {"orders": rows, "sources": self.last_sources}
+
         rows = db.fetchall("SELECT * FROM orders_cache ORDER BY created_at DESC LIMIT 60")
-        return {"orders": rows, "sources": self.last_sources}
+        normalized_rows: List[Dict[str, Any]] = []
+        for row in rows:
+            norm = _normalize_country(str(row.get("country") or ""))
+            if not norm:
+                continue
+            row["country"] = norm
+            normalized_rows.append(row)
+        return {"orders": normalized_rows, "sources": self.last_sources}
 
 
 radar_service = RadarService()
 
 
 @router.get("/orders")
-async def get_cached_orders() -> Dict[str, Any]:
-    return radar_service.get_cached()
+async def get_cached_orders(country: Optional[str] = None) -> Dict[str, Any]:
+    return radar_service.get_cached(country=country)
 
 
 @router.post("/scan")

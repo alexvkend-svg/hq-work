@@ -5,7 +5,6 @@ import { RadarOrder, RadarSourceStatus } from '../../types'
 import { apiRequest } from '../../services/api'
 import { MorphButton } from '../MorphButton'
 
-const COUNTRIES = ['KZ', 'RU', 'BY', 'UA']
 const NICHES = [
   { id: 'sites', label: 'Сайты' },
   { id: 'bots', label: 'Боты' },
@@ -30,7 +29,8 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
   onOrdersUpdate,
   onSendOrderToAI,
 }) => {
-  const storageKey = countryFilter ? `hq_radar_filters_${countryFilter}` : 'hq_radar_filters'
+  const region = (countryFilter || 'KZ').toUpperCase()
+  const storageKey = `hq_radar_filters_${region}`
   const savedFilters = (() => {
     try {
       return JSON.parse(localStorage.getItem(storageKey) || '{}')
@@ -39,9 +39,6 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
     }
   })()
 
-  const [countries, setCountries] = useState<string[]>(
-    countryFilter ? [countryFilter] : savedFilters.countries || ['KZ', 'RU', 'BY', 'UA'],
-  )
   const [niches, setNiches] = useState<string[]>(savedFilters.niches || ['sites', 'bots', 'scripts'])
   const [keywords, setKeywords] = useState<string>(savedFilters.keywords || '')
   const [stopWords, setStopWords] = useState<string>(savedFilters.stopWords || '')
@@ -52,13 +49,13 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
   useEffect(() => {
     try {
       localStorage.setItem(
-        'hq_radar_filters',
-        JSON.stringify({ countries, niches, keywords, stopWords, minBudget, channels }),
+        storageKey,
+        JSON.stringify({ niches, keywords, stopWords, minBudget, channels }),
       )
     } catch {
       // ignore
     }
-  }, [countries, niches, keywords, stopWords, minBudget, channels])
+  }, [storageKey, niches, keywords, stopWords, minBudget, channels])
 
   useEffect(() => {
     apiRequest<{ orders: RadarOrder[]; sources: RadarSourceStatus[] }>('/api/radar/orders')
@@ -74,7 +71,7 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
     const res = await apiRequest<{ orders: RadarOrder[]; sources: RadarSourceStatus[] }>('/api/radar/scan', {
       method: 'POST',
       body: JSON.stringify({
-        countries,
+        countries: [region],
         niches,
         keywords: keywords.split(',').map((s) => s.trim()).filter(Boolean),
         stop_words: stopWords.split(',').map((s) => s.trim()).filter(Boolean),
@@ -82,7 +79,11 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
         telegram_channels: channels.split(',').map((s) => s.trim()).filter(Boolean),
       }),
     })
-    onOrdersUpdate(res.orders || [], res.sources || [])
+    const regionOrders = (res.orders || []).filter(
+      (o) => (o.country || '').toUpperCase() === region,
+    )
+    const otherOrders = orders.filter((o) => (o.country || '').toUpperCase() !== region)
+    onOrdersUpdate([...regionOrders, ...otherOrders], res.sources || [])
   }
 
   const openUrl = (url: string) => {
@@ -100,26 +101,11 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
       onWheel={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1">
-          {COUNTRIES.map((c) => {
-            const active = countries.includes(c)
-            return (
-              <motion.button
-                key={c}
-                type="button"
-                whileHover={{ scale: 1.04 }}
-                whileTap={{ scale: 0.95 }}
-                onClick={() => toggleItem(countries, c, setCountries)}
-                className={`px-1.5 py-1 rounded text-[10px] font-mono-num border ${
-                  active
-                    ? 'bg-zinc-100 text-zinc-950 border-white/20 font-medium'
-                    : 'bg-[#09090B] text-zinc-500 border-white/10 hover:text-zinc-300'
-                }`}
-              >
-                {c}
-              </motion.button>
-            )
-          })}
+        <div className="flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.12] font-mono-num text-[10px] font-medium tracking-wide text-zinc-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
+            {region}
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -227,9 +213,9 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
         className="nowheel flex-1 min-h-[140px] max-h-[296px] overflow-y-auto space-y-1.5 pr-1"
       >
         {(() => {
-          const visibleOrders = countryFilter
-            ? orders.filter((o) => o.country === countryFilter)
-            : orders
+          const visibleOrders = orders.filter(
+            (o) => (o.country || '').toUpperCase() === region,
+          )
           if (visibleOrders.length === 0) {
             return (
               <div className="text-[11px] text-zinc-600 text-center py-4 border border-dashed border-white/[0.07] rounded-lg">

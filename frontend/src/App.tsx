@@ -16,7 +16,7 @@ import { apiRequest, connectEngineWS } from './services/api'
 import { checkLocalAiHealth, LOCAL_AI_URL_CHANGED_EVENT } from './services/localAi'
 import { sound } from './services/sound'
 import { AsciiEdgeEffect } from './components/AsciiEdgeEffect'
-import { AuthOnboarding, buildDefaultNodes } from './components/AuthOnboarding'
+import { AuthOnboarding, REGIONAL_RADAR_NODES, buildDefaultNodes } from './components/AuthOnboarding'
 import { NodeCanvas } from './components/NodeCanvas'
 import { CommandPalette } from './components/CommandPalette'
 import { ObhodPayPopup } from './components/ObhodPayPopup'
@@ -67,7 +67,7 @@ const DEFAULT_MEDIA: MediaProgress = {
 const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
   root: { title: 'OBHOD SPACE', subtitle: 'by OBHOD STUDIO' },
   branch: { title: 'Ветка', subtitle: 'Группа узлов' },
-  radar: { title: 'Радар заказов (СНГ)', subtitle: 'KZ · RU · BY · UA' },
+  radar: { title: 'Заказы • Казахстан', subtitle: 'KZ · Онлайн' },
   warmer: { title: 'TikTok Warmer Pro', subtitle: 'Фоновый прогрев' },
   lyric: { title: 'iOS Lyric Studio', subtitle: 'Liquid Glass · 60fps' },
   'lyric-workspace': { title: 'Lyric Studio · Плеер', subtitle: '60fps · Sync 2.0' },
@@ -103,7 +103,67 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
   if (!filtered.length || !hasLyric) {
     return buildDefaultNodes(STARTER_BRANCHES)
   }
-  return filtered.map((n) => (n.kind === 'root' ? { ...n, title: 'OBHOD SPACE', subtitle: 'by OBHOD STUDIO' } : n))
+
+  const hadOrdersSection = filtered.some(
+    (n) => n.id === 'branch-orders' || n.kind === 'radar',
+  )
+
+  // Drop legacy unified `radar` or `radar-ua` nodes; preserve any user-added custom radar nodes that have a non-legacy countryFilter
+  let migrated: WorkspaceNode[] = filtered
+    .filter(
+      (n) =>
+        n.id !== 'radar' &&
+        n.id !== 'radar-ua' &&
+        !(n.kind === 'radar' && (n.countryFilter === 'UA' || !n.countryFilter)),
+    )
+    .map((n) => {
+      if (n.kind === 'root') {
+        return { ...n, title: 'OBHOD SPACE', subtitle: 'by OBHOD STUDIO' }
+      }
+      if (n.id === 'branch-orders') {
+        return {
+          ...n,
+          parentId: 'root',
+          kind: 'branch',
+          title: 'Заказы',
+          subtitle: 'KZ · RU · BY · Global',
+        }
+      }
+      const regional = REGIONAL_RADAR_NODES.find((r) => r.id === n.id)
+      if (regional) {
+        return {
+          ...n,
+          parentId: 'branch-orders',
+          kind: 'radar',
+          title: regional.title,
+          subtitle: regional.subtitle,
+          countryFilter: regional.countryFilter,
+        }
+      }
+      return n
+    })
+
+  if (hadOrdersSection) {
+    if (!migrated.some((n) => n.id === 'branch-orders')) {
+      migrated.push({
+        id: 'branch-orders',
+        parentId: 'root',
+        kind: 'branch',
+        title: 'Заказы',
+        subtitle: 'KZ · RU · BY · Global',
+        x: 680,
+        y: 65,
+        expanded: false,
+      })
+    }
+    for (const regional of REGIONAL_RADAR_NODES) {
+      if (!migrated.some((n) => n.id === regional.id)) {
+        migrated.push({ ...regional })
+      }
+    }
+  }
+
+  return migrated
 }
 
 function loadLocalSnapshot(userId: string): {
@@ -714,6 +774,7 @@ export const App: React.FC = () => {
       x: Math.round(worldX),
       y: Math.round(worldY),
       expanded: true,
+      countryFilter: kind === 'radar' ? 'KZ' : undefined,
       aiModelPreset: kind === 'ai' ? 'gemini' : undefined,
       aiMessages: kind === 'ai' ? [] : undefined,
       launcherItems: kind === 'launcher' ? [] : undefined,
@@ -1339,7 +1400,7 @@ export const App: React.FC = () => {
               [
                 ['lyric', 'iOS Lyric Studio (Liquid Glass)', -230, 310],
                 ['ai', 'AI Workspace (Без ключей)', 1030, 310],
-                ['radar', 'Радар заказов (СНГ)', 1030, 120],
+                ['radar', 'Заказы • Казахстан (KZ)', 1030, 120],
                 ['warmer', 'TikTok Warmer Pro', -230, 60],
                 ['media', 'Media Downloader', -230, 185],
                 ['markets', 'Markets & Converter', 1030, 440],

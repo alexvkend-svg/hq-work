@@ -969,6 +969,8 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               className={`group/node absolute rounded-xl border flex flex-col ${
                 node.kind === 'ai-local'
                   ? 'liquid-glass bg-[#0b0b0f]/80 border-emerald-400/25'
+                  : node.kind === 'radar'
+                  ? 'liquid-glass bg-[#0b0b0f]/82 border-white/[0.16]'
                   : isWarmerActive
                   ? 'bg-[#111114] border-emerald-500/55'
                   : active
@@ -1084,6 +1086,12 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                       ONLINE
                     </span>
                   )}
+                  {node.kind === 'radar' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.07] border border-white/[0.14] font-mono-num text-[9px] text-zinc-200 tracking-wide">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
+                      {(node.countryFilter || 'KZ').toUpperCase()}
+                    </span>
+                  )}
                   {hasChildren && (
                     <button
                       type="button"
@@ -1109,7 +1117,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 >
                   {node.kind === 'radar' && (
                     <RadarNodeCard
-                      countryFilter={node.countryFilter}
+                      countryFilter={node.countryFilter || 'KZ'}
                       orders={radarOrders}
                       sources={radarSources}
                       onOrdersUpdate={onRadarUpdate}
@@ -1438,7 +1446,6 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
             [
               ['lyric', 'iOS Lyric Studio (Liquid Glass)'],
               ['ai', 'AI Workspace (Без ключей)'],
-              ['radar', 'Радар заказов (СНГ)'],
               ['warmer', 'TikTok Warmer Pro'],
               ['media', 'Media Downloader'],
               ['markets', 'Markets & Converter'],
@@ -1462,6 +1469,43 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
             >
               {NODE_ICONS[kind]}
               {label}
+            </button>
+          ))}
+          <div className="my-1 border-t border-white/[0.08]" />
+          {(
+            [
+              ['KZ', 'Заказы • Казахстан', 'KZ · Онлайн'],
+              ['RU', 'Заказы • Россия', 'RU · Онлайн'],
+              ['BY', 'Заказы • Беларусь', 'BY · Онлайн'],
+              ['GLOBAL', 'Заказы • Зарубеж', 'Global · US / EU Remote'],
+            ] as const
+          ).map(([region, label, subtitle]) => (
+            <button
+              key={region}
+              type="button"
+              onClick={() => {
+                sound.playExpand()
+                const parentId = nodes.some((n) => n.id === 'branch-orders') ? 'branch-orders' : 'root'
+                const newNode: WorkspaceNode = {
+                  id: `radar-${region.toLowerCase()}-${Date.now()}`,
+                  parentId,
+                  kind: 'radar',
+                  title: label,
+                  subtitle,
+                  x: Math.round(ctxMenu.worldX),
+                  y: Math.round(ctxMenu.worldY),
+                  width: 340,
+                  height: 360,
+                  expanded: true,
+                  countryFilter: region,
+                }
+                onNodesChange([...nodes, newNode])
+                setCtxMenu(null)
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 hover:bg-[#18181B] hover:text-white flex items-center gap-2"
+            >
+              {NODE_ICONS.radar}
+              <span className="truncate">{label}</span>
             </button>
           ))}
         </div>
