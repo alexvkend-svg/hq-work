@@ -164,6 +164,24 @@ async def get_app_version() -> Dict[str, Any]:
     return {"ok": True, "version": _read_app_version()}
 
 
+@app.post("/api/presence/ping")
+async def presence_ping_alias(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from core.auth import SessionPingRequest, session_ping
+
+    req = SessionPingRequest(
+        user_id=str(payload.get("user_id") or ""),
+        session_token=str(payload.get("session_token") or ""),
+    )
+    return await session_ping(req)
+
+
+@app.get("/api/owner/users")
+async def owner_users_alias(operator: str = "jesplo", hide_test: bool = False) -> Dict[str, Any]:
+    from core.auth import operator_list_accounts
+
+    return await operator_list_accounts(operator=operator, hide_test=hide_test)
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
     await ws_manager.connect(ws)

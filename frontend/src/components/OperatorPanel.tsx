@@ -39,6 +39,7 @@ interface OperatorAccount {
   plain_password?: string
   session_version?: number
   registered?: boolean
+  is_test_account?: boolean
   created_at: number
 }
 
@@ -72,6 +73,7 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
 }) => {
   const [accounts, setAccounts] = useState<OperatorAccount[]>([])
   const [search, setSearch] = useState('')
+  const [hideTestAccounts, setHideTestAccounts] = useState(true)
   const [loading, setLoading] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [selected, setSelected] = useState<OperatorAccount | null>(null)
@@ -132,7 +134,7 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
 
   useEffect(() => {
     fetchAccounts()
-    const timer = window.setInterval(fetchAccounts, 15000)
+    const timer = window.setInterval(fetchAccounts, 6000)
     return () => window.clearInterval(timer)
   }, [operatorUsername])
 
@@ -344,16 +346,52 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
     }
   }
 
+  const testAccountsCount = useMemo(
+    () => accounts.filter((a) => a.is_test_account).length,
+    [accounts],
+  )
+
+  const visibleAccounts = useMemo(
+    () => (hideTestAccounts ? accounts.filter((a) => !a.is_test_account) : accounts),
+    [accounts, hideTestAccounts],
+  )
+
+  const onlineCount = useMemo(
+    () => visibleAccounts.filter((a) => a.online && !a.is_banned).length,
+    [visibleAccounts],
+  )
+
   const filteredAccounts = useMemo(() => {
     const q = search.trim().replace(/^@/, '').toLowerCase()
-    if (!q) return accounts
-    return accounts.filter(
+    if (!q) return visibleAccounts
+    return visibleAccounts.filter(
       (a) =>
         a.tg_username.toLowerCase().includes(q) ||
         a.full_name.toLowerCase().includes(q) ||
         (a.email || '').toLowerCase().includes(q),
     )
-  }, [accounts, search])
+  }, [visibleAccounts, search])
+
+  const handlePurgeTestAccounts = async () => {
+    if (busyAction) return
+    setBusyAction('purge-tests')
+    try {
+      const res = await apiRequest<{ ok: boolean; removed: number }>(
+        '/api/auth/operator/purge-test-accounts',
+        {
+          method: 'POST',
+          body: JSON.stringify({ operator: operatorUsername }),
+        },
+      )
+      sound.playClick()
+      await fetchAccounts()
+      onNotify(`Удалено тестовых аккаунтов: ${res.removed ?? 0}`)
+    } catch (err: any) {
+      onNotify(err.message || 'Ошибка очистки тестовых аккаунтов')
+    } finally {
+      setBusyAction(null)
+    }
+  }
 
   const maxDayHours = weekly
     ? Math.max(1, ...weekly.daily_breakdown.map((d) => Math.max(d.work_hours, d.wasted_hours)))
@@ -414,8 +452,16 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
               {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
             </span>
           </button>
-          <div className="flex items-center gap-0.5 shrink-0">
-            <span className="font-mono-num text-[9px] text-zinc-500 mr-0.5">{accounts.length}</span>
+          <div className="flex items-center gap-1 shrink-0">
+            {onlineCount > 0 && (
+              <span
+                title="Сейчас онлайн"
+                className="font-mono-num text-[9px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded"
+              >
+                {onlineCount} онл
+              </span>
+            )}
+            <span className="font-mono-num text-[9px] text-zinc-500 mr-0.5">{visibleAccounts.length}</span>
             <button
               type="button"
               onClick={fetchAccounts}
@@ -493,6 +539,29 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
                 })
               )}
             </div>
+
+            {testAccountsCount > 0 && (
+              <div className="shrink-0 flex items-center justify-between gap-1 pt-1 border-t border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playClick()
+                    setHideTestAccounts((v) => !v)
+                  }}
+                  className="font-mono-num text-[9px] text-zinc-500 hover:text-zinc-300 transition-colors"
+                >
+                  {hideTestAccounts ? `+ Тестовые (${testAccountsCount})` : `Скрыть тесты (${testAccountsCount})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === 'purge-tests'}
+                  onClick={handlePurgeTestAccounts}
+                  className="font-mono-num text-[9px] text-rose-400/80 hover:text-rose-300 disabled:opacity-50 transition-colors"
+                >
+                  {busyAction === 'purge-tests' ? '...' : 'Очистить'}
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

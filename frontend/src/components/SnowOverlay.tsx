@@ -39,9 +39,9 @@ export interface SnowOverlayProps {
   throttled?: boolean
 }
 
-// Lightweight falling snow pool + scatter burst particles (card snowdrifts render inside each card DOM with 0ms lag!)
+// Lightweight 60fps falling snow pool + zero-GC scatter burst pool (card snowdrifts render inside each card DOM with 0ms lag!)
 const MAX_FLAKES = 58
-const MAX_SCATTER = 160
+const MAX_SCATTER = 180
 
 export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
   ({ enabled, intensity = 60, maxPile = 8, speed = 1.0, shakeToken = 0, throttled = false }) => {
@@ -65,6 +65,25 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
       let W = window.innerWidth
       let H = window.innerHeight
 
+      // Pre-rendered crisp snowflake sprite (zero ctx.arc / fillStyle string allocations per frame)
+      const spriteSize = 16
+      const spriteCanvas = document.createElement('canvas')
+      spriteCanvas.width = spriteSize
+      spriteCanvas.height = spriteSize
+      const sctx = spriteCanvas.getContext('2d')
+      if (sctx) {
+        const half = spriteSize / 2
+        const grad = sctx.createRadialGradient(half, half, 0.5, half, half, half)
+        grad.addColorStop(0, 'rgba(255, 255, 255, 1)')
+        grad.addColorStop(0.55, 'rgba(242, 247, 255, 0.92)')
+        grad.addColorStop(1, 'rgba(235, 244, 255, 0)')
+        sctx.fillStyle = grad
+        sctx.fillRect(0, 0, spriteSize, spriteSize)
+      }
+
+      let rectsDirty = true
+      let lastRectRefresh = 0
+
       const resize = () => {
         const dpr = Math.min(2, window.devicePixelRatio || 1)
         W = window.innerWidth
@@ -72,9 +91,15 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
         canvas.width = Math.round(W * dpr)
         canvas.height = Math.round(H * dpr)
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        rectsDirty = true
       }
       resize()
+      const markRectsDirty = () => {
+        rectsDirty = true
+      }
       window.addEventListener('resize', resize)
+      window.addEventListener('wheel', markRectsDirty, { passive: true })
+      window.addEventListener('pointerup', markRectsDirty, { passive: true })
 
       const flakes: Flake[] = Array.from({ length: MAX_FLAKES }, (_, idx) => ({
         id: idx + 1,
@@ -82,18 +107,28 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
         y: Math.random() * H,
         vx: (Math.random() - 0.5) * 0.25,
         vy: 0.36 + Math.random() * 0.56,
-        r: 0.85 + Math.random() * 1.25,
-        alpha: 0.2 + Math.random() * 0.38,
+        r: 1.0 + Math.random() * 1.4,
+        alpha: 0.24 + Math.random() * 0.42,
         phase: Math.random() * Math.PI * 2,
       }))
 
-      const scatters: ScatterParticle[] = []
+      // Fixed-size pre-allocated scatter pool (zero GC per frame)
+      const scatterPool: ScatterParticle[] = Array.from({ length: MAX_SCATTER }, () => ({
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        r: 1.2,
+        alpha: 0,
+      }))
+      let activeScatters = 0
+
       let cachedRects: CachedCardRect[] = []
-      let lastRectRefresh = 0
       let lastHandledShake = shakeFlagRef.current
 
       const refreshRects = (now: number) => {
-        if (now - lastRectRefresh < 140) return
+        if (!rectsDirty && now - lastRectRefresh < 500) return
+        rectsDirty = false
         lastRectRefresh = now
         const next: CachedCardRect[] = []
         for (const t of cardSnowBus.getAll()) {
@@ -115,15 +150,14 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
 
       const spawnScatter = (x: number, y: number, count: number, biasVx = 0) => {
         for (let i = 0; i < count; i++) {
-          if (scatters.length >= MAX_SCATTER) break
-          scatters.push({
-            x: x + (Math.random() - 0.5) * 14,
-            y: y - Math.random() * 4,
-            vx: biasVx * 0.28 + (Math.random() - 0.5) * 2.4,
-            vy: -0.9 - Math.random() * 1.8,
-            r: 0.9 + Math.random() * 1.35,
-            alpha: 0.85,
-          })
+          if (activeScatters >= MAX_SCATTER) break
+          const p = scatterPool[activeScatters++]
+          p.x = x + (Math.random() - 0.5) * 14
+          p.y = y - Math.random() * 4
+          p.vx = biasVx * 0.3 + (Math.random() - 0.5) * 2.5
+          p.vy = -1.0 - Math.random() * 1.9
+          p.r = 1.1 + Math.random() * 1.5
+          p.alpha = 0.92
         }
       }
 
@@ -205,9 +239,9 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
 
       const tick = (now: number) => {
         raf = requestAnimationFrame(tick)
-        const minInterval = settingsRef.current.throttled ? 66 : 28 // ~36fps smooth, ~15fps under modals
-        if (now - lastDraw < minInterval) return
-        const dt = Math.min(0.08, (now - lastTs) / 1000)
+        // Full 60fps in workspace; gently throttle to ~20fps only while heavy studio modal is open
+        if (settingsRef.current.throttled && now - lastDraw < 50) return
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000))
         lastTs = now
         lastDraw = now
 
@@ -235,7 +269,7 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
 
         ctx.clearRect(0, 0, W, H)
 
-        // 1. Falling snowflakes + physical landing onto card top edges
+        // 1. Falling snowflakes + physical landing onto card top edges (GPU sprite stamp)
         for (let i = 0; i < activeCount; i++) {
           const f = flakes[i]
           const prevY = f.y
@@ -266,29 +300,41 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
             if (f.x > W + 8) f.x = -6
           }
 
-          ctx.fillStyle = `rgba(240, 245, 255, ${f.alpha.toFixed(2)})`
-          ctx.beginPath()
-          ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2)
-          ctx.fill()
+          const d = f.r * 2.4
+          ctx.globalAlpha = f.alpha
+          ctx.drawImage(spriteCanvas, f.x - d * 0.5, f.y - d * 0.5, d, d)
         }
 
-        // 2. Brushed/scattered snow particles falling with gravity
-        for (let i = scatters.length - 1; i >= 0; i--) {
-          const p = scatters[i]
+        // 2. Brushed/scattered snow particles falling with gravity (zero-GC swap-pop pool)
+        const drag = Math.pow(0.985, stepScale)
+        let i = 0
+        while (i < activeScatters) {
+          const p = scatterPool[i]
           p.vy += 0.14 * stepScale
-          p.vx *= 0.985
+          p.vx *= drag
           p.x += p.vx * stepScale
           p.y += p.vy * stepScale
           p.alpha -= 0.022 * stepScale
           if (p.alpha <= 0.02 || p.y > H + 10) {
-            scatters.splice(i, 1)
+            // Swap with last active particle (O(1), zero GC)
+            activeScatters--
+            if (i < activeScatters) {
+              const last = scatterPool[activeScatters]
+              p.x = last.x
+              p.y = last.y
+              p.vx = last.vx
+              p.vy = last.vy
+              p.r = last.r
+              p.alpha = last.alpha
+            }
             continue
           }
-          ctx.fillStyle = `rgba(255, 255, 255, ${p.alpha.toFixed(2)})`
-          ctx.beginPath()
-          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2)
-          ctx.fill()
+          const d = p.r * 2.5
+          ctx.globalAlpha = p.alpha
+          ctx.drawImage(spriteCanvas, p.x - d * 0.5, p.y - d * 0.5, d, d)
+          i++
         }
+        ctx.globalAlpha = 1
       }
 
       raf = requestAnimationFrame(tick)
@@ -296,6 +342,8 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
         cancelAnimationFrame(raf)
         snowBridge.unregister(provider)
         window.removeEventListener('resize', resize)
+        window.removeEventListener('wheel', markRectsDirty)
+        window.removeEventListener('pointerup', markRectsDirty)
         window.removeEventListener('mousemove', onMouseMove)
       }
     }, [enabled])

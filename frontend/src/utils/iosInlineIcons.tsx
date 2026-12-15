@@ -32,43 +32,33 @@ export const TelegramAppIcon: React.FC<{ size?: number; className?: string }> = 
   </svg>
 )
 
+// Official SimpleIcons Shazam compound path (downloaded to assets/ios/icons/shazam.svg)
+const OFFICIAL_SHAZAM_DISC_PATH =
+  'M12 0C5.373 0-.001 5.371-.001 12c0 6.625 5.374 12 12.001 12s12-5.375 12-12c0-6.629-5.373-12-12-12M9.872 16.736c-1.287 0-2.573-.426-3.561-1.281-1.214-1.049-1.934-2.479-2.029-4.024-.09-1.499.42-2.944 1.436-4.067C6.86 6.101 8.907 4.139 8.993 4.055c.555-.532 1.435-.511 1.966.045.53.557.512 1.439-.044 1.971-.021.02-2.061 1.976-3.137 3.164-.508.564-.764 1.283-.719 2.027.049.789.428 1.529 1.07 2.086.844.73 2.51.891 3.553-.043.619-.559 1.372-1.377 1.38-1.386.52-.567 1.4-.603 1.965-.081.565.52.603 1.402.083 1.969-.035.035-.852.924-1.572 1.572-1.005.902-2.336 1.357-3.666 1.357m8.41-.099c-1.143 1.262-3.189 3.225-3.276 3.309-.27.256-.615.385-.96.385-.368 0-.732-.145-1.006-.43-.531-.559-.512-1.439.044-1.971.021-.02 2.063-1.977 3.137-3.166.508-.563.764-1.283.719-2.027-.048-.789-.428-1.529-1.07-2.084-.844-.73-2.51-.893-3.552.044-.621.556-1.373 1.376-1.38 1.384-.521.566-1.399.604-1.966.084-.564-.521-.604-1.404-.082-1.971.034-.037.85-.926 1.571-1.573 1.979-1.778 5.221-1.813 7.227-.077 1.214 1.051 1.935 2.48 2.028 4.025.092 1.497-.419 2.945-1.434 4.068'
+
+// Pure white S-mark subpaths extracted from the official Shazam SVG
+const OFFICIAL_SHAZAM_GLYPH_PATH =
+  'M9.872 16.736c-1.287 0-2.573-.426-3.561-1.281-1.214-1.049-1.934-2.479-2.029-4.024-.09-1.499.42-2.944 1.436-4.067C6.86 6.101 8.907 4.139 8.993 4.055c.555-.532 1.435-.511 1.966.045.53.557.512 1.439-.044 1.971-.021.02-2.061 1.976-3.137 3.164-.508.564-.764 1.283-.719 2.027.049.789.428 1.529 1.07 2.086.844.73 2.51.891 3.553-.043.619-.559 1.372-1.377 1.38-1.386.52-.567 1.4-.603 1.965-.081.565.52.603 1.402.083 1.969-.035.035-.852.924-1.572 1.572-1.005.902-2.336 1.357-3.666 1.357M18.282 16.637c-1.143 1.262-3.189 3.225-3.276 3.309-.27.256-.615.385-.96.385-.368 0-.732-.145-1.006-.43-.531-.559-.512-1.439.044-1.971.021-.02 2.063-1.977 3.137-3.166.508-.563.764-1.283.719-2.027-.048-.789-.428-1.529-1.07-2.084-.844-.73-2.51-.893-3.552.044-.621.556-1.373 1.376-1.38 1.384-.521.566-1.399.604-1.966.084-.564-.521-.604-1.404-.082-1.971.034-.037.85-.926 1.571-1.573 1.979-1.778 5.221-1.813 7.227-.077 1.214 1.051 1.935 2.48 2.028 4.025.092 1.497-.419 2.945-1.434 4.068'
+
 export const ShazamLogoSvg: React.FC<{ size?: number; color?: string }> = ({
   size = 64,
   color = '#FFFFFF',
 }) => (
-  <svg width={size} height={size} viewBox="0 0 100 100" fill="none" style={{ display: 'block' }}>
-    <path
-      d="M36.5 59.8C31.5 55.2 31.2 47.3 35.8 42.3L47.3 29.8C50.0 26.8 54.6 26.6 57.6 29.3C60.6 32.0 60.8 36.6 58.1 39.6L46.6 52.1C45.3 53.5 45.4 55.7 46.8 57.0C48.2 58.3 50.4 58.2 51.7 56.8L55.3 52.9C58.0 49.9 62.6 49.7 65.6 52.4C68.6 55.1 68.8 59.7 66.1 62.7L62.5 66.6C55.9 73.8 44.7 74.3 37.5 67.7L36.5 59.8Z"
-      fill={color}
-      opacity="0"
-    />
-    {/* Official interlocking Shazam S-hooks */}
-    <path
-      d="M54.8 25.5L41.4 39.6C35.2 46.1 35.4 56.4 41.9 62.6C45.0 65.5 49.0 67.0 53.0 67.0C57.3 67.0 61.5 65.3 64.7 62.0"
-      stroke={color}
-      strokeWidth="11.5"
-      strokeLinecap="round"
-    />
-    <path
-      d="M45.2 74.5L58.6 60.4C64.8 53.9 64.6 43.6 58.1 37.4C55.0 34.5 51.0 33.0 47.0 33.0C42.7 33.0 38.5 34.7 35.3 38.0"
-      stroke={color}
-      strokeWidth="11.5"
-      strokeLinecap="round"
-    />
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: 'block', flexShrink: 0 }}>
+    <path d={OFFICIAL_SHAZAM_GLYPH_PATH} fill={color} />
   </svg>
 )
 
-export const ShazamMiniBadgeSvg: React.FC<{ size?: number }> = ({ size = 14 }) => (
-  <svg width={size} height={size} viewBox="0 0 32 32" fill="none" style={{ display: 'block', flexShrink: 0 }}>
+export const ShazamMiniBadgeSvg: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: 'block', flexShrink: 0 }}>
     <defs>
-      <linearGradient id="shz-mini-b" x1="16" y1="0" x2="16" y2="32" gradientUnits="userSpaceOnUse">
+      <linearGradient id="shz-mini-b" x1="12" y1="0" x2="12" y2="24" gradientUnits="userSpaceOnUse">
         <stop offset="0%" stopColor="#12A8FF" />
         <stop offset="100%" stopColor="#0066FF" />
       </linearGradient>
     </defs>
-    <circle cx="16" cy="16" r="16" fill="url(#shz-mini-b)" />
-    <path d="M17.5 8.5L13.2 13C11.3 15 11.4 18.2 13.4 20.1C15.3 21.9 18.4 21.8 20.3 19.9" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" />
-    <path d="M14.5 23.5L18.8 19C20.7 17 20.6 13.8 18.6 11.9C16.7 10.1 13.6 10.2 11.7 12.1" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" />
+    <circle cx="12" cy="12" r="11.6" fill="#FFFFFF" />
+    <path d={OFFICIAL_SHAZAM_DISC_PATH} fill="url(#shz-mini-b)" />
   </svg>
 )
 
@@ -218,12 +208,12 @@ export const CcSunSvg: React.FC<{ size?: number; color?: string }> = ({ size = 2
 export const CcSpeakerSvg: React.FC<{ level: number; size?: number }> = ({ level, size = 22 }) => {
   const isMuted = level <= 22
   const isHigh = level >= 60
-  const fill = isMuted ? 'rgba(255,255,255,0.88)' : '#0A84FF'
+  const fill = isMuted ? 'rgba(255,255,255,0.92)' : '#18181B'
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: 'block' }}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ display: 'block', flexShrink: 0 }}>
       <path d="M4 9.5H7.6L12.6 5.2V18.8L7.6 14.5H4C3.4 14.5 3 14.1 3 13.5V10.5C3 9.9 3.4 9.5 4 9.5Z" fill={fill} />
       {isMuted ? (
-        <path d="M5 4.5L19.5 19" stroke={fill} strokeWidth="2.1" strokeLinecap="round" />
+        <path d="M15.5 9.5L20 14M20 9.5L15.5 14" stroke={fill} strokeWidth="2.0" strokeLinecap="round" />
       ) : (
         <>
           <path d="M15.4 9.2C16.5 10.4 16.5 13.6 15.4 14.8" stroke={fill} strokeWidth="1.9" strokeLinecap="round" />

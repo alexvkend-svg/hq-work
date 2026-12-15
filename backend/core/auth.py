@@ -424,20 +424,55 @@ def _require_operator(operator: str) -> None:
         raise HTTPException(status_code=403, detail="Доступ только для владельцев (OWNER MENU)")
 
 
+def _is_dummy_test_account(email: str, uname: str, full_name: str) -> bool:
+    e = (email or "").lower()
+    u = (uname or "").lower()
+    n = (full_name or "").lower()
+    if e.endswith("@hqwork.dev") or e.endswith("@hqwork.local") or u.endswith("@hqwork.dev") or u.endswith("@hqwork.local"):
+        return True
+    if n in ("v3 tester", "audio qa", "dev tester", "verify user"):
+        return True
+    if u.startswith("v3-") or u.startswith("qa-") or u.startswith("test-"):
+        return True
+    return False
+
+
+def _read_bot_state_usernames() -> Dict[str, int]:
+    state_file = Path(__file__).resolve().parent.parent.parent / "tg_bot" / "bot_state.json"
+    out: Dict[str, int] = {}
+    if state_file.exists():
+        try:
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            for section in ("admins", "users"):
+                for k, v in (data.get(section) or {}).items():
+                    un = normalize_tg_username(str(k))
+                    if un:
+                        out[un] = int(v) if isinstance(v, int) else 0
+        except Exception:
+            pass
+    return out
+
+
 @router.get("/operator/accounts")
-async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
+async def operator_list_accounts(operator: str = "", hide_test: bool = False) -> Dict[str, Any]:
     _require_operator(operator)
-    rows = db.fetchall("SELECT * FROM users ORDER BY created_at DESC")
+    rows = db.fetchall("SELECT * FROM users ORDER BY last_seen DESC, created_at DESC")
     approved_rows = db.fetchall(
         "SELECT tg_username, order_id, approved_by, approved_at FROM approved_tg_users ORDER BY approved_at DESC"
     )
     approved_set = {normalize_tg_username(r["tg_username"]) for r in approved_rows}
+    bot_state_users = _read_bot_state_usernames()
 
     accounts = []
     seen_unames = set()
     now = time.time()
     for r in rows:
         uname = normalize_tg_username(r.get("tg_username") or r["email"])
+        email_val = r.get("email") or uname
+        full_name = r["full_name"] or uname
+        is_test = _is_dummy_test_account(email_val, uname, full_name)
+        if hide_test and is_test:
+            continue
         tier = (r.get("tier") or "trial").lower()
         role_val = "op" if uname in OPERATOR_USERNAMES else (r.get("role") or "user").lower()
         is_op = role_val == "op"
@@ -447,9 +482,9 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
         accounts.append(
             {
                 "id": r["id"],
-                "email": r.get("email") or uname,
+                "email": email_val,
                 "tg_username": uname,
-                "full_name": r["full_name"],
+                "full_name": full_name,
                 "tier": tier,
                 "role": role_val,
                 "is_operator": is_op,
@@ -462,12 +497,23 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
                 "plain_password": r.get("plain_password") or "",
                 "session_version": int(r.get("session_version") or 1),
                 "registered": True,
+                "is_test_account": is_test,
                 "created_at": r["created_at"],
             }
         )
 
+    extra_unames: list[tuple[str, str, float]] = []
     for ar in approved_rows:
-        uname = normalize_tg_username(ar["tg_username"])
+        un = normalize_tg_username(ar["tg_username"])
+        if un:
+            extra_unames.append((un, "Одобрен в боте (TG)", float(ar.get("approved_at") or now)))
+    for un in bot_state_users.keys():
+        if un:
+            extra_unames.append((un, "Пользователь Telegram-бота", now))
+    for op_u in sorted(OPERATOR_USERNAMES):
+        extra_unames.append((op_u, "Совладелец OBHOD SPACE", now))
+
+    for uname, label, ts_val in extra_unames:
         if not uname or uname in seen_unames:
             continue
         seen_unames.add(uname)
@@ -477,7 +523,7 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
                 "id": f"tg:{uname}",
                 "email": uname,
                 "tg_username": uname,
-                "full_name": "Одобрен в боте (TG)",
+                "full_name": label,
                 "tier": "pro",
                 "role": "op" if is_op else "user",
                 "is_operator": is_op,
@@ -490,12 +536,33 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
                 "plain_password": "",
                 "session_version": 1,
                 "registered": False,
-                "created_at": ar.get("approved_at") or 0,
+                "is_test_account": False,
+                "created_at": ts_val,
             }
         )
 
-    accounts.sort(key=lambda a: (1 if a.get("online") else 0, a.get("created_at") or 0), reverse=True)
+    accounts.sort(
+        key=lambda a: (
+            0 if a.get("online") else 1,
+            1 if a.get("is_test_account") else 0,
+            0 if a.get("is_root_owner") else 1,
+            -(float(a.get("last_seen") or 0)),
+            -(float(a.get("created_at") or 0)),
+        )
+    )
     return {"ok": True, "accounts": accounts}
+
+
+@router.post("/operator/purge-test-accounts")
+async def operator_purge_test_accounts(payload: OperatorTargetRequest) -> Dict[str, Any]:
+    _require_operator(payload.operator)
+    rows = db.fetchall("SELECT id, email, tg_username, full_name FROM users")
+    removed = 0
+    for r in rows:
+        if _is_dummy_test_account(r.get("email") or "", r.get("tg_username") or "", r.get("full_name") or ""):
+            db.execute("DELETE FROM users WHERE id = ?", (r["id"],))
+            removed += 1
+    return {"ok": True, "removed": removed}
 
 
 @router.get("/operator/user-weekly/{target_user_id}")

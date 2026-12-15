@@ -59,9 +59,9 @@ export const NativeTelegramPushBanner: React.FC<NativeTelegramPushBannerProps> =
     <div
       style={{
         position: 'absolute',
-        top: 56 * s,
-        left: 12 * s,
-        right: 12 * s,
+        top: 22 * s,
+        left: 14 * s,
+        right: 14 * s,
         borderRadius: 22 * s,
         padding: `${11 * s}px ${14 * s}px`,
         background: 'rgba(34, 34, 38, 0.86)',

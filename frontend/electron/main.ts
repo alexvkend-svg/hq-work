@@ -5,7 +5,39 @@ import { spawn, execSync, ChildProcess } from 'node:child_process'
 import http from 'node:http'
 import { setupGitUpdater } from './updater'
 
-const EXPECTED_ENGINE_VERSION = '2.4.0'
+function getExpectedEngineVersion(): string {
+  const candidates = [
+    path.resolve(app.getAppPath(), '..', 'version.json'),
+    path.resolve(process.cwd(), '..', 'version.json'),
+    path.resolve(process.cwd(), 'version.json'),
+    path.resolve(process.resourcesPath || '', 'version.json'),
+  ]
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'))
+        if (parsed?.version) return String(parsed.version).trim()
+      }
+    } catch {
+      // try next
+    }
+  }
+  return '1.10'
+}
+
+function probeHttp200(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = http.get(url, (res) => {
+      res.resume()
+      resolve(res.statusCode === 200)
+    })
+    req.on('error', () => resolve(false))
+    req.setTimeout(800, () => {
+      req.destroy()
+      resolve(false)
+    })
+  })
+}
 
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -95,12 +127,17 @@ function notifyBackendError(msg: string) {
 
 async function ensurePythonBackend() {
   lastBackendError = ''
+  const expectedVersion = getExpectedEngineVersion()
   const health = await checkBackendHealth()
-  if (health.alive && health.version === EXPECTED_ENGINE_VERSION) return
+  if (health.alive && health.version === expectedVersion) {
+    // Also verify new routers (e.g. AI Carousels) are mounted on the running backend
+    const carouselsOk = await probeHttp200('http://127.0.0.1:8765/api/carousels/state')
+    if (carouselsOk) return
+  }
 
-  if (health.alive && health.version !== EXPECTED_ENGINE_VERSION) {
+  if (health.alive) {
     killStalePort8765()
-    await new Promise((r) => setTimeout(r, 400))
+    await new Promise((r) => setTimeout(r, 450))
   } else {
     killStalePort8765()
   }

@@ -87,9 +87,9 @@ const ScaledPhoneViewport: React.FC<{ children: React.ReactNode }> = ({ children
           width: dispW,
           height: dispH,
           position: 'relative',
-          borderRadius: Math.round(34 * scale),
+          borderRadius: 14,
           overflow: 'hidden',
-          boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.14)',
+          boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.12)',
           flexShrink: 0,
         }}
       >
@@ -915,7 +915,7 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                 </label>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
                   <span>Текст «Слушаю»</span>
                   <input
@@ -934,18 +934,9 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                     className="select-text rounded-lg bg-[#141418] border border-white/10 px-2 py-1 text-[11px] text-zinc-100"
                   />
                 </label>
-                <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
-                  <span>Часы iOS</span>
-                  <input
-                    type="text"
-                    value={shazamConfig.clockTime}
-                    onChange={(e) => setShazamConfig((p) => ({ ...p, clockTime: e.target.value }))}
-                    className="select-text rounded-lg bg-[#141418] border border-white/10 px-2 py-1 font-mono-num text-[11px] text-zinc-100"
-                  />
-                </label>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
                   <span>Жанр / год (Shazam)</span>
                   <input
@@ -956,26 +947,17 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                   />
                 </label>
                 <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
-                  <span>Волна (Яндекс)</span>
+                  <span>Подпись карточки</span>
                   <input
                     type="text"
-                    value={shazamConfig.vibeSubtitle}
-                    onChange={(e) => setShazamConfig((p) => ({ ...p, vibeSubtitle: e.target.value }))}
-                    className="select-text rounded-lg bg-[#141418] border border-white/10 px-2 py-1 text-[10.5px] text-zinc-200"
-                  />
-                </label>
-                <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
-                  <span>Настроение</span>
-                  <input
-                    type="text"
-                    value={shazamConfig.vibeMood}
-                    onChange={(e) => setShazamConfig((p) => ({ ...p, vibeMood: e.target.value }))}
+                    value={shazamConfig.shazamCtaText}
+                    onChange={(e) => setShazamConfig((p) => ({ ...p, shazamCtaText: e.target.value }))}
                     className="select-text rounded-lg bg-[#141418] border border-white/10 px-2 py-1 text-[10.5px] text-zinc-200"
                   />
                 </label>
               </div>
 
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5">
                 <label className="flex flex-col gap-0.5 text-[9px] text-zinc-500">
                   <span>Дроп / Match (с)</span>
                   <input
@@ -985,18 +967,6 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                     max={8}
                     value={shazamConfig.revealTimeSec}
                     onChange={(e) => setShazamConfig((p) => ({ ...p, revealTimeSec: Number(e.target.value) || 4.0 }))}
-                    className="select-text rounded-md bg-[#141418] border border-white/10 px-1.5 py-1 font-mono-num text-[10.5px] text-zinc-200"
-                  />
-                </label>
-                <label className="flex flex-col gap-0.5 text-[9px] text-zinc-500">
-                  <span>Яндекс с (с)</span>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={3.5}
-                    max={14}
-                    value={shazamConfig.yandexSwitchSec}
-                    onChange={(e) => setShazamConfig((p) => ({ ...p, yandexSwitchSec: Number(e.target.value) || 6.8 }))}
                     className="select-text rounded-md bg-[#141418] border border-white/10 px-1.5 py-1 font-mono-num text-[10.5px] text-zinc-200"
                   />
                 </label>
@@ -1049,34 +1019,23 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
           )}
 
           {/* =============================================================== */}
-          {/* MODE 3 CONTROLS: 🌙 Не беспокоить (iOS 18 CC -> Yandex Music)  */}
+          {/* MODE 3 CONTROLS: 🌙 Не беспокоить (Apple Minimalist Edit)      */}
           {/* =============================================================== */}
           {mode === 'dnd' && (
             <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono-num text-[10px] uppercase tracking-wider text-indigo-300/90">
-                  🌙 iOS 18 Control Center → Яндекс Музыка
+                  🌙 Не беспокоить · Apple Minimalist
                 </span>
-                <div className="flex items-center gap-3 text-[10px] text-zinc-300">
-                  <label className="inline-flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={dndConfig.airplaneMode}
-                      onChange={(e) => setDndConfig((p) => ({ ...p, airplaneMode: e.target.checked }))}
-                      className="accent-amber-400"
-                    />
-                    <span>Авиарежим</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={dndConfig.explicit}
-                      onChange={(e) => setDndConfig((p) => ({ ...p, explicit: e.target.checked }))}
-                      className="accent-indigo-400"
-                    />
-                    <span>[E]</span>
-                  </label>
-                </div>
+                <label className="inline-flex items-center gap-1 cursor-pointer text-[10px] text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={dndConfig.explicit}
+                    onChange={(e) => setDndConfig((p) => ({ ...p, explicit: e.target.checked }))}
+                    className="accent-indigo-400"
+                  />
+                  <span>[E]</span>
+                </label>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
@@ -1100,7 +1059,7 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                 </label>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
                   <span>Фокус-режим</span>
                   <input
@@ -1111,21 +1070,12 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                   />
                 </label>
                 <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
-                  <span>Настроение (Яндекс)</span>
+                  <span>Статус (Вкл.)</span>
                   <input
                     type="text"
-                    value={dndConfig.vibeMood}
-                    onChange={(e) => setDndConfig((p) => ({ ...p, vibeMood: e.target.value }))}
+                    value={dndConfig.dndSubLabel}
+                    onChange={(e) => setDndConfig((p) => ({ ...p, dndSubLabel: e.target.value }))}
                     className="select-text rounded-lg bg-[#141418] border border-white/10 px-2 py-1 text-[11px] text-zinc-100"
-                  />
-                </label>
-                <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
-                  <span>Часы iOS</span>
-                  <input
-                    type="text"
-                    value={dndConfig.clockTime}
-                    onChange={(e) => setDndConfig((p) => ({ ...p, clockTime: e.target.value }))}
-                    className="select-text rounded-lg bg-[#141418] border border-white/10 px-2 py-1 font-mono-num text-[11px] text-zinc-100"
                   />
                 </label>
               </div>

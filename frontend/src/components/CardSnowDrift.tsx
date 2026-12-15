@@ -93,8 +93,18 @@ export const CardSnowDrift: React.FC<CardSnowDriftProps> = React.memo(({ nodeId,
       ctx.stroke()
     }
 
-    const ro = new ResizeObserver(() => redraw())
+    const ro = new ResizeObserver(() => scheduleRedraw())
     ro.observe(wrap)
+
+    let redrawRaf = 0
+    const scheduleRedraw = () => {
+      if (redrawRaf) return
+      redrawRaf = requestAnimationFrame(() => {
+        redrawRaf = 0
+        redraw()
+      })
+    }
+
     redraw()
 
     cardSnowBus.register({
@@ -117,7 +127,7 @@ export const CardSnowDrift: React.FC<CardSnowDriftProps> = React.memo(({ nodeId,
         for (let i = 1; i < BIN_COUNT - 1; i++) {
           b[i] = b[i] * 0.84 + (b[i - 1] + b[i + 1]) * 0.08
         }
-        redraw()
+        scheduleRedraw()
       },
       brush: (normX: number, radiusNorm: number, strength: number) => {
         const b = binsRef.current
@@ -134,7 +144,7 @@ export const CardSnowDrift: React.FC<CardSnowDriftProps> = React.memo(({ nodeId,
             removedTotal += drop
           }
         }
-        if (removedTotal > 0.05) redraw()
+        if (removedTotal > 0.05) scheduleRedraw()
         return removedTotal
       },
       shakeAll: () => {
@@ -144,12 +154,13 @@ export const CardSnowDrift: React.FC<CardSnowDriftProps> = React.memo(({ nodeId,
           sum += b[i]
           b[i] = 0
         }
-        if (sum > 0.1) redraw()
+        if (sum > 0.1) scheduleRedraw()
         return sum
       },
     })
 
     return () => {
+      if (redrawRaf) cancelAnimationFrame(redrawRaf)
       ro.disconnect()
       cardSnowBus.unregister(nodeId)
     }
