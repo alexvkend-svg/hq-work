@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { ExternalLink, Radar, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { RadarOrder, RadarSourceStatus } from '../../types'
 import { apiRequest } from '../../services/api'
@@ -101,6 +100,78 @@ function getBudgetBadge(rawBudget: string, region: string): BudgetBadgeStyle {
   }
 }
 
+interface OrderCardItemProps {
+  ord: RadarOrder
+  region: string
+  onOpenUrl: (url: string) => void
+  onSendOrderToAI: (order: RadarOrder) => void
+}
+
+const OrderCardItem: React.FC<OrderCardItemProps> = React.memo(
+  ({ ord, region, onOpenUrl, onSendOrderToAI }) => {
+    const cleanTitle = cleanCardText(ord.title, true) || ord.title
+    const cleanSummary = getCleanSummary(cleanTitle, ord.description || '')
+    const budgetBadge = getBudgetBadge(ord.budget, region)
+
+    return (
+      <div className="bg-[#09090B]/92 hover:bg-[#141419] border border-white/[0.08] hover:border-white/[0.15] rounded-lg p-2.5 transition-colors">
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <span className="inline-flex items-center gap-1.5 font-mono-num text-[9.5px] text-zinc-400 min-w-0 truncate">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
+            <span className="px-1.5 py-[1px] rounded bg-white/[0.05] border border-white/[0.09] text-zinc-300 shrink-0">
+              {ord.country}
+            </span>
+            <span className="truncate text-zinc-500">{ord.source}</span>
+          </span>
+
+          <span
+            className={`inline-flex items-center px-2 py-0.5 rounded-md border font-mono-num text-[10px] leading-tight whitespace-nowrap shrink-0 ${budgetBadge.className}`}
+          >
+            {budgetBadge.label}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenUrl(ord.url)}
+          className="block w-full text-left text-[12px] text-zinc-100 hover:text-white font-semibold tracking-tight leading-snug line-clamp-1"
+        >
+          {cleanTitle}
+        </button>
+        {cleanSummary && (
+          <p className="mt-1 text-[10px] text-zinc-500 leading-snug line-clamp-2">
+            {cleanSummary}
+          </p>
+        )}
+
+        <div className="flex items-center justify-between gap-2 mt-2 pt-1.5 border-t border-white/[0.05]">
+          <span className="font-mono-num text-[9px] text-zinc-600 truncate">
+            {ord.published_at || 'Онлайн'}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenUrl(ord.url)}
+              className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-md bg-white/[0.03] hover:bg-white/[0.09] border border-white/[0.08] text-zinc-400 hover:text-zinc-100 transition-colors"
+              title="Открыть заказ"
+            >
+              <ExternalLink className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSendOrderToAI(ord)}
+              className="inline-flex items-center gap-1 h-[22px] px-2 rounded-md bg-zinc-100/10 hover:bg-zinc-100 hover:text-zinc-950 border border-white/15 text-[9.5px] font-medium text-zinc-100 transition-colors active:scale-95"
+            >
+              <Sparkles className="w-2.5 h-2.5" />
+              В AI-узел
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  },
+)
+
 interface RadarNodeCardProps {
   countryFilter?: string
   orders: RadarOrder[]
@@ -109,7 +180,7 @@ interface RadarNodeCardProps {
   onSendOrderToAI: (order: RadarOrder) => void
 }
 
-export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
+export const RadarNodeCard: React.FC<RadarNodeCardProps> = React.memo(({
   countryFilter,
   orders,
   sources,
@@ -197,18 +268,22 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
     setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val])
   }
 
-  const openUrl = (url: string) => {
+  const openUrl = useCallback((url: string) => {
     if (window.hqElectron?.openExternal) {
       window.hqElectron.openExternal(url)
     } else {
       window.open(url, '_blank')
     }
-  }
+  }, [])
 
-  const visibleOrders = orders.filter(
-    (o) =>
-      (o.country || '').toUpperCase() === region &&
-      o.source !== '@it_kz_jobs',
+  const visibleOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          (o.country || '').toUpperCase() === region &&
+          o.source !== '@it_kz_jobs',
+      ),
+    [orders, region],
   )
 
   const displaySources = regionSources.length > 0 ? regionSources : sources
@@ -235,20 +310,18 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <motion.button
+          <button
             type="button"
-            whileHover={{ scale: 1.04 }}
-            whileTap={{ scale: 0.95 }}
             onClick={() => setShowFilters((v) => !v)}
             title="Фильтры"
-            className={`h-[32px] w-[32px] rounded-full border flex items-center justify-center ${
+            className={`h-[32px] w-[32px] rounded-full border flex items-center justify-center transition-transform active:scale-95 ${
               showFilters
                 ? 'bg-zinc-200 text-zinc-950 border-white/20'
                 : 'bg-[#18181B] text-zinc-400 border-white/10 hover:text-zinc-200'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-          </motion.button>
+          </button>
           <MorphButton
             label="Скан"
             icon={<Radar className="w-3.5 h-3.5" />}
@@ -257,67 +330,57 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
         </div>
       </div>
 
-      {/* Smooth Collapsible Filters */}
-      <AnimatePresence initial={false}>
-        {showFilters && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 30, mass: 0.8 }}
-            className="overflow-hidden"
-          >
-            <div className="space-y-2 bg-[#09090B] border border-white/[0.07] rounded-lg p-2.5">
-              <div className="flex flex-wrap gap-1">
-                {NICHES.map((n) => {
-                  const active = niches.includes(n.id)
-                  return (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={() => toggleItem(niches, n.id, setNiches)}
-                      className={`px-2 py-0.5 rounded text-[10px] border ${
-                        active
-                          ? 'bg-[#18181B] text-zinc-100 border-white/25'
-                          : 'bg-transparent text-zinc-500 border-white/[0.06] hover:text-zinc-300'
-                      }`}
-                    >
-                      {n.label}
-                    </button>
-                  )
-                })}
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <input
-                  placeholder="Ключевые"
-                  value={keywords}
-                  onChange={(e) => setKeywords(e.target.value)}
-                  className="bg-[#111114] border border-white/10 rounded px-2 py-1 text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
-                />
-                <input
-                  placeholder="Стоп-слова"
-                  value={stopWords}
-                  onChange={(e) => setStopWords(e.target.value)}
-                  className="bg-[#111114] border border-white/10 rounded px-2 py-1 text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
-                />
-                <input
-                  type="number"
-                  placeholder={budgetPlaceholder}
-                  value={minBudget || ''}
-                  onChange={(e) => setMinBudget(Number(e.target.value))}
-                  className="bg-[#111114] border border-white/10 rounded px-2 py-1 font-mono-num text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
-                />
-              </div>
-              <input
-                placeholder="TG-каналы (@channel1, @channel2)"
-                value={channels}
-                onChange={(e) => setChannels(e.target.value)}
-                className="w-full bg-[#111114] border border-white/10 rounded px-2 py-1 text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
-              />
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Zero-jank GPU-friendly Filters Drawer */}
+      {showFilters && (
+        <div className="space-y-2 bg-[#09090B] border border-white/[0.07] rounded-lg p-2.5">
+          <div className="flex flex-wrap gap-1">
+            {NICHES.map((n) => {
+              const active = niches.includes(n.id)
+              return (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => toggleItem(niches, n.id, setNiches)}
+                  className={`px-2 py-0.5 rounded text-[10px] border ${
+                    active
+                      ? 'bg-[#18181B] text-zinc-100 border-white/25'
+                      : 'bg-transparent text-zinc-500 border-white/[0.06] hover:text-zinc-300'
+                  }`}
+                >
+                  {n.label}
+                </button>
+              )
+            })}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <input
+              placeholder="Ключевые"
+              value={keywords}
+              onChange={(e) => setKeywords(e.target.value)}
+              className="bg-[#111114] border border-white/10 rounded px-2 py-1 text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+            />
+            <input
+              placeholder="Стоп-слова"
+              value={stopWords}
+              onChange={(e) => setStopWords(e.target.value)}
+              className="bg-[#111114] border border-white/10 rounded px-2 py-1 text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+            />
+            <input
+              type="number"
+              placeholder={budgetPlaceholder}
+              value={minBudget || ''}
+              onChange={(e) => setMinBudget(Number(e.target.value))}
+              className="bg-[#111114] border border-white/10 rounded px-2 py-1 font-mono-num text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+            />
+          </div>
+          <input
+            placeholder="TG-каналы (@channel1, @channel2)"
+            value={channels}
+            onChange={(e) => setChannels(e.target.value)}
+            className="w-full bg-[#111114] border border-white/10 rounded px-2 py-1 text-[10px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+          />
+        </div>
+      )}
 
       {displaySources.length > 0 && (
         <div className="flex flex-wrap gap-1 text-[9px] font-mono-num">
@@ -333,7 +396,7 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
         </div>
       )}
 
-      {/* Staggered Orders Feed (wheel-scrollable) */}
+      {/* Orders Feed (React.memo cards, zero layout thrash) */}
       <div
         onWheel={(e) => e.stopPropagation()}
         className="nowheel flex-1 min-h-[140px] max-h-[296px] overflow-y-auto space-y-1.5 pr-1"
@@ -343,78 +406,17 @@ export const RadarNodeCard: React.FC<RadarNodeCardProps> = ({
             Нажми «Скан» для поиска онлайн-заказов
           </div>
         ) : (
-          visibleOrders.slice(0, 20).map((ord) => {
-            const cleanTitle = cleanCardText(ord.title, true) || ord.title
-            const cleanSummary = getCleanSummary(cleanTitle, ord.description || '')
-            const budgetBadge = getBudgetBadge(ord.budget, region)
-
-            return (
-              <div
-                key={ord.id}
-                className="bg-[#09090B]/90 hover:bg-[#141419] border border-white/[0.08] hover:border-white/[0.15] rounded-lg p-2.5 transition-colors"
-              >
-                {/* Top row: Source / Region tag + Prominent Budget Badge */}
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <span className="inline-flex items-center gap-1.5 font-mono-num text-[9.5px] text-zinc-400 min-w-0 truncate">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
-                    <span className="px-1.5 py-[1px] rounded bg-white/[0.05] border border-white/[0.09] text-zinc-300 shrink-0">
-                      {ord.country}
-                    </span>
-                    <span className="truncate text-zinc-500">{ord.source}</span>
-                  </span>
-
-                  <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-md border font-mono-num text-[10px] leading-tight whitespace-nowrap shrink-0 ${budgetBadge.className}`}
-                  >
-                    {budgetBadge.label}
-                  </span>
-                </div>
-
-                {/* Clean Task Title & Summary */}
-                <button
-                  type="button"
-                  onClick={() => openUrl(ord.url)}
-                  className="block w-full text-left text-[11.5px] text-zinc-100 hover:text-white font-medium leading-snug line-clamp-2"
-                >
-                  {cleanTitle}
-                </button>
-                {cleanSummary && (
-                  <p className="mt-1 text-[10px] text-zinc-500 leading-snug line-clamp-1">
-                    {cleanSummary}
-                  </p>
-                )}
-
-                {/* Bottom row: Meta timestamp + Crisp Quick-Reply / AI-node actions */}
-                <div className="flex items-center justify-between gap-2 mt-2 pt-1.5 border-t border-white/[0.05]">
-                  <span className="font-mono-num text-[9px] text-zinc-600 truncate">
-                    {ord.published_at || 'Онлайн'}
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openUrl(ord.url)}
-                      className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-md bg-white/[0.03] hover:bg-white/[0.09] border border-white/[0.08] text-zinc-400 hover:text-zinc-100 transition-colors"
-                      title="Открыть заказ"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
-                    <motion.button
-                      type="button"
-                      whileHover={{ scale: 1.03 }}
-                      whileTap={{ scale: 0.96 }}
-                      onClick={() => onSendOrderToAI(ord)}
-                      className="inline-flex items-center gap-1 h-[22px] px-2 rounded-md bg-zinc-100/10 hover:bg-zinc-100 hover:text-zinc-950 border border-white/15 text-[9.5px] font-medium text-zinc-100 transition-colors"
-                    >
-                      <Sparkles className="w-2.5 h-2.5" />
-                      В AI-узел
-                    </motion.button>
-                  </div>
-                </div>
-              </div>
-            )
-          })
+          visibleOrders.slice(0, 20).map((ord) => (
+            <OrderCardItem
+              key={ord.id}
+              ord={ord}
+              region={region}
+              onOpenUrl={openUrl}
+              onSendOrderToAI={onSendOrderToAI}
+            />
+          ))
         )}
       </div>
     </div>
   )
-}
+})

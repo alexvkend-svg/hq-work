@@ -54,19 +54,127 @@ NICHE_KEYWORDS = {
 }
 
 TELEGRAM_CHANNELS_BY_COUNTRY = {
-    "KZ": ["vakankz", "freelancekazkz"],
+    "KZ": ["freelancekazkz", "freelance_kazakhstan", "vakankz"],
     "RU": ["freelance_ru_orders", "dev_orders_cis", "work_for_it", "normrabota", "theyseeku"],
     "BY": ["JobsBelarus", "pratsa_vakansii", "freelance_by"],
     "GLOBAL": ["remote_dev_jobs", "remotedevjobs", "freelance_remote_jobs"],
 }
 
-# Strict corporate / office / full-time vacancy stop-words (case-insensitive)
-# Rejected unconditionally for KZ, RU, BY so only genuine freelance orders appear.
-CORPORATE_VACANCY_STOP_WORDS = (
+# Level 1: Strict Blacklist — instant rejection of ALL offline, on-site, hospitality, retail, medical & full-time staff jobs
+OFFLINE_AND_STAFF_BLACKLIST = (
+    # Offline service / retail / hospitality / medical / manual roles
+    "кассир",
+    "бариста",
+    "регистратор",
+    "медицинский регистратор",
+    "кофейн",
+    "zebra coffee",
+    "водитель",
+    "курьер",
+    "официант",
+    "повар",
+    "сушист",
+    "пиццайоло",
+    "пекарь",
+    "кондитер",
+    "бармен",
+    "хостес",
+    "продавец",
+    "продавц",
+    "консультант в магазин",
+    "грузчик",
+    "кладовщик",
+    "комплектовщик",
+    "разнорабоч",
+    "охранник",
+    "уборщиц",
+    "клининг",
+    "мойщик",
+    "автомой",
+    "клиника",
+    "клинику",
+    "встречать пациентов",
+    "прием пациентов",
+    "приём пациентов",
+    "медсестра",
+    "медбрат",
+    "врач-стоматолог",
+    "ассистент стоматолога",
+    "терапевт",
+    "фельдшер",
+    "фармацевт",
+    "в аптеку",
+    "администратор в зал",
+    "администратор ресепшн",
+    "ресепшн",
+    "ресепшен",
+    "салон красоты",
+    "парикмахер",
+    "мастер маникюра",
+    "косметолог",
+    "массажист",
+    "няня",
+    "воспитатель",
+    "электрик",
+    "сантехник",
+    "сварщик",
+    "слесарь",
+    "автомеханик",
+    "торговый представитель",
+    "мерчендайзер",
+    "промоутер",
+    "расклейщик",
+    "оператор колл",
+    "call-центр",
+    "колл-центр",
+    "в ресторан",
+    "в кафе",
+    "в магазин",
+    "в бутик",
+    "на склад",
+    "на завод",
+    "в цех",
+    "на стройку",
+    "вахтов",
+    "на точку",
+    "торговую точку",
+    # Shift / office / full-time staff hiring
+    "график 2/2",
+    "график 5/2",
+    "график 6/1",
+    "график 3/3",
+    "2/2",
+    "5/2",
+    "6/1",
+    "сменный график",
+    "смена с ",
+    "в офис",
+    "работа в офисе",
+    "полный день в офисе",
     "в штат",
     "офис",
-    "график 5/2",
-    "5/2",
+    "гибрид",
+    "личные встречи",
+    "личная встреча",
+    "на месте",
+    "переезд",
+    "выезд к заказчику",
+    "собеседование по адресу",
+    "по адресу:",
+    "адрес:",
+    "трудоустройство",
+    "оформление по тк",
+    "официальное оформление",
+    "опыт работы от",
+    "опыт от",
+    "вакансия",
+    "резюме",
+    "full-time",
+    "фулл-тайм",
+    "on-site",
+    "onsite",
+    "in-office",
+    "relocation required",
     "senior",
     "middle",
     "junior",
@@ -75,18 +183,132 @@ CORPORATE_VACANCY_STOP_WORDS = (
     "компания:",
     "город:",
     "зарплата:",
-    "опыт от",
-    "опыт работы от",
-    "трудоустройство",
-    "оформление по тк",
-    "вакансия",
-    "резюме",
-    "full-time",
-    "фулл-тайм",
     "system administrator",
     "devops",
     "hr ",
     "ищем разработчика в команду",
+)
+
+# Backwards-compatible alias
+CORPORATE_VACANCY_STOP_WORDS = OFFLINE_AND_STAFF_BLACKLIST
+
+# Level 2: Strict Digital / Freelance Whitelist (at least one must match for KZ/CIS orders)
+DIGITAL_FREELANCE_WHITELIST = (
+    # Bots & automation
+    "telegram",
+    "телеграм",
+    "тг-бот",
+    "тг бот",
+    "tg бот",
+    "tg bot",
+    "чат-бот",
+    "чатбот",
+    "chatbot",
+    "сделать бота",
+    "создать бота",
+    "нужен бот",
+    "разработка бота",
+    "aiogram",
+    "telebot",
+    "mini app",
+    "мини-апп",
+    "парсер",
+    "парсинг",
+    "скрипт",
+    "автоматизац",
+    "n8n",
+    "zapier",
+    "webhook",
+    "вебхук",
+    # Web & dev
+    "сайт",
+    "лендинг",
+    "landing",
+    "верстк",
+    "вёрстк",
+    "tilda",
+    "тильд",
+    "webflow",
+    "wordpress",
+    "shopify",
+    "bitrix",
+    "битрикс",
+    "интернет-магазин",
+    "react",
+    "next.js",
+    "nextjs",
+    "vue",
+    "typescript",
+    "javascript",
+    "html",
+    "css",
+    "tailwind",
+    "frontend",
+    "фронтенд",
+    "backend",
+    "бэкенд",
+    "fullstack",
+    "python",
+    "node.js",
+    "nodejs",
+    "fastapi",
+    "django",
+    "php",
+    "laravel",
+    "flutter",
+    "api",
+    "интеграц",
+    "программист",
+    "разработчик",
+    # Design & 3D
+    "дизайн",
+    "figma",
+    "фигма",
+    "ui/ux",
+    "ux/ui",
+    "логотип",
+    "фирменный стиль",
+    "баннер",
+    "инфографик",
+    "карточки для wb",
+    "карточки товара",
+    "карточки kaspi",
+    "презентац",
+    "3d",
+    "blender",
+    # Video / Editing / Content
+    "монтаж",
+    "видеомонтаж",
+    "reels",
+    "рилс",
+    "shorts",
+    "шортс",
+    "tiktok",
+    "тикток",
+    "capcut",
+    "premiere",
+    "after effects",
+    "davinci",
+    "моушн",
+    "motion",
+    "youtube",
+    # AI / Marketing / Copywriting
+    "нейросет",
+    "chatgpt",
+    "midjourney",
+    "llm",
+    "ии-агент",
+    "ии-бот",
+    "таргет",
+    "таргетолог",
+    "smm",
+    "смм",
+    "контекстн",
+    "seo",
+    "копирайт",
+    "копирайтер",
+    "текст для сайта",
+    "сценарий для",
 )
 
 # KZ / KZT & quick-dev freelance matching indicators for KZ-suitable tasks
@@ -101,7 +323,6 @@ KZ_KZT_MARKERS = (
 )
 
 KZ_QUICK_DEV_INTENTS = (
-    # сайты / лендинги
     "сделать сайт",
     "лендинг",
     "верстка",
@@ -109,23 +330,26 @@ KZ_QUICK_DEV_INTENTS = (
     "tilda",
     "react",
     "html",
-    # боты / mini apps
     "сделать бота",
     "telegram бот",
     "телеграм бот",
     "tg bot",
     "mini app",
-    # скрипты / парсеры / программы
     "написать программу",
     "скрипт",
     "парсер",
     "автоматизация",
     "python",
-    # доработка / оптимизация
-    "оптимизировать",
-    "ускорить",
-    "пофиксить",
-    "доработать",
+    "дизайн",
+    "figma",
+    "монтаж",
+    "reels",
+    "tiktok",
+    "логотип",
+    "таргет",
+    "smm",
+    "копирайт",
+    "нейросет",
 )
 
 HEADERS = {
@@ -182,26 +406,234 @@ def _is_corporate_vacancy(text: str) -> bool:
         return False
     unescaped = html.unescape(text)
     normalized = re.sub(r"\s+", " ", unescaped).lower()
-    for stop in CORPORATE_VACANCY_STOP_WORDS:
+    for stop in OFFLINE_AND_STAFF_BLACKLIST:
         if stop in normalized:
             return True
-    # Also catch standalone HR labels (e.g. "HR-менеджер", "HR:", "HR\n")
+    # Catch standalone HR labels (e.g. "HR-менеджер", "HR:", "HR\n")
     if re.search(r"(?:^|[\s(/|•·])hr(?:[\s\-:/.,)]|$)", normalized):
+        return True
+    # Catch standalone shift schedules like "с 9:00 до 18:00" or "с 08:00 до 20:00"
+    if re.search(r"с\s*\d{1,2}[:.]\d{2}\s*до\s*\d{1,2}[:.]\d{2}", normalized):
+        return True
+    return False
+
+
+def _has_digital_whitelist(text: str) -> bool:
+    if not text:
+        return False
+    normalized = re.sub(r"\s+", " ", html.unescape(text)).lower()
+    for kw in DIGITAL_FREELANCE_WHITELIST:
+        if kw in normalized:
+            return True
+    if re.search(r"(?:^|[\s(/|•·,])бот(?:а|у|ом|ов|ы)?(?:[\s\-:/.,)!?]|$)", normalized):
         return True
     return False
 
 
 def _is_kz_suitable_freelance(text: str) -> bool:
+    # STRICT 2-tier filter: NEVER pass offline/staff jobs, AND MUST pass Digital/Freelance whitelist
     if not text or _is_corporate_vacancy(text):
         return False
-    lower = html.unescape(text).lower()
-    if any(marker in lower for marker in KZ_KZT_MARKERS):
-        return True
-    if _KZ_WORD_RE.search(lower):
-        return True
-    if any(intent in lower for intent in KZ_QUICK_DEV_INTENTS):
-        return True
-    return False
+    return _has_digital_whitelist(text)
+
+
+_INTRO_FILLER_RE = re.compile(
+    r"^(?:здравствуйте|привет|всем привет|добрый\s+(?:день|вечер|утро)|срочно|нужен|нужна|нужно|нужны|"
+    r"ищу|ищем|требуется|требуются|необходимо|необходим|помогите|хочу|надо|заказ|проект|задача|работа|"
+    r"фриланс|удаленно|удалённо|онлайн|казахстан|алматы|астана|кз|kz)[\s,!.:;\-–—]+",
+    re.IGNORECASE,
+)
+
+_DOMAIN_SUBJECTS: tuple[tuple[str, str], ...] = (
+    ("стоматолог", "для стоматологии"),
+    ("клиник", "для клиники"),
+    ("доставк", "для доставки"),
+    ("магазин", "для магазина"),
+    ("kaspi", "для Kaspi"),
+    ("каспи", "для Kaspi"),
+    ("wildberries", "для WB"),
+    ("вб", "для WB"),
+    ("ozon", "для Ozon"),
+    ("недвижим", "для недвижимости"),
+    ("авто", "для авто"),
+    ("салон", "для салона"),
+    ("фитнес", "для фитнеса"),
+    ("ресторан", "для ресторана"),
+    ("кафе", "для кафе"),
+    ("кофейн", "для кофейни"),
+    ("крипт", "для крипто"),
+    ("обучен", "для онлайн-школы"),
+    ("курс", "для курсов"),
+    ("школ", "для школы"),
+    ("crm", "с CRM"),
+    ("оплат", "с оплатой"),
+    ("запис", "для записи"),
+    ("рассыл", "для рассылки"),
+    ("продаж", "для продаж"),
+    ("поддержк", "поддержки"),
+    ("чат-гпт", "с ИИ"),
+    ("chatgpt", "с ИИ"),
+    ("нейросет", "с ИИ"),
+)
+
+
+def _extract_short_title(raw_title: str, raw_text: str = "", country: str = "KZ") -> str:
+    """Instant 2-5 word essence extractor for freelance order cards (0ms, no LLM wait)."""
+    combined = html.unescape(f"{raw_title or ''} {raw_text or ''}")
+    combined = re.sub(r"<[^>]+>", " ", combined)
+    combined = re.sub(r"\s+", " ", combined).strip()
+    lower = combined.lower()
+
+    if country == "GLOBAL":
+        base = _clean_order_text(raw_title or raw_text, is_title=True, max_len=52)
+        base = re.split(r"\s+[—–-]\s+", base)[0].strip()
+        words = base.split()[:5]
+        return " ".join(words) if words else base[:44]
+
+    # Detect domain qualifier (e.g. "для стоматологии")
+    domain = ""
+    for stem, label in _DOMAIN_SUBJECTS:
+        if stem in lower:
+            domain = label
+            break
+
+    # 1. Telegram Mini App
+    if "mini app" in lower or "мини-апп" in lower or "мини апп" in lower:
+        return f"Telegram Mini App {domain}".strip()
+
+    # 2. Telegram / Chat Bot
+    if any(k in lower for k in ("тг-бот", "тг бот", "tg бот", "tg bot", "telegram бот", "телеграм бот", "телеграм-бот")):
+        return f"Создать ТГ-бота {domain}".strip() if domain else "Создать ТГ-бота"
+    if any(k in lower for k in ("чат-бот", "чатбот", "chatbot")) or re.search(r"\bбот(?:а|у|ом)?\b", lower):
+        if "ai" in lower or "ии" in lower or "gpt" in lower:
+            return f"ИИ-бот {domain}".strip() if domain else "Создать ИИ-бота"
+        return f"Сделать бота {domain}".strip() if domain else "Создать чат-бота"
+
+    # 3. Video / Reels / Shorts / TikTok editing
+    if any(k in lower for k in ("reels", "рилс", "shorts", "шортс", "tiktok", "тикток", "монтаж", "видеомонтаж")):
+        cnt_m = re.search(r"\b(\d{1,3})\s*(?:видео|ролик|reels|рилс|shorts|шортс)", lower)
+        cnt = f"{cnt_m.group(1)} " if cnt_m else ""
+        if "reels" in lower or "рилс" in lower:
+            return f"Смонтировать {cnt}Reels".strip()
+        if "shorts" in lower or "шортс" in lower:
+            return f"Смонтировать {cnt}Shorts".strip()
+        if "tiktok" in lower or "тикток" in lower:
+            return f"Монтаж {cnt}TikTok".strip()
+        if "youtube" in lower or "ютуб" in lower:
+            return "Монтаж видео YouTube"
+        return f"Смонтировать {cnt}видео".strip()
+
+    # 4. Parser / Scraper / Automation / Script
+    if any(k in lower for k in ("парсер", "парсинг", "scraper", "scraping")):
+        return f"Написать парсер {domain}".strip() if domain else "Написать парсер сайта"
+    if any(k in lower for k in ("n8n", "zapier", "make.com", "автоматизац")):
+        return f"Настроить автоматизацию {domain}".strip() if domain else "Настроить автоматизацию"
+    if any(k in lower for k in ("python", "скрипт", "script")) and "сайт" not in lower:
+        return "Написать Python-скрипт" if "python" in lower else "Написать скрипт"
+    if "api" in lower or "интеграц" in lower or "вебхук" in lower or "webhook" in lower:
+        return f"Настроить интеграцию {domain}".strip() if domain else "Интеграция по API"
+
+    # 5. Websites / Landings / E-commerce
+    if any(k in lower for k in ("интернет-магазин", "интернет магазин", "shopify")):
+        return "Создать интернет-магазин"
+    if "tilda" in lower or "тильд" in lower:
+        return f"Сайт на Tilda {domain}".strip() if domain else "Сделать сайт на Tilda"
+    if "webflow" in lower:
+        return "Сделать сайт на Webflow"
+    if "wordpress" in lower or "вордпресс" in lower:
+        return "Сайт на WordPress"
+    if "лендинг" in lower or "landing" in lower:
+        return f"Разработать лендинг {domain}".strip() if domain else "Разработать лендинг"
+    if "верстк" in lower or "вёрстк" in lower:
+        return "Вёрстка сайта"
+    if any(k in lower for k in ("сайт", "веб-сайт", "website")):
+        if any(k in lower for k in ("доработ", "пофикс", "исправ", "оптимиз", "ускор")):
+            return "Доработать сайт"
+        return f"Создать сайт {domain}".strip() if domain else "Разработать сайт"
+
+    # 6. Design / Figma / Logo / Cards / 3D
+    if "логотип" in lower or "logo" in lower:
+        return f"Разработать логотип {domain}".strip() if domain else "Разработать логотип"
+    if any(k in lower for k in ("карточки", "инфографик")):
+        return f"Инфографика карточек {domain}".strip() if domain else "Дизайн карточек товара"
+    if "презентац" in lower:
+        return "Оформить презентацию"
+    if "figma" in lower or "фигма" in lower or "ui/ux" in lower or "ux/ui" in lower:
+        return "UI/UX дизайн в Figma"
+    if "баннер" in lower or "креатив" in lower:
+        return "Дизайн баннеров"
+    if "3d" in lower or "blender" in lower:
+        return "3D-моделирование"
+    if "дизайн" in lower:
+        return f"Дизайн проекта {domain}".strip() if domain else "Разработать дизайн"
+
+    # 7. Target / SMM / SEO / Copywriting / AI
+    if "таргет" in lower:
+        return f"Настроить таргет {domain}".strip() if domain else "Настроить таргет"
+    if "smm" in lower or "смм" in lower:
+        return f"Ведение SMM {domain}".strip() if domain else "Ведение SMM"
+    if "seo" in lower:
+        return "SEO-оптимизация сайта"
+    if "копирайт" in lower or "текст" in lower or "сценари" in lower:
+        return "Написать тексты"
+    if any(k in lower for k in ("нейросет", "llm", "chatgpt", "ии-")):
+        return "Внедрить ИИ-решение"
+
+    # 8. Smart Fallback Compressor: strip intros and keep 2-5 concise words
+    cleaned = _clean_order_text(raw_title or raw_text, is_title=True, max_len=120)
+    for _ in range(3):
+        next_c = _INTRO_FILLER_RE.sub("", cleaned).strip()
+        if next_c == cleaned:
+            break
+        cleaned = next_c
+    # Cut at first sentence/clause boundary
+    first_clause = re.split(r"[.!?\n|•;]", cleaned)[0].strip()
+    words = [w for w in first_clause.split() if len(w) > 0]
+    short = " ".join(words[:5]).strip(" ,:-–—/")
+    if len(short) < 6:
+        short = " ".join(cleaned.split()[:5]).strip(" ,:-–—/")
+    if short:
+        short = short[0].upper() + short[1:]
+    return short[:46] if short else "Онлайн-заказ"
+
+
+async def _refine_titles_with_local_ai_bg(items: List[Dict[str, Any]]) -> None:
+    """Optional non-blocking background refinement of order titles via local LLM (localhost:8080)."""
+    if not items:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            health = await client.get("http://localhost:8080/health")
+            if health.status_code != 200:
+                return
+            for item in items[:8]:
+                desc = (item.get("description") or "").strip()
+                if len(desc) < 25:
+                    continue
+                resp = await client.post(
+                    "http://localhost:8080/v1/chat/completions",
+                    json={
+                        "model": "local",
+                        "temperature": 0.2,
+                        "max_tokens": 24,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": "Сократи суть фриланс-заказа до 2-5 слов на русском (например: 'Создать ТГ-бота', 'Разработать лендинг', 'Смонтировать 10 Reels'). Верни ТОЛЬКО заголовок без кавычек и точек.",
+                            },
+                            {"role": "user", "content": desc[:320]},
+                        ],
+                    },
+                    timeout=5.0,
+                )
+                if resp.status_code == 200:
+                    txt = (resp.json().get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+                    txt = re.sub(r"[\"'«».\n\r]", "", txt).strip()
+                    words = txt.split()
+                    if 2 <= len(words) <= 6 and len(txt) <= 52:
+                        db.execute("UPDATE orders_cache SET title = ? WHERE id = ?", (txt, item["id"]))
+    except Exception:
+        pass
 
 
 def _clean_order_text(text: str, *, is_title: bool = False, max_len: int = 180) -> str:
@@ -383,13 +815,14 @@ async def _fetch_habr(
             if kz_filter and not _is_kz_suitable_freelance(raw_combined):
                 continue
 
-            title = _clean_order_text(raw_title, is_title=True, max_len=120)
-            if not title:
+            raw_clean = _clean_order_text(raw_title, is_title=True, max_len=140)
+            if not raw_clean:
                 continue
+            title = _extract_short_title(raw_clean, raw_combined, country=country)
             budget = _normalize_budget(raw_budget, raw_combined, country=country)
             items.append(
                 {
-                    "id": _make_id(f"Habr:{country}", url, title),
+                    "id": _make_id(f"Habr:{country}", url, raw_clean),
                     "source": source_name,
                     "country": country,
                     "title": title,
@@ -397,7 +830,7 @@ async def _fetch_habr(
                     "budget_num": _extract_budget_num(budget),
                     "url": url,
                     "niche": "dev",
-                    "description": "",
+                    "description": raw_clean,
                     "published_at": pub,
                     "_raw_text": raw_combined,
                 }
@@ -437,14 +870,15 @@ async def _fetch_fl_rss(
                 or re.search(r"(\d[\d\s]+\s*(?:руб|₽|₸|тг|тенге|kzt|\$))", html.unescape(raw_combined), re.IGNORECASE)
             )
             raw_budget = m.group(1).strip() if m else ""
-            title = _clean_order_text(raw_title, is_title=True, max_len=120)
-            if not title:
+            raw_clean = _clean_order_text(raw_title, is_title=True, max_len=140)
+            if not raw_clean:
                 continue
-            clean_desc = _clean_order_text(raw_desc, is_title=False, max_len=180)
+            title = _extract_short_title(raw_clean, raw_combined, country=country)
+            clean_desc = _clean_order_text(raw_desc, is_title=False, max_len=180) or raw_clean
             budget = _normalize_budget(raw_budget, raw_combined, country=country)
             items.append(
                 {
-                    "id": _make_id(f"FL.ru:{country}", link, title),
+                    "id": _make_id(f"FL.ru:{country}", link, raw_clean),
                     "source": source_name,
                     "country": country,
                     "title": title,
@@ -612,25 +1046,29 @@ async def _fetch_telegram_channel(client: httpx.AsyncClient, channel: str, count
             if len(raw_text) < 20:
                 continue
 
-            # Strictly reject corporate/office/full-time vacancies for KZ, RU, BY before cleanup
-            if country in CIS_COUNTRIES and _is_corporate_vacancy(raw_text):
-                continue
+            # Level 1 & 2 strict gate for CIS / KZ Telegram channels: reject offline/staff AND require digital/freelance
+            if country in CIS_COUNTRIES:
+                if _is_corporate_vacancy(raw_text):
+                    continue
+                if country == "KZ" and not _has_digital_whitelist(raw_text):
+                    continue
 
             link_el = msg.select_one("a.tgme_widget_message_date")
             url = link_el.get("href", f"https://t.me/{clean}") if link_el else f"https://t.me/{clean}"
 
-            # Pick first meaningful non-boilerplate line as title, fallback to cleaned summary
+            # Pick first meaningful non-boilerplate line, then extract crisp 2-5 word essence title
             lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
             first_meaningful = ""
             for ln in lines:
-                candidate = _clean_order_text(ln, is_title=True, max_len=110)
-                if len(candidate) >= 12:
+                candidate = _clean_order_text(ln, is_title=True, max_len=120)
+                if len(candidate) >= 10:
                     first_meaningful = candidate
                     break
             clean_summary = _clean_order_text(raw_text, is_title=False, max_len=200)
-            title = first_meaningful or _clean_order_text(raw_text, is_title=True, max_len=110)
-            if not title or len(title) < 8:
+            raw_title_pick = first_meaningful or _clean_order_text(raw_text, is_title=True, max_len=120)
+            if not raw_title_pick or len(raw_title_pick) < 8:
                 continue
+            title = _extract_short_title(raw_title_pick, raw_text, country=country)
 
             budget_m = re.search(
                 r"(?:(?:от|до)\s+)?\d[\d\s.,]{1,12}(?:\s*(?:k|к|тыс\.?))?\s*(?:₽|руб(?:лей|ля|\.)?|₸|тенге|тг\.?|kzt|\$|usd|usdt|byn|грн)",
@@ -674,8 +1112,12 @@ class RadarService:
         raw = f"{item.get('_raw_text', '')} {item.get('title', '')} {item.get('description', '')}"
         text = raw.lower()
 
-        # Hard reject any corporate / full-time / office vacancy for KZ, RU, BY
+        # Hard reject any corporate / full-time / offline vacancy for KZ, RU, BY
         if country in CIS_COUNTRIES and _is_corporate_vacancy(raw):
+            return False
+
+        # For KZ: strictly enforce digital/freelance whitelist so zero offline vacancies ever leak
+        if country == "KZ" and not _has_digital_whitelist(raw):
             return False
 
         offline_markers = (
@@ -858,6 +1300,12 @@ class RadarService:
         self.last_sources = sources_status
         self.scanning = False
 
+        # Kick off optional non-blocking local-AI title polish in background (zero wait for UI)
+        try:
+            asyncio.create_task(_refine_titles_with_local_ai_bg(matched))
+        except Exception:
+            pass
+
         payload = {"countries": countries, "orders": matched[:60], "sources": sources_status, "scanned_at": now}
         if self._broadcaster:
             await self._broadcaster({"type": "radar:update", "data": payload})
@@ -869,14 +1317,26 @@ class RadarService:
             norm = _normalize_country(str(row.get("country") or ""))
             if not norm:
                 continue
+            combined_row = f"{row.get('title', '')} {row.get('description', '')}"
             if norm in CIS_COUNTRIES:
                 if row.get("source") == "@it_kz_jobs":
                     continue
-                if _is_corporate_vacancy(f"{row.get('title', '')} {row.get('description', '')}"):
+                if _is_corporate_vacancy(combined_row):
+                    db.execute("DELETE FROM orders_cache WHERE id = ?", (row["id"],))
+                    continue
+                if norm == "KZ" and not _has_digital_whitelist(combined_row):
+                    db.execute("DELETE FROM orders_cache WHERE id = ?", (row["id"],))
                     continue
             row["country"] = norm
-            row["title"] = _clean_order_text(str(row.get("title") or ""), is_title=True, max_len=120) or str(row.get("title") or "")
-            row["description"] = _clean_order_text(str(row.get("description") or ""), is_title=False, max_len=180)
+            raw_title = str(row.get("title") or "")
+            raw_desc = str(row.get("description") or "")
+            # Ensure even cached rows show a crisp 2-5 word essence title
+            row["title"] = (
+                raw_title
+                if len(raw_title.split()) <= 5 and len(raw_title) <= 46
+                else _extract_short_title(raw_title, raw_desc, country=norm)
+            )
+            row["description"] = _clean_order_text(raw_desc, is_title=False, max_len=180)
             row["budget"] = _normalize_budget(
                 str(row.get("budget") or ""),
                 f"{row.get('title', '')} {row.get('description', '')}",
