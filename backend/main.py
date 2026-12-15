@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from typing import Any, Dict, Set
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -82,16 +83,34 @@ async def on_startup() -> None:
     clipboard_watcher.start()
 
 
+def _read_app_version() -> str:
+    try:
+        vpath = Path(__file__).resolve().parent.parent / "version.json"
+        if vpath.exists():
+            data = json.loads(vpath.read_text(encoding="utf-8"))
+            ver = str(data.get("version") or "").strip()
+            if ver:
+                return ver
+    except Exception:
+        pass
+    return "1.01"
+
+
 @app.get("/health")
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "version": "2.4.0",
+        "version": _read_app_version(),
         "engine": "hq-work-python",
         "tracker_running": tracker_service.running,
         "warmer_running": warmer_service.running,
     }
+
+
+@app.get("/api/version")
+async def get_app_version() -> Dict[str, Any]:
+    return {"ok": True, "version": _read_app_version()}
 
 
 @app.websocket("/ws")

@@ -337,6 +337,9 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<{ count: number; summary: string } | null>(null)
   const [updating, setUpdating] = useState(false)
   const [updateStage, setUpdateStage] = useState('')
+  const [appVersion, setAppVersion] = useState<string>(() =>
+    typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '1.01',
+  )
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const saveBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -465,6 +468,15 @@ export const App: React.FC = () => {
     )
     return disconnect
   }, [])
+
+  useEffect(() => {
+    if (!engineOnline) return
+    apiRequest<{ ok: boolean; version: string }>('/api/version')
+      .then((res) => {
+        if (res?.version) setAppVersion(res.version)
+      })
+      .catch(() => {})
+  }, [engineOnline])
 
   useEffect(() => {
     if (!user || !engineOnline) return
@@ -1193,6 +1205,12 @@ export const App: React.FC = () => {
           </span>
           <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[#111114] border border-white/[0.08] text-zinc-400 uppercase">
             {user.tier}
+          </span>
+          <span
+            className="font-mono-num select-none leading-none"
+            style={{ color: '#6b7280', opacity: 0.4, fontSize: '11px' }}
+          >
+            v{appVersion}
           </span>
           <AnimatePresence>
             {saveBadgeVisible && (

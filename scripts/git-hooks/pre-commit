@@ -1,0 +1,8 @@
+#!/bin/sh
+# Auto-bump OBHOD Space version (+0.01) if version.json is not already staged
+if ! git diff --cached --name-only | grep -q "^version.json$"; then
+  if command -v node >/dev/null 2>&1 && [ -f "scripts/bump-version.mjs" ]; then
+    node scripts/bump-version.mjs >/dev/null 2>&1 || true
+    git add version.json frontend/package.json >/dev/null 2>&1 || true
+  fi
+fi

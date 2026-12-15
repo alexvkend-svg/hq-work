@@ -194,7 +194,7 @@ export function setupGitUpdater(
         }
       }
 
-      if (changedFiles.some((f) => f.startsWith('frontend/'))) {
+      if (changedFiles.some((f) => f.startsWith('frontend/') || f === 'version.json')) {
         sendProgress('Пересборка интерфейса...')
         const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
         const buildRes = await runCommand(npmCmd, ['run', 'build'], frontendDir, 180000)
@@ -237,12 +237,27 @@ export function setupGitUpdater(
       await runCommand('git', ['config', 'user.email', 'dev@hqwork.local'], repoRoot)
     }
 
+    // Auto-increment app version (+0.01) on push from UI
+    let bumpedVersion = ''
+    try {
+      const bumpScript = path.join(repoRoot, 'scripts', 'bump-version.mjs')
+      if (fs.existsSync(bumpScript)) {
+        const bumpRes = await runCommand('node', [bumpScript], repoRoot, 10000)
+        if (bumpRes.code === 0 && bumpRes.stdout) {
+          bumpedVersion = bumpRes.stdout.trim()
+        }
+      }
+    } catch {
+      // ignore
+    }
+
     const addRes = await runCommand('git', ['add', '.'], repoRoot)
     if (addRes.code !== 0) return { ok: false, error: addRes.stderr || 'Ошибка git add' }
 
+    const commitMsg = bumpedVersion ? `${bumpedVersion}: Update from OBHOD Space` : 'Update from OBHOD Space'
     const commitRes = await runCommand(
       'git',
-      ['commit', '-m', 'Update from HQ Work'],
+      ['commit', '-m', commitMsg],
       repoRoot,
     )
     if (commitRes.code !== 0 && !commitRes.stdout.includes('nothing to commit')) {

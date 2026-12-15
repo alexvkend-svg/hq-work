@@ -15,12 +15,20 @@ data/
 **/data/
 tiktok_profile/
 **/tiktok_profile/
+chrome_gemini_profile/
+**/chrome_gemini_profile/
+out_slides/
+**/out_slides/
+carousel_slides/
+**/carousel_slides/
 downloads/
 **/downloads/
 storage/
 **/storage/
 generated_media/
 **/generated_media/
+.cache/
+**/.cache/
 
 # Environment variables & local configs
 .env
