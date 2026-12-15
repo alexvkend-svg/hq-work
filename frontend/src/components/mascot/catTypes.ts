@@ -89,6 +89,8 @@ export interface RatEntity {
   fleeing: boolean;
   tailWave: number;
   nodeId: string | null;
+  createdAt?: number;
+  opacity?: number;
 }
 
 export interface ScratchMark {
@@ -103,6 +105,10 @@ export interface TrophyMouse {
   ox: number;
   oy: number;
   rot: number;
+  createdAt: number;
+  opacity?: number;
+  fadingOut?: boolean;
+  fadeStartAt?: number;
 }
 
 export interface TrophyPile {

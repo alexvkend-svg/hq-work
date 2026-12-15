@@ -312,8 +312,20 @@ function drawTrophyPile(
 
   ctx.save();
 
-  // Soft contact shadow under stash
+  let maxAlpha = 0;
+  for (const m of pile.mice) {
+    const a = clamp(m.opacity ?? 1, 0, 1);
+    if (a > maxAlpha) maxAlpha = a;
+  }
+  if (maxAlpha <= 0.005) {
+    ctx.restore();
+    return;
+  }
+
+  // Soft contact shadow under stash (scales with remaining mice opacity)
   const shadowRx = clamp(14 + pile.mice.length * 1.8, 14, 30);
+  ctx.save();
+  ctx.globalAlpha = maxAlpha;
   ctx.beginPath();
   ctx.ellipse(pile.x, pile.y - 0.5, shadowRx, 3.2, 0, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
@@ -338,9 +350,15 @@ function drawTrophyPile(
     ctx.arc(pile.x, pile.y - 6, shadowRx + 14, 0, Math.PI * 2);
     ctx.fill();
   }
+  ctx.restore();
 
   for (const m of pile.mice) {
+    const alpha = clamp(m.opacity ?? 1, 0, 1);
+    if (alpha <= 0.005) continue;
+    ctx.save();
+    ctx.globalAlpha = alpha;
     drawLimpMouse(ctx, pile.x + m.ox, pile.y - 4 + m.oy, m.rot, 0.88, 0);
+    ctx.restore();
   }
 
   ctx.restore();
@@ -2749,8 +2767,11 @@ function drawSpeechBubble(
  */
 function drawRat(ctx: CanvasRenderingContext2D, rat: RatEntity): void {
   if (!rat.active) return;
+  const ratAlpha = clamp(rat.opacity ?? 1, 0, 1);
+  if (ratAlpha <= 0.005) return;
 
   ctx.save();
+  ctx.globalAlpha = ratAlpha;
   ctx.translate(rat.x, rat.y);
   ctx.scale(rat.facing, 1);
 

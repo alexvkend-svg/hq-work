@@ -1146,18 +1146,28 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
             const isWarmerRunningEdge =
               dst?.kind === 'warmer' && warmerState.running && warmerState.cdp_connected
             const active = (dst && isNodeActive(dst)) || edge.custom
-            const isHovered = hoveredEdgeId === edge.id
-            const isSelected = selectedEdge?.id === edge.id
+            const isBranchHovered =
+              hoveredId !== null && (hoveredId === edge.source || hoveredId === edge.target)
+            const isBranchFocused =
+              focusedId !== null && (focusedId === edge.source || focusedId === edge.target)
+            const isHovered = hoveredEdgeId === edge.id || isBranchHovered
+            const isSelected = selectedEdge?.id === edge.id || isBranchFocused
 
-            const strokeColor = isSelected
-              ? 'rgba(255, 255, 255, 0.72)'
+            const strokeColor = isSelected || isHovered
+              ? 'rgba(255, 255, 255, 0.75)'
               : isWarmerRunningEdge
-              ? 'rgba(16, 185, 129, 0.55)'
-              : isHovered
-              ? 'rgba(255, 255, 255, 0.48)'
+              ? 'rgba(52, 211, 153, 0.68)'
               : active
-              ? 'rgba(255, 255, 255, 0.22)'
-              : 'rgba(255, 255, 255, 0.09)'
+              ? 'rgba(255, 255, 255, 0.42)'
+              : 'rgba(255, 255, 255, 0.34)'
+
+            const glowStroke = isSelected || isHovered
+              ? 'rgba(235, 240, 255, 0.22)'
+              : isWarmerRunningEdge
+              ? 'rgba(52, 211, 153, 0.22)'
+              : 'rgba(228, 232, 245, 0.10)'
+
+            const mainWidth = isSelected || isHovered || isWarmerRunningEdge ? 2.0 : active ? 1.75 : 1.6
 
             return (
               <g
@@ -1189,6 +1199,18 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   strokeWidth={14}
                   className="cursor-pointer pointer-events-auto"
                 />
+                {/* Subtle clean light/glass under-glow halo */}
+                <path
+                  pathLength={1}
+                  strokeDasharray="1"
+                  style={{ animation: 'hq-draw-edge 400ms cubic-bezier(0.22, 1, 0.36, 1) both' }}
+                  d={edge.pathD}
+                  fill="none"
+                  stroke={glowStroke}
+                  strokeWidth={isSelected || isHovered ? 5.2 : 3.8}
+                  strokeLinecap="round"
+                  className="pointer-events-none"
+                />
                 <path
                   pathLength={1}
                   strokeDasharray="1"
@@ -1196,18 +1218,19 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   d={edge.pathD}
                   fill="none"
                   stroke={strokeColor}
-                  strokeWidth={isSelected || isWarmerRunningEdge ? 1.5 : 1}
+                  strokeWidth={mainWidth}
+                  strokeLinecap="round"
                   className="pointer-events-none"
                 />
                 {!isSelected && (
                   <circle
-                    r="1.9"
+                    r="2.1"
                     fill={
                       isWarmerRunningEdge
                         ? 'rgba(52, 211, 153, 0.95)'
-                        : active
-                        ? 'rgba(255, 255, 255, 0.85)'
-                        : 'rgba(255, 255, 255, 0.42)'
+                        : active || isHovered
+                        ? 'rgba(255, 255, 255, 0.92)'
+                        : 'rgba(255, 255, 255, 0.65)'
                     }
                     style={{ animation: 'hq-dot-fade 520ms ease-out both' }}
                     className="pointer-events-none"

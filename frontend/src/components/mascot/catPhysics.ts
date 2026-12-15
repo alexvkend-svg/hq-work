@@ -24,6 +24,8 @@ const WALL_SPLAT_SPEED = 380;
 const MAX_THROW_SPEED = 1450;
 const MAX_SCRATCH_MARKS = 28;
 const MAX_TROPHY_MICE = 12;
+const MOUSE_TTL_MS = 180_000; // 3 minutes auto-despawn
+const MOUSE_FADE_MS = 1500; // 1.5s smooth opacity fade-out
 const JUMP_PREP_DURATION = 0.13;
 const TROPHY_STORAGE_KEY = 'obhod_cat_trophy_pile_v1';
 
@@ -197,12 +199,20 @@ function saveTrophyPile(pile: TrophyPile | null): void {
       window.localStorage.removeItem(TROPHY_STORAGE_KEY);
       return;
     }
+    const activeMice = pile.mice
+      .filter((m) => !m.fadingOut)
+      .slice(-MAX_TROPHY_MICE)
+      .map((m) => ({ ox: m.ox, oy: m.oy, rot: m.rot, createdAt: m.createdAt || Date.now() }));
+    if (activeMice.length === 0) {
+      window.localStorage.removeItem(TROPHY_STORAGE_KEY);
+      return;
+    }
     const payload = {
       x: pile.x,
       y: pile.y,
       nodeId: pile.nodeId,
-      count: pile.count,
-      mice: pile.mice.slice(0, MAX_TROPHY_MICE),
+      count: activeMice.length,
+      mice: activeMice,
     };
     window.localStorage.setItem(TROPHY_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -235,9 +245,10 @@ function loadTrophyPile(vw: number, vh: number): TrophyPile | null {
         ? clamp(parsed.x, 60, safeW - 60)
         : safeW - 78;
 
+    const nowMs = Date.now();
     const mice: TrophyMouse[] = [];
-    for (let i = 0; i < Math.min(MAX_TROPHY_MICE, parsed.mice.length); i++) {
-      const m = parsed.mice[i];
+    for (let i = 0; i < parsed.mice.length; i++) {
+      const m = parsed.mice[i] as Partial<TrophyMouse>;
       if (
         m &&
         typeof m.ox === 'number' &&
@@ -247,16 +258,28 @@ function loadTrophyPile(vw: number, vh: number): TrophyPile | null {
         Number.isFinite(m.oy) &&
         Number.isFinite(m.rot)
       ) {
-        mice.push({ ox: m.ox, oy: m.oy, rot: m.rot });
+        const createdAt =
+          typeof m.createdAt === 'number' && Number.isFinite(m.createdAt)
+            ? m.createdAt
+            : nowMs;
+        if (nowMs - createdAt < MOUSE_TTL_MS + MOUSE_FADE_MS) {
+          mice.push({ ox: m.ox, oy: m.oy, rot: m.rot, createdAt, opacity: 1 });
+        }
       }
+    }
+
+    const capped = mice.slice(-MAX_TROPHY_MICE);
+    if (capped.length === 0) {
+      window.localStorage.removeItem(TROPHY_STORAGE_KEY);
+      return null;
     }
 
     return {
       x: safeX,
       y: floorY,
       nodeId: null,
-      count: Math.floor(parsed.count),
-      mice,
+      count: capped.length,
+      mice: capped,
     };
   } catch {
     return null;
@@ -1946,6 +1969,8 @@ function spawnRat(
       fleeing: false,
       tailWave: 0,
       nodeId: card.id,
+      createdAt: Date.now(),
+      opacity: 1,
     };
   } else {
     const fromLeft = Math.random() < 0.5;
@@ -1961,6 +1986,8 @@ function spawnRat(
       fleeing: false,
       tailWave: 0,
       nodeId: null,
+      createdAt: Date.now(),
+      opacity: 1,
     };
   }
 
@@ -2028,6 +2055,24 @@ function updateRatEntity(
       spawnRat(cat, vw, vh, surfaces);
     }
     return;
+  }
+
+  // Live mouse 3-minute TTL with smooth 1.5s fade-out
+  const nowMs = Date.now();
+  if (!rat.createdAt) rat.createdAt = nowMs;
+  const ratAge = nowMs - rat.createdAt;
+  if (ratAge >= MOUSE_TTL_MS) {
+    const fadeProgress = (ratAge - MOUSE_TTL_MS) / MOUSE_FADE_MS;
+    if (fadeProgress >= 1) {
+      rat.active = false;
+      rat.nodeId = null;
+      rat.opacity = 1;
+      cat.nextRatCooldown = randRange(24, 42);
+      return;
+    }
+    rat.opacity = clamp(1 - fadeProgress, 0, 1);
+  } else {
+    rat.opacity = 1;
   }
 
   if (rat.nodeId) {
@@ -2111,6 +2156,51 @@ function updateTrophyPilePosition(
   const pile = cat.trophyPile;
   if (!pile) return;
   const floorY = vh - FLOOR_MARGIN;
+
+  // Enforce 3-minute TTL (180,000ms) + 1.5s fade-out and soft cap (12 mice, oldest fade first)
+  const nowMs = Date.now();
+  let removedAny = false;
+
+  // Count non-fading mice and trigger fade on oldest if over MAX_TROPHY_MICE
+  const nonFading = pile.mice.filter((m) => !m.fadingOut);
+  if (nonFading.length > MAX_TROPHY_MICE) {
+    const overflow = nonFading.length - MAX_TROPHY_MICE;
+    for (let i = 0; i < overflow; i++) {
+      nonFading[i].fadingOut = true;
+      nonFading[i].fadeStartAt = nowMs;
+    }
+  }
+
+  for (let i = pile.mice.length - 1; i >= 0; i--) {
+    const m = pile.mice[i];
+    if (!m.createdAt) m.createdAt = nowMs;
+    if (!m.fadingOut && nowMs - m.createdAt >= MOUSE_TTL_MS) {
+      m.fadingOut = true;
+      m.fadeStartAt = m.createdAt + MOUSE_TTL_MS;
+    }
+    if (m.fadingOut) {
+      const startAt = m.fadeStartAt ?? nowMs;
+      const p = clamp((nowMs - startAt) / MOUSE_FADE_MS, 0, 1);
+      m.opacity = 1 - p;
+      if (p >= 1) {
+        pile.mice.splice(i, 1);
+        removedAny = true;
+      }
+    } else {
+      m.opacity = 1;
+    }
+  }
+
+  if (removedAny) {
+    pile.count = pile.mice.length;
+    if (pile.mice.length === 0) {
+      saveTrophyPile(null);
+      cat.trophyPile = null;
+      cat.guardingTrophy = false;
+      return;
+    }
+    saveTrophyPile(pile);
+  }
 
   if (pile.nodeId) {
     const card = surfaces.find((s) => s.id === pile.nodeId);
@@ -3817,15 +3907,26 @@ export function stepCatSimulation(
           pile.y = cat.y;
           pile.nodeId = cat.perchedNodeId;
         }
-        pile.count += 1;
-        if (pile.mice.length < MAX_TROPHY_MICE) {
-          const layer = Math.floor(pile.mice.length / 4);
-          pile.mice.push({
-            ox: randRange(-14, 14),
-            oy: -layer * 4.5 - randRange(0, 2.5),
-            rot: randRange(-0.45, 0.45),
-          });
+        const nowMs = Date.now();
+        const activeCount = pile.mice.filter((m) => !m.fadingOut).length;
+        const layer = Math.floor(Math.min(activeCount, MAX_TROPHY_MICE - 1) / 4);
+        pile.mice.push({
+          ox: randRange(-14, 14),
+          oy: -layer * 4.5 - randRange(0, 2.5),
+          rot: randRange(-0.45, 0.45),
+          createdAt: nowMs,
+          opacity: 1,
+        });
+        // Soft cap at MAX_TROPHY_MICE (12): oldest non-fading mice smoothly dissolve first
+        const nonFadingNow = pile.mice.filter((m) => !m.fadingOut);
+        if (nonFadingNow.length > MAX_TROPHY_MICE) {
+          const excess = nonFadingNow.length - MAX_TROPHY_MICE;
+          for (let i = 0; i < excess; i++) {
+            nonFadingNow[i].fadingOut = true;
+            nonFadingNow[i].fadeStartAt = nowMs;
+          }
         }
+        pile.count = Math.min(MAX_TROPHY_MICE, pile.mice.filter((m) => !m.fadingOut).length);
         saveTrophyPile(pile);
         cat.bubbleText = pile.count === 1 ? 'Трофей.' : `Трофеев: ${pile.count}`;
         cat.bubbleTimer = 1.9;
