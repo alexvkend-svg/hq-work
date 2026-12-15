@@ -12,3 +12,5 @@ imageio-ffmpeg>=0.5.1
 g4f>=0.4.0
 curl_cffi>=0.14.0
 stable-ts>=2.17.0
+aiohttp>=3.10.0
+feedparser>=6.0.11

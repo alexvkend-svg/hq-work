@@ -110,8 +110,8 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         id: 'lyric-studio',
         parentId: 'branch-content',
         kind: 'lyric',
-        title: 'iOS Lyric Studio',
-        subtitle: 'Liquid Glass · 60fps',
+        title: 'TikTok Studio',
+        subtitle: 'Lyrics · AI Carousels · 60fps',
         x: -75,
         y: 368,
         expanded: false,
@@ -125,7 +125,7 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         x: -75,
         y: 454,
         expanded: false,
-        checklist: [{ id: '1', text: 'Сделать 3 ролика в iOS Lyric Studio', done: false }],
+        checklist: [{ id: '1', text: 'Сделать 3 ролика в TikTok Studio', done: false }],
       },
     )
   }
@@ -432,7 +432,7 @@ export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete, init
                 {
                   id: 'content',
                   title: 'Ветка «TikTok / Контент»',
-                  desc: 'TikTok Warmer Pro, Media Downloader, iOS Lyric Studio, заметки',
+                  desc: 'TikTok Warmer Pro, Media Downloader, TikTok Studio, заметки',
                 },
                 {
                   id: 'orders',

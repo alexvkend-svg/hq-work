@@ -1567,6 +1567,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                           onScenarioChange={onLyricScenarioChange}
                           onCloseBranch={onCloseLyricWorkspace}
                           onRenderDone={onLyricRenderDone}
+                          onNotify={onNotify}
                         />
                       )}
                       {node.kind === 'weekly-branch' && (
@@ -1872,7 +1873,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           </div>
           {(
             [
-              ['lyric', 'iOS Lyric Studio (Liquid Glass)'],
+              ['lyric', 'TikTok Studio (Lyrics · AI Carousels)'],
               ['ai', 'AI Workspace (Без ключей)'],
               ['warmer', 'TikTok Warmer Pro'],
               ['media', 'Media Downloader'],

@@ -22,7 +22,7 @@ interface GlassySidebarProps {
 const ITEMS: { id: SidebarAction; label: string; icon: React.ReactNode }[] = [
   { id: 'canvas', label: 'Холст', icon: <Network className="w-4 h-4 shrink-0" /> },
   { id: 'add', label: 'Добавить узел', icon: <Plus className="w-4 h-4 shrink-0" /> },
-  { id: 'lyric', label: 'iOS Lyric Studio', icon: <Film className="w-4 h-4 shrink-0" /> },
+  { id: 'lyric', label: 'TikTok Studio', icon: <Film className="w-4 h-4 shrink-0" /> },
   { id: 'weekly', label: 'Итоги недели', icon: <CalendarRange className="w-4 h-4 shrink-0" /> },
   { id: 'notes', label: 'Буфер / Заметки', icon: <StickyNote className="w-4 h-4 shrink-0" /> },
   { id: 'settings', label: 'Настройки', icon: <Settings className="w-4 h-4 shrink-0" /> },

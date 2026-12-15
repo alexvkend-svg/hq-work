@@ -33,7 +33,7 @@ export const LyricStudioNodeCard: React.FC<LyricStudioNodeCardProps> = ({
     >
       <div className="bg-[#09090B] border border-white/[0.08] rounded-lg p-2.5 space-y-1.5">
         <div className="flex items-center justify-between font-mono-num text-[10px]">
-          <span className="text-zinc-500">LIQUID GLASS ENGINE</span>
+          <span className="text-zinc-500">TIKTOK STUDIO ENGINE</span>
           <span className="inline-flex items-center gap-1 text-zinc-300">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
@@ -44,7 +44,7 @@ export const LyricStudioNodeCard: React.FC<LyricStudioNodeCardProps> = ({
           </span>
         </div>
         <div className="text-[11px] text-zinc-300 truncate">
-          {latest ? `Последний рендер: ${latest}` : 'Remotion 60fps · 9:16 & 16:9'}
+          {latest ? `Последний рендер: ${latest}` : 'Lyric Studio 60fps · AI Carousels'}
         </div>
       </div>
 

@@ -5,6 +5,7 @@ import {
   Download,
   Film,
   Headphones,
+  Layers,
   Loader2,
   Monitor,
   Music2,
@@ -19,6 +20,7 @@ import {
 import { api, RenderStatus, SearchTrackItem, TrackLoadedResponse } from '../../modules/lyric_studio/api'
 import { ScenarioEditor } from '../../modules/lyric_studio/components/ScenarioEditor'
 import { MusicQuizStudio } from '../../modules/lyric_studio/quiz/MusicQuizStudio'
+import { AICarouselsStudio } from '../../modules/ai_carousels/AICarouselsStudio'
 import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
 import { AspectRatio, LyricWord, Scenario } from '../../modules/lyric_studio/types/scenario'
 import {
@@ -32,6 +34,7 @@ import { sound } from '../../services/sound'
 const SPRING = { type: 'spring' as const, stiffness: 380, damping: 30, mass: 0.8 }
 
 type EditorTab = 'lyrics' | 'widgets' | 'pushes' | 'design'
+type TopStudioTab = 'lyric-studio' | 'ai-carousels'
 type StudioMode = 'lyric' | 'quiz'
 
 interface LyricWorkspaceNodeCardProps {
@@ -40,6 +43,7 @@ interface LyricWorkspaceNodeCardProps {
   onScenarioChange: (next: Scenario) => void
   onRenderDone: (filename: string) => void
   onCloseBranch: (nodeId: string) => void
+  onNotify?: (msg: string) => void
 }
 
 function killAllMediaElements() {
@@ -69,8 +73,10 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
   onScenarioChange,
   onRenderDone,
   onCloseBranch,
+  onNotify,
 }) => {
   const playerRef = useRef<PlayerRef | null>(null)
+  const [topTab, setTopTab] = useState<TopStudioTab>('lyric-studio')
   const [studioMode, setStudioMode] = useState<StudioMode>('lyric')
   const [platform, setPlatform] = useState<'ytmusic' | 'soundcloud' | 'url'>('ytmusic')
   const [query, setQuery] = useState('')
@@ -427,47 +433,110 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      {/* Top Mode Switcher: [ Лирик-видео ] | [ Угадай трек (Quiz) ] + Close (×) */}
+      {/* Top TikTok Studio Tabs: [ Lyric Studio ] | [ AI Carousels ] + Sub-mode + Close (×) */}
       <div className="flex items-center justify-between gap-2 shrink-0 pb-2 border-b border-white/[0.08]">
-        <div
-          role="tablist"
-          aria-label="Режим студии"
-          className="inline-flex items-center rounded-xl bg-[#09090B] border border-white/[0.11] p-0.5 gap-0.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={studioMode === 'lyric'}
-            data-testid="studio-mode-lyric"
-            onClick={() => handleSwitchMode('lyric')}
-            className={`h-7 px-3 rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-all ${
-              studioMode === 'lyric'
-                ? 'bg-zinc-100 text-zinc-950 shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
-            }`}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div
+            role="tablist"
+            aria-label="Раздел TikTok Studio"
+            className="inline-flex items-center rounded-xl bg-[#09090B] border border-white/[0.12] p-0.5 gap-0.5"
           >
-            <Music2 className="w-3 h-3" />
-            <span>Лирик-видео</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={studioMode === 'quiz'}
-            data-testid="studio-mode-quiz"
-            onClick={() => handleSwitchMode('quiz')}
-            className={`h-7 px-3 rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-all ${
-              studioMode === 'quiz'
-                ? 'bg-zinc-100 text-zinc-950 shadow-sm'
-                : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
-            }`}
-          >
-            <Headphones className="w-3 h-3" />
-            <span>Угадай трек (Quiz)</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={topTab === 'lyric-studio'}
+              data-testid="tiktok-tab-lyric"
+              onClick={() => {
+                sound.playClick()
+                setTopTab('lyric-studio')
+              }}
+              className={`h-7 px-3 rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-all ${
+                topTab === 'lyric-studio'
+                  ? 'bg-zinc-100 text-zinc-950 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
+              }`}
+            >
+              <Music2 className="w-3 h-3" />
+              <span>Lyric Studio</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={topTab === 'ai-carousels'}
+              data-testid="tiktok-tab-carousels"
+              onClick={() => {
+                sound.playClick()
+                if (topTab === 'lyric-studio') {
+                  try {
+                    playerRef.current?.pause()
+                  } catch {
+                    // ignore
+                  }
+                }
+                setTopTab('ai-carousels')
+              }}
+              className={`h-7 px-3 rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-all ${
+                topTab === 'ai-carousels'
+                  ? 'bg-zinc-100 text-zinc-950 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              <span>AI Carousels</span>
+            </button>
+          </div>
+
+          {topTab === 'lyric-studio' && (
+            <div
+              role="tablist"
+              aria-label="Режим Lyric Studio"
+              className="inline-flex items-center rounded-lg bg-[#09090B]/80 border border-white/[0.08] p-0.5 gap-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioMode === 'lyric'}
+                data-testid="studio-mode-lyric"
+                onClick={() => handleSwitchMode('lyric')}
+                className={`h-6 px-2.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-all ${
+                  studioMode === 'lyric'
+                    ? 'bg-white/[0.12] text-zinc-100'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <Film className="w-2.5 h-2.5" />
+                <span>Лирик-видео</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioMode === 'quiz'}
+                data-testid="studio-mode-quiz"
+                onClick={() => handleSwitchMode('quiz')}
+                className={`h-6 px-2.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-all ${
+                  studioMode === 'quiz'
+                    ? 'bg-white/[0.12] text-zinc-100'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <Headphones className="w-2.5 h-2.5" />
+                <span>Угадай трек (Quiz)</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
-          {studioMode === 'quiz' && (
+          {topTab === 'ai-carousels' && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] font-mono-num text-[9.5px] text-zinc-400">
+              <span>ОБХОД AI</span>
+              <span className="text-zinc-600">•</span>
+              <span>1080×1350</span>
+              <span className="text-zinc-600">•</span>
+              <span>8 PNG</span>
+            </span>
+          )}
+          {topTab === 'lyric-studio' && studioMode === 'quiz' && (
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] font-mono-num text-[9.5px] text-zinc-400">
               <span>9:16</span>
               <span className="text-zinc-600">•</span>
@@ -488,23 +557,33 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
         </div>
       </div>
 
+      {/* TAB 2: AI Carousels (mounted on demand, preserved across tab switches) */}
+      {topTab === 'ai-carousels' && (
+        <AICarouselsStudio onNotify={onNotify} />
+      )}
+
       {/* Keep MusicQuizStudio mounted across tab switches so state, uploads, and rendered video NEVER reset */}
       <div
         className={
-          studioMode === 'quiz' ? 'flex-1 min-h-0 flex overflow-hidden' : 'hidden'
+          topTab === 'lyric-studio' && studioMode === 'quiz'
+            ? 'flex-1 min-h-0 flex overflow-hidden'
+            : 'hidden'
         }
-        aria-hidden={studioMode !== 'quiz'}
+        aria-hidden={topTab !== 'lyric-studio' || studioMode !== 'quiz'}
       >
-        <MusicQuizStudio isActive={studioMode === 'quiz'} onExportDone={onRenderDone} />
+        <MusicQuizStudio
+          isActive={topTab === 'lyric-studio' && studioMode === 'quiz'}
+          onExportDone={onRenderDone}
+        />
       </div>
 
       <div
         className={
-          studioMode === 'lyric'
+          topTab === 'lyric-studio' && studioMode === 'lyric'
             ? 'flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden'
             : 'hidden'
         }
-        aria-hidden={studioMode !== 'lyric'}
+        aria-hidden={topTab !== 'lyric-studio' || studioMode !== 'lyric'}
       >
         {/* Top Toolbar: Source · Search · Найти · MP3/WAV · 9:16/16:9 */}
         <div className="flex flex-wrap items-center gap-1.5 relative shrink-0 pb-2 border-b border-white/[0.07]">

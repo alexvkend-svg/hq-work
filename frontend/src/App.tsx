@@ -71,8 +71,8 @@ const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
   branch: { title: 'Ветка', subtitle: 'Группа узлов' },
   radar: { title: 'Заказы • Казахстан', subtitle: 'KZ · Онлайн' },
   warmer: { title: 'TikTok Warmer Pro', subtitle: 'Фоновый прогрев' },
-  lyric: { title: 'iOS Lyric Studio', subtitle: 'Liquid Glass · 60fps' },
-  'lyric-workspace': { title: 'Lyric Studio · Плеер', subtitle: '60fps · Sync 2.0' },
+  lyric: { title: 'TikTok Studio', subtitle: 'Lyrics · AI Carousels · 60fps' },
+  'lyric-workspace': { title: 'TikTok Studio', subtitle: 'Lyrics · AI Carousels · 60fps' },
   'weekly-branch': { title: 'Итоги недели', subtitle: 'Телеметрия · Пн–Вс' },
   'settings-branch': { title: 'Настройки OBHOD Space', subtitle: 'AI · Телеметрия · GitHub' },
   ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
@@ -171,6 +171,9 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
     .map((n) => {
       if (n.kind === 'root') {
         return { ...n, title: 'OBHOD SPACE', subtitle: 'by OBHOD STUDIO' }
+      }
+      if (n.kind === 'lyric') {
+        return { ...n, title: 'TikTok Studio', subtitle: 'Lyrics · AI Carousels · 60fps' }
       }
       if (n.id === 'branch-orders') {
         return {
@@ -867,12 +870,12 @@ export const App: React.FC = () => {
       id: `lyric-ws-${Date.now()}`,
       parentId: parent ? parent.id : 'root',
       kind: 'lyric-workspace',
-      title: 'iOS Lyric Studio · Рабочая ветка',
-      subtitle: '60fps · Lyric Sync 2.0',
+      title: 'TikTok Studio',
+      subtitle: 'Lyrics · AI Carousels · 60fps',
       x: Math.max(-180, Math.round(px)),
       y: Math.round(py + 115),
-      width: 880,
-      height: 520,
+      width: 920,
+      height: 560,
       expanded: true,
     }
     sound.playExpand()
@@ -1668,7 +1671,7 @@ export const App: React.FC = () => {
             </div>
             {(
               [
-                ['lyric', 'iOS Lyric Studio (Liquid Glass)', -230, 310],
+                ['lyric', 'TikTok Studio (Lyrics · AI Carousels)', -230, 310],
                 ['ai', 'AI Workspace (Без ключей)', 1030, 310],
                 ['radar', 'Заказы • Казахстан (KZ)', 1030, 120],
                 ['warmer', 'TikTok Warmer Pro', -230, 60],

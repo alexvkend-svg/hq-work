@@ -7,6 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from core.auth import router as auth_router, set_auth_broadcaster
+from modules.ai_carousels.renderer import DEFAULT_OUT_DIR as CAROUSEL_SLIDES_DIR
+from modules.ai_carousels.router import carousels_service, router as carousels_router
 from modules.ai_workspace import router as ai_router
 from modules.launcher import router as launcher_router
 from modules.lyric_studio.config import STORAGE_DIR as LYRIC_STORAGE_DIR
@@ -30,8 +32,10 @@ app.add_middleware(
 )
 
 app.mount("/media", StaticFiles(directory=str(LYRIC_STORAGE_DIR)), name="lyric-media")
+app.mount("/carousel-slides", StaticFiles(directory=str(CAROUSEL_SLIDES_DIR)), name="carousel-slides")
 
 app.include_router(auth_router)
+app.include_router(carousels_router)
 app.include_router(tracker_router)
 app.include_router(radar_router)
 app.include_router(warmer_router)
@@ -80,6 +84,8 @@ async def on_startup() -> None:
     radar_service.set_broadcaster(ws_manager.broadcast)
     warmer_service.set_broadcaster(ws_manager.broadcast)
     media_service.set_broadcaster(ws_manager.broadcast)
+    carousels_service.set_broadcaster(ws_manager.broadcast)
+    carousels_service.start_autopilot_if_enabled()
     await tracker_service.start()
     clipboard_watcher.start()
 
