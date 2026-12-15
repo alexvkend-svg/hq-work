@@ -117,6 +117,7 @@ interface NodeCanvasProps {
   localAiOnline?: boolean
   localAiModelId?: string
   localAiModelName?: string
+  giftCurrency?: 'KZT' | 'RUB' | 'BYN' | 'USD'
 }
 
 const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
@@ -153,6 +154,7 @@ function getMinBounds(node: WorkspaceNode): { minW: number; minH: number } {
   if (node.kind === 'ai') return { minW: 280, minH: 260 }
   if (node.kind === 'ai-local') return { minW: 300, minH: 300 }
   if (node.kind === 'radar') return { minW: 290, minH: 230 }
+  if (node.kind === 'gifts') return { minW: 320, minH: 300 }
   if (node.kind === 'warmer') return { minW: 270, minH: 220 }
   return { minW: 250, minH: 160 }
 }
@@ -166,6 +168,7 @@ const DEFAULT_WIDTH = (node: WorkspaceNode) => {
   if (!node.expanded) return 232
   if (node.width) return node.width
   if (node.kind === 'browser') return 520
+  if (node.kind === 'gifts') return 380
   return 344
 }
 
@@ -182,7 +185,7 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.kind === 'radar') return 330
   if (node.kind === 'lyric') return 215
   if (node.kind === 'markets') return 370
-  if (node.kind === 'gifts') return 390
+  if (node.kind === 'gifts') return 470
   if (node.kind === 'warmer') return 340
   return 300
 }
@@ -745,6 +748,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   localAiOnline = false,
   localAiModelId = '',
   localAiModelName = '',
+  giftCurrency = 'KZT',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [pan, setPan] = useState({ x: 265, y: 120 })
@@ -1779,7 +1783,11 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           const isWarmerActive =
             node.kind === 'warmer' && warmerState.running && warmerState.cdp_connected
           const cardWidth = DEFAULT_WIDTH(node)
-          const cardHeight = isSpecialBranch ? DEFAULT_HEIGHT(node) : undefined
+          const cardHeight = isSpecialBranch
+            ? DEFAULT_HEIGHT(node)
+            : node.expanded && (node.height || node.kind === 'gifts')
+            ? DEFAULT_HEIGHT(node)
+            : undefined
           const cardBorderRadius = node.expanded || isSpecialBranch ? 12 : 16
           const showAscii = (isRoot || hoveredId === node.id) && !throttled
           const depth = nodeDepthMap.get(node.id) ?? 0
@@ -2180,7 +2188,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                         <MarketsNodeCard node={node} onDelete={deleteNode} />
                       )}
                       {node.kind === 'gifts' && (
-                        <GiftsNodeCard node={node} onDelete={deleteNode} />
+                        <GiftsNodeCard node={node} currency={giftCurrency} onDelete={deleteNode} />
                       )}
                       {node.kind === 'media' && (
                         <MediaNodeCard

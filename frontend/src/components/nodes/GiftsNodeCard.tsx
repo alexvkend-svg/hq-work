@@ -4,6 +4,8 @@ import { WorkspaceNode } from '../../types'
 import { apiRequest } from '../../services/api'
 import { sound } from '../../services/sound'
 
+export type GiftCurrency = 'KZT' | 'RUB' | 'BYN' | 'USD'
+
 export interface TelegramGiftItem {
   id: string
   tg_id: string
@@ -47,13 +49,68 @@ const SORT_TABS: { id: SortMode; label: string }[] = [
   { id: 'rare', label: 'Редкие' },
 ]
 
+const CURRENCY_SYM: Record<GiftCurrency, string> = {
+  KZT: '₸',
+  RUB: '₽',
+  BYN: 'Br',
+  USD: '$',
+}
+
+const FALLBACK_BACKDROPS = [
+  '#4c3b6e',
+  '#2f5d62',
+  '#6b4423',
+  '#384c6b',
+  '#5e3a4d',
+  '#3e5c45',
+  '#6b5328',
+]
+
+function getFallbackTint(name: string): string {
+  let h = 0
+  for (let i = 0; i < name.length; i++) {
+    h = (h * 31 + name.charCodeAt(i)) | 0
+  }
+  return FALLBACK_BACKDROPS[Math.abs(h) % FALLBACK_BACKDROPS.length]
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '')
+  if (clean.length !== 6) return `rgba(82, 82, 91, ${alpha})`
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+function formatConverted(tonAmount: number, currency: GiftCurrency, rates: Record<string, number>): string {
+  const rate = rates[currency] || 0
+  if (!rate || tonAmount <= 0) return ''
+  const val = tonAmount * rate
+  const sym = CURRENCY_SYM[currency]
+  if (currency === 'USD') return `~$${val.toFixed(2)}`
+  if (currency === 'BYN') return `~${val.toFixed(1)} ${sym}`
+  return `~${Math.round(val).toLocaleString('ru-RU')} ${sym}`
+}
+
 interface GiftsNodeCardProps {
   node: WorkspaceNode
+  currency?: GiftCurrency
   onDelete: (id: string) => void
 }
 
-export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) => {
+export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({
+  node,
+  currency = 'KZT',
+  onDelete,
+}) => {
   const [gifts, setGifts] = useState<TelegramGiftItem[]>([])
+  const [rates, setRates] = useState<Record<string, number>>({
+    USD: 1.0,
+    RUB: 83.0,
+    KZT: 470.0,
+    BYN: 3.03,
+  })
   const [sortMode, setSortMode] = useState<SortMode>('all')
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
@@ -61,15 +118,22 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
   const [selected, setSelected] = useState<TelegramGiftItem | null>(null)
   const [details, setDetails] = useState<GiftDetails | null>(null)
   const [detailsLoading, setDetailsLoading] = useState(false)
+  const [scrollY, setScrollY] = useState(0)
 
   const loadGifts = async (forceRefresh = false) => {
     setLoading(true)
     setErr('')
     try {
-      const res = await apiRequest<{ ok: boolean; items: TelegramGiftItem[] }>(
-        `/api/gifts/list?refresh=${forceRefresh ? 'true' : 'false'}`,
-      )
-      setGifts(res.items || [])
+      const [listRes, ratesRes] = await Promise.all([
+        apiRequest<{ ok: boolean; items: TelegramGiftItem[] }>(
+          `/api/gifts/list?refresh=${forceRefresh ? 'true' : 'false'}`,
+        ),
+        apiRequest<{ ok: boolean; rates: Record<string, number> }>('/api/gifts/rates').catch(
+          () => null,
+        ),
+      ])
+      setGifts(listRes.items || [])
+      if (ratesRes?.rates) setRates(ratesRes.rates)
     } catch (e: any) {
       setErr(e.message || 'Ошибка загрузки подарков')
     } finally {
@@ -84,6 +148,7 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
   const openGiftDetails = async (item: TelegramGiftItem) => {
     sound.playClick()
     setSelected(item)
+    setScrollY(0)
     setDetails(null)
     setDetailsLoading(true)
     try {
@@ -134,75 +199,122 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
   }, [gifts, search, sortMode])
 
   if (selected) {
+    const backdropHex = details?.backdrops?.[0]?.center_hex || getFallbackTint(selected.name)
+    const collapseT = Math.min(1, Math.max(0, scrollY / 95))
+    const imgSize = Math.round(78 - collapseT * 42) // 78px -> 36px
+    const headerBgAlpha = (0.42 - collapseT * 0.22).toFixed(3) // dims smoothly on scroll
+    const darkMix = (0.15 + collapseT * 0.72).toFixed(3)
+    const floorFiat = formatConverted(selected.floor_price, currency, rates)
+
     return (
       <div
-        className="flex flex-col gap-2.5 text-xs h-full min-h-0"
+        className="flex flex-col text-xs h-full min-h-0"
         onPointerDown={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick()
-              setSelected(null)
+        {/* Collapsing Telegram-style Gift Hero Header */}
+        <div
+          className="relative rounded-xl border border-white/[0.08] overflow-hidden shrink-0 transition-colors duration-150"
+          style={{
+            background: `linear-gradient(180deg, ${hexToRgba(backdropHex, Number(headerBgAlpha))} 0%, rgba(9, 9, 11, ${darkMix}) 100%)`,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1">
+            <button
+              type="button"
+              onClick={() => {
+                sound.playClick()
+                setSelected(null)
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#09090B]/70 hover:bg-[#18181B] border border-white/10 text-[10.5px] text-zinc-200 z-10"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>К списку</span>
+            </button>
+
+            {/* Mini inline title when scrolled */}
+            {collapseT > 0.65 && (
+              <span className="font-medium text-[11px] text-zinc-100 truncate">
+                {selected.name}
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => openExternal(selected.fragment_url)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#09090B]/70 hover:bg-[#18181B] border border-white/10 font-mono-num text-[10px] text-zinc-200 z-10"
+            >
+              <span>Fragment</span>
+              <ExternalLink className="w-3 h-3" />
+            </button>
+          </div>
+
+          <div
+            className="flex flex-col items-center justify-center px-3 transition-all duration-100"
+            style={{
+              paddingTop: `${Math.round(4 - collapseT * 4)}px`,
+              paddingBottom: `${Math.round(12 - collapseT * 6)}px`,
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/10 text-[11px] text-zinc-300"
           >
-            <ArrowLeft className="w-3 h-3" />
-            <span>К списку</span>
-          </button>
+            <div
+              className="rounded-xl flex items-center justify-center overflow-hidden transition-all duration-100"
+              style={{
+                width: imgSize,
+                height: imgSize,
+                background: `radial-gradient(circle, ${hexToRgba(backdropHex, 0.36)} 0%, transparent 72%)`,
+              }}
+            >
+              {selected.photo_url ? (
+                <img
+                  src={selected.photo_url}
+                  alt={selected.name}
+                  className="w-full h-full object-contain p-0.5 drop-shadow-[0_6px_14px_rgba(0,0,0,0.65)]"
+                />
+              ) : (
+                <Gift className="w-6 h-6 text-zinc-300" />
+              )}
+            </div>
 
-          <button
-            type="button"
-            onClick={() => openExternal(selected.fragment_url)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/10 font-mono-num text-[10px] text-zinc-300"
-          >
-            <span>Fragment</span>
-            <ExternalLink className="w-3 h-3" />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-3 bg-[#09090B] border border-white/[0.08] rounded-xl p-2.5 shrink-0">
-          <div className="w-14 h-14 rounded-xl bg-[#18181B] border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
-            {selected.photo_url ? (
-              <img
-                src={selected.photo_url}
-                alt={selected.name}
-                className="w-full h-full object-contain p-1"
-              />
-            ) : (
-              <Gift className="w-6 h-6 text-zinc-500" />
+            {collapseT < 0.75 && (
+              <div
+                className="text-center mt-1.5 transition-opacity duration-100"
+                style={{ opacity: Math.max(0, 1 - collapseT * 1.45) }}
+              >
+                <div className="text-sm font-semibold text-zinc-100 leading-tight">
+                  {selected.name}
+                </div>
+                <div className="font-mono-num text-[10px] text-zinc-400 mt-0.5">
+                  @{selected.short_name} {selected.tg_id ? `· #${selected.tg_id}` : ''}
+                </div>
+                {(selected.is_new || selected.is_premarket || selected.is_crafted) && (
+                  <div className="flex justify-center gap-1 mt-1">
+                    {selected.is_new && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 font-mono-num text-[9px] text-emerald-300">
+                        NEW
+                      </span>
+                    )}
+                    {selected.is_premarket && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/35 font-mono-num text-[9px] text-amber-300">
+                        PREMARKET
+                      </span>
+                    )}
+                    {selected.is_crafted && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/10 font-mono-num text-[9px] text-zinc-200">
+                        CRAFTED
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-zinc-100 truncate">{selected.name}</div>
-            <div className="font-mono-num text-[10px] text-zinc-500 truncate">
-              @{selected.short_name} {selected.tg_id ? `· #${selected.tg_id}` : ''}
-            </div>
-            <div className="flex flex-wrap gap-1 mt-1">
-              {selected.is_new && (
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 font-mono-num text-[9px] text-emerald-300">
-                  NEW
-                </span>
-              )}
-              {selected.is_premarket && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 font-mono-num text-[9px] text-amber-300">
-                  PREMARKET
-                </span>
-              )}
-              {selected.is_crafted && (
-                <span className="px-1.5 py-0.5 rounded bg-white/10 font-mono-num text-[9px] text-zinc-300">
-                  CRAFTED
-                </span>
-              )}
-            </div>
-          </div>
         </div>
 
+        {/* Scrollable Info & Telegram Attributes */}
         <div
+          onScroll={(e) => setScrollY(e.currentTarget.scrollTop)}
           onWheel={(e) => e.stopPropagation()}
-          className="nowheel flex-1 min-h-0 max-h-[250px] overflow-y-auto space-y-2 pr-1"
+          className="nowheel flex-1 min-h-0 overflow-y-auto space-y-2 pr-1 pt-2"
         >
           <div className="grid grid-cols-3 gap-1.5">
             <div className="bg-[#09090B] border border-white/[0.08] rounded-lg p-2">
@@ -210,6 +322,11 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
               <div className="font-mono-num text-xs font-semibold text-zinc-100 mt-0.5">
                 {selected.floor_price} TON
               </div>
+              {floorFiat && (
+                <div className="font-mono-num text-[10px] text-emerald-400/90 mt-0.5">
+                  {floorFiat}
+                </div>
+              )}
             </div>
             <div className="bg-[#09090B] border border-white/[0.08] rounded-lg p-2">
               <div className="text-[9px] uppercase text-zinc-500">Продажи 24ч</div>
@@ -256,7 +373,7 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
                       Модели ({details.models.length})
                     </div>
                     <div className="flex flex-wrap gap-1">
-                      {details.models.slice(0, 14).map((m) => (
+                      {details.models.slice(0, 16).map((m) => (
                         <span
                           key={m.name}
                           className="px-1.5 py-0.5 rounded bg-[#18181B] border border-white/[0.07] font-mono-num text-[9.5px] text-zinc-300"
@@ -275,7 +392,7 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
                       Фоны ({details.backdrops.length})
                     </div>
                     <div className="flex flex-wrap gap-1">
-                      {details.backdrops.slice(0, 14).map((b) => (
+                      {details.backdrops.slice(0, 16).map((b) => (
                         <span
                           key={b.name}
                           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#18181B] border border-white/[0.07] font-mono-num text-[9.5px] text-zinc-300"
@@ -300,7 +417,7 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
                       Узоры ({details.symbols.length})
                     </div>
                     <div className="flex flex-wrap gap-1">
-                      {details.symbols.slice(0, 14).map((s) => (
+                      {details.symbols.slice(0, 16).map((s) => (
                         <span
                           key={s.name}
                           className="px-1.5 py-0.5 rounded bg-[#18181B] border border-white/[0.07] font-mono-num text-[9.5px] text-zinc-300"
@@ -382,52 +499,66 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({ node, onDelete }) 
         </div>
       )}
 
-      {/* Gifts Grid with square thumbnail + name */}
+      {/* Adaptive 2x3+ Gifts Grid */}
       <div
         onWheel={(e) => e.stopPropagation()}
-        className="nowheel flex-1 min-h-[160px] max-h-[290px] overflow-y-auto grid grid-cols-2 gap-1.5 pr-1 content-start"
+        className="nowheel flex-1 min-h-0 overflow-y-auto grid grid-cols-[repeat(auto-fill,minmax(155px,1fr))] gap-1.5 pr-1 content-start"
       >
         {filteredAndSorted.length === 0 ? (
-          <div className="col-span-2 text-[11px] text-zinc-600 text-center py-6 font-mono-num">
+          <div className="col-span-full text-[11px] text-zinc-600 text-center py-6 font-mono-num">
             {loading ? 'Загрузка рынка подарков...' : 'Подарки не найдены'}
           </div>
         ) : (
-          filteredAndSorted.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              onClick={() => openGiftDetails(g)}
-              className="text-left bg-[#09090B] hover:bg-[#16161B] border border-white/[0.08] hover:border-white/20 rounded-xl p-2 flex items-center gap-2 transition-colors"
-            >
-              <div className="w-10 h-10 rounded-lg bg-[#18181B] border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
-                {g.photo_url ? (
-                  <img
-                    src={g.photo_url}
-                    alt={g.name}
-                    loading="lazy"
-                    className="w-full h-full object-contain p-0.5"
-                  />
-                ) : (
-                  <Gift className="w-4 h-4 text-zinc-500" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-zinc-100 truncate">{g.name}</div>
-                <div className="font-mono-num text-[9.5px] text-zinc-400 truncate">
-                  {g.floor_price} TON
+          filteredAndSorted.map((g) => {
+            const tint = getFallbackTint(g.name)
+            const fiatPrice = formatConverted(g.floor_price, currency, rates)
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => openGiftDetails(g)}
+                className="text-left bg-[#09090B] hover:bg-[#16161B] border border-white/[0.08] hover:border-white/20 rounded-xl p-2 flex items-center gap-2 transition-colors"
+              >
+                <div
+                  className="w-11 h-11 rounded-lg border border-white/10 overflow-hidden flex items-center justify-center shrink-0"
+                  style={{
+                    background: `radial-gradient(circle at 50% 45%, ${hexToRgba(tint, 0.45)} 0%, #111114 95%)`,
+                  }}
+                >
+                  {g.photo_url ? (
+                    <img
+                      src={g.photo_url}
+                      alt={g.name}
+                      loading="lazy"
+                      className="w-full h-full object-contain p-0.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.6)]"
+                    />
+                  ) : (
+                    <Gift className="w-4 h-4 text-zinc-400" />
+                  )}
                 </div>
-                <div className="font-mono-num text-[9px] text-zinc-600 truncate">
-                  {g.sales_24h_count} прод./24ч
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-medium text-zinc-100 truncate">{g.name}</div>
+                  <div className="font-mono-num text-[9.5px] text-zinc-300 truncate">
+                    {g.floor_price} TON
+                  </div>
+                  {fiatPrice && (
+                    <div className="font-mono-num text-[9px] text-emerald-400/85 truncate">
+                      {fiatPrice}
+                    </div>
+                  )}
+                  <div className="font-mono-num text-[8.5px] text-zinc-600 truncate">
+                    {g.sales_24h_count} прод./24ч
+                  </div>
                 </div>
-              </div>
-            </button>
-          ))
+              </button>
+            )
+          })
         )}
       </div>
 
       <div className="flex items-center justify-between pt-1 mt-auto shrink-0">
         <span className="font-mono-num text-[9.5px] text-zinc-500">
-          Показано: {filteredAndSorted.length}
+          {currency} · Показано: {filteredAndSorted.length}
         </span>
         <button
           type="button"

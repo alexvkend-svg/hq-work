@@ -15,6 +15,8 @@ _CACHE: Dict[str, Any] = {
     "items": [],
     "fetched_at": 0.0,
     "id_by_name": {},
+    "rates": {"USD": 1.0, "RUB": 83.0, "KZT": 470.0, "BYN": 3.03},
+    "rates_at": 0.0,
 }
 
 
@@ -183,3 +185,42 @@ async def gift_details(gift_name: str) -> Dict[str, Any]:
             if s.get("name")
         ],
     }
+
+
+@router.get("/rates")
+async def get_ton_rates() -> Dict[str, Any]:
+    now = time.time()
+    if now - _CACHE["rates_at"] < 120.0 and _CACHE["rates_at"] > 0:
+        return {"ok": True, "rates": _CACHE["rates"], "cached": True}
+
+    rates = dict(_CACHE["rates"])
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            cg_task = client.get(
+                "https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd,rub,kzt"
+            )
+            er_task = client.get("https://open.er-api.com/v6/latest/USD")
+            cg_resp, er_resp = await asyncio.gather(cg_task, er_task, return_exceptions=True)
+
+            ton_usd = 0.0
+            if not isinstance(cg_resp, Exception) and cg_resp.status_code == 200:
+                ton_data = cg_resp.json().get("the-open-network", {})
+                ton_usd = _to_float(ton_data.get("usd"))
+                if ton_usd > 0:
+                    rates["USD"] = round(ton_usd, 4)
+                if _to_float(ton_data.get("rub")) > 0:
+                    rates["RUB"] = round(_to_float(ton_data.get("rub")), 2)
+                if _to_float(ton_data.get("kzt")) > 0:
+                    rates["KZT"] = round(_to_float(ton_data.get("kzt")), 2)
+
+            if not isinstance(er_resp, Exception) and er_resp.status_code == 200 and ton_usd > 0:
+                byn_per_usd = _to_float(er_resp.json().get("rates", {}).get("BYN"))
+                if byn_per_usd > 0:
+                    rates["BYN"] = round(ton_usd * byn_per_usd, 2)
+
+        _CACHE["rates"] = rates
+        _CACHE["rates_at"] = now
+    except Exception:
+        pass
+
+    return {"ok": True, "rates": rates, "cached": False}

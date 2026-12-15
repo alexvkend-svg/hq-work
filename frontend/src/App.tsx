@@ -289,6 +289,7 @@ export const App: React.FC = () => {
     snowSpeed: number
     asciiMode: AsciiBackdropMode
     asciiPinned?: boolean
+    currency: 'KZT' | 'RUB' | 'BYN' | 'USD'
   }>(() => {
     try {
       const raw = localStorage.getItem('hq_work_visual_settings_v1')
@@ -300,12 +301,24 @@ export const App: React.FC = () => {
           snowSpeed: typeof parsed.snowSpeed === 'number' ? parsed.snowSpeed : 1.0,
           asciiMode: parsed.asciiMode || 'mix',
           asciiPinned: Boolean(parsed.asciiPinned),
+          currency: (['KZT', 'RUB', 'BYN', 'USD'].includes(parsed.currency) ? parsed.currency : 'KZT') as
+            | 'KZT'
+            | 'RUB'
+            | 'BYN'
+            | 'USD',
         }
       }
     } catch {
       // ignore
     }
-    return { snowIntensity: 60, snowMaxPile: 6, snowSpeed: 1.0, asciiMode: 'mix' as AsciiBackdropMode, asciiPinned: false }
+    return {
+      snowIntensity: 60,
+      snowMaxPile: 6,
+      snowSpeed: 1.0,
+      asciiMode: 'mix' as AsciiBackdropMode,
+      asciiPinned: false,
+      currency: 'KZT' as const,
+    }
   })
   const [snowShakeToken, setSnowShakeToken] = useState(0)
   const [visualPopoverOpen, setVisualPopoverOpen] = useState(false)
@@ -335,6 +348,7 @@ export const App: React.FC = () => {
       snowSpeed: number
       asciiMode: AsciiBackdropMode
       asciiPinned: boolean
+      currency: 'KZT' | 'RUB' | 'BYN' | 'USD'
     }>,
   ) => {
     setVisualSettings((prev) => {
@@ -1622,6 +1636,41 @@ export const App: React.FC = () => {
             </div>
 
             <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+              <div className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
+                Валюта (NFT Подарки)
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    ['KZT', 'KZT ₸'],
+                    ['RUB', 'RUB ₽'],
+                    ['BYN', 'BYN Br'],
+                    ['USD', 'USD $'],
+                  ] as const
+                ).map(([cId, cLabel]) => {
+                  const active = visualSettings.currency === cId
+                  return (
+                    <button
+                      key={cId}
+                      type="button"
+                      onClick={() => {
+                        sound.playClick()
+                        updateVisualSettings({ currency: cId })
+                      }}
+                      className={`py-1 px-1 rounded-lg text-[10px] font-mono-num border transition-colors ${
+                        active
+                          ? 'bg-zinc-100 text-zinc-950 border-white/25 font-medium'
+                          : 'bg-[#09090B] text-zinc-400 border-white/[0.07] hover:text-zinc-200'
+                      }`}
+                    >
+                      {cLabel}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-zinc-300">
                 <span className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
                   Звук интерфейса
@@ -1788,6 +1837,7 @@ export const App: React.FC = () => {
           localAiOnline={localAiOnline}
           localAiModelId={localAiModelId}
           localAiModelName={localAiModelName}
+          giftCurrency={visualSettings.currency}
         />
       </main>
 
