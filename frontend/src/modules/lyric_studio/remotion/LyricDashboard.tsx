@@ -58,7 +58,7 @@ export const LyricDashboard: React.FC<Scenario> = (scenario) => {
       <PushNotificationOverlay pushes={pushes} accent={theme.accent} />
       {scenario.telegramPush?.enabled && (
         <NativeTelegramPushBanner
-          push={scenario.telegramPush}
+          config={scenario.telegramPush}
           timeSec={t}
           scale={isHorizontal ? 2 : 3}
         />

@@ -88,11 +88,11 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => req<HealthInfo>('/api/lyric/health'),
 
-  searchTracks: (query: string, platform: 'ytmusic' | 'soundcloud' | 'url') =>
+  searchTracks: (query: string, platform: 'ytmusic' | 'soundcloud' | 'url', limit = 45) =>
     req<SearchTrackItem[]>('/api/lyric/tracks/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, platform, limit: 6 }),
+      body: JSON.stringify({ query, platform, limit }),
     }),
 
   downloadTrack: async (item: { url: string; title?: string; artist?: string; thumbnail?: string }) => {

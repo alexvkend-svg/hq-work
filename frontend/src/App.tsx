@@ -1580,16 +1580,47 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            <div className="pt-2 border-t border-white/[0.08] space-y-1">
+            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
               <div className="flex items-center justify-between font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
                 <span className="inline-flex items-center gap-1.5">
                   <Sparkles className="w-3 h-3" />
                   <span>Фон рабочего стола</span>
                 </span>
-                <span className="text-emerald-400/90">60 FPS</span>
+                <span className="text-emerald-400/85">60 FPS</span>
               </div>
-              <div className="rounded-lg bg-[#07080B] border border-white/[0.07] px-2.5 py-2 text-[10.5px] text-zinc-400 leading-snug">
-                Спокойный матовый Obsidian (`#07080B`) с лёгкой точечной сеткой и мягкой виньеткой.
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    ['dots', 'Точечная сетка'],
+                    ['obsidian', 'Чистый Obsidian'],
+                    ['mesh', 'Мягкий Mesh'],
+                    ['matrix', 'Символы / ASCII'],
+                    ['money', 'Капитал / Бабки'],
+                    ['space', 'Космос'],
+                  ] as [AsciiBackdropMode, string][]
+                ).map(([mId, mLabel]) => {
+                  const active =
+                    visualSettings.asciiMode === mId ||
+                    (mId === 'dots' && visualSettings.asciiMode === 'off') ||
+                    (mId === 'matrix' && visualSettings.asciiMode === 'mix')
+                  return (
+                    <button
+                      key={mId}
+                      type="button"
+                      onClick={() => {
+                        sound.play('toggleOn')
+                        updateVisualSettings({ asciiMode: mId })
+                      }}
+                      className={`py-1 px-1.5 rounded-lg text-[10px] font-medium border transition-colors truncate ${
+                        active
+                          ? 'bg-zinc-100 text-zinc-950 border-white/25'
+                          : 'bg-[#09090B] text-zinc-400 border-white/[0.07] hover:text-zinc-200'
+                      }`}
+                    >
+                      {mLabel}
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
@@ -1827,6 +1858,7 @@ export const App: React.FC = () => {
           asciiMode={visualSettings.asciiMode}
           asciiPinned={Boolean(visualSettings.asciiPinned)}
           snowEnabled={snowEnabled}
+          snowMaxPile={visualSettings.snowMaxPile}
           throttled={hasHeavyPanelOpen}
           userName={user.full_name}
           initialWeeklyReview={weeklyData}

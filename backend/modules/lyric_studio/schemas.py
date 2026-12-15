@@ -139,7 +139,7 @@ class ViralRenderRequest(BaseModel):
 class SearchTrackRequest(BaseModel):
     query: str
     platform: Literal["ytmusic", "soundcloud", "url"] = "ytmusic"
-    limit: int = 5
+    limit: int = 45
 
 
 class SearchTrackItem(BaseModel):

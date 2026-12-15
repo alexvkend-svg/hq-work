@@ -1031,18 +1031,19 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Compact Preview Player + Рендер MP4 button underneath */}
-        <div className="w-[260px] shrink-0 flex flex-col gap-2 min-h-0">
-          <div className="flex-1 min-h-0 bg-[#09090B] border border-white/[0.08] rounded-xl p-2 flex items-center justify-center overflow-hidden">
+        {/* RIGHT COLUMN: True 9:16 Aspect-Ratio Preview Player + Рендер MP4 button underneath */}
+        <div className="w-[330px] lg:w-[372px] shrink-0 flex flex-col gap-2 min-h-0">
+          <div className="flex-1 min-h-0 bg-[#07080B] border border-white/[0.08] rounded-xl p-2 flex items-center justify-center overflow-hidden">
             <div
               style={{
-                height: isVertical ? '100%' : 'auto',
+                aspectRatio: isVertical ? '9 / 16' : '16 / 9',
+                height: isVertical ? 'min(100%, 580px)' : 'auto',
                 width: isVertical ? 'auto' : '100%',
                 maxHeight: '100%',
                 maxWidth: '100%',
-                aspectRatio: isVertical ? '9 / 16' : '16 / 9',
-                borderRadius: 12,
+                borderRadius: 14,
                 overflow: 'hidden',
+                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12)',
               }}
             >
               <Player
@@ -1055,7 +1056,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
                 fps={fps}
                 controls
                 loop
-                style={{ width: '100%', height: '100%' }}
+                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
               />
             </div>
           </div>

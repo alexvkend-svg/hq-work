@@ -41,6 +41,7 @@ import {
 import { Scenario } from '../modules/lyric_studio/types/scenario'
 import { AsciiEdgeEffect } from './AsciiEdgeEffect'
 import { AsciiBackdropMode, AsciiCanvasBackdrop } from './AsciiCanvasBackdrop'
+import { CardSnowDrift } from './CardSnowDrift'
 import { RadarNodeCard } from './nodes/RadarNodeCard'
 import { WarmerNodeCard } from './nodes/WarmerNodeCard'
 import { LyricStudioNodeCard } from './nodes/LyricStudioNodeCard'
@@ -104,6 +105,7 @@ interface NodeCanvasProps {
   asciiMode?: AsciiBackdropMode
   asciiPinned?: boolean
   snowEnabled?: boolean
+  snowMaxPile?: number
   throttled?: boolean
   radarOnline?: boolean
   radarLastUpdatedAt?: number | null
@@ -732,9 +734,10 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   lastLyricRender,
   onAddNodeAt,
   onNotify,
-  asciiMode = 'mix',
+  asciiMode = 'dots',
   asciiPinned = false,
   snowEnabled = true,
+  snowMaxPile = 8,
   throttled = false,
   radarOnline = true,
   radarLastUpdatedAt = null,
@@ -1901,8 +1904,8 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   : 'border-white/[0.08] hover:border-white/[0.15]'
               }`}
             >
-              {/* Locked DOM Snow Cap — direct child of card, moves in exact same GPU frame (0ms lag!) */}
-              {snowEnabled && !colNode && <CardSnowCap nodeId={node.id} />}
+              {/* Interactive Card-Bound Snow Accumulation Canvas — moves atomically in card GPU frame (0ms lag!) */}
+              {snowEnabled && !colNode && <CardSnowDrift nodeId={node.id} maxPile={snowMaxPile} />}
 
               {/* SVG Perimeter Border Trace Overlay */}
               {borderAnim && (

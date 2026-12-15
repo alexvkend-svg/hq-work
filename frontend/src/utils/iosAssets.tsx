@@ -61,13 +61,22 @@ export function renderWithAppleEmojis(text: string): React.ReactNode[] {
       parts.push(text.slice(lastIndex, match.index))
     }
     const emojiStr = match[0]
+    const hex = emojiToUnifiedHex(emojiStr)
     const url = getAppleEmojiUrl(emojiStr)
+    const cdnFallback = `https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64/${hex}.png`
     parts.push(
       <img
         key={`ae-${keyIdx++}`}
         src={url}
         alt={emojiStr}
         draggable={false}
+        onError={(e) => {
+          const img = e.currentTarget
+          if (img.dataset.fb !== '1') {
+            img.dataset.fb = '1'
+            img.src = cdnFallback
+          }
+        }}
         style={{
           width: '1.15em',
           height: '1.15em',

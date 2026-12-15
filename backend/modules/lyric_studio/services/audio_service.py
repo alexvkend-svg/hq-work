@@ -118,11 +118,87 @@ def _extract_direct_page_audio(url: str) -> Optional[Dict[str, str]]:
         return None
 
 
-def search_tracks(query: str, platform: str = "ytmusic", limit: int = 5) -> List[SearchTrackItem]:
+def _norm_dedup_key(artist: str, title: str) -> str:
+    s = f"{artist} {title}".lower().replace("ё", "е")
+    s = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", s)
+    s = re.sub(r"\b(?:official|audio|video|lyrics?|hd|4k|prod\.?.*|feat\.?.*|ft\.?.*)\b", " ", s)
+    s = re.sub(r"[^a-zа-я0-9]+", " ", s).strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def _fetch_catalog_tracks(query: str, limit: int = 50) -> List[SearchTrackItem]:
+    """Fast parallel-style catalog lookup from iTunes + Deezer (up to 50 tracks with HD covers)."""
+    out: List[SearchTrackItem] = []
+    seen: set[str] = set()
+    q_enc = urllib.parse.quote(query)
+
+    def _add(artist: str, title: str, dur: Optional[float], thumb: str, key_prefix: str) -> None:
+        if not title or len(title.strip()) < 1:
+            return
+        k = _norm_dedup_key(artist, title)
+        if not k or k in seen:
+            return
+        seen.add(k)
+        # Use ytsearch1: so yt_dlp downloads full HD audio when selected!
+        search_url = f"ytsearch1:{artist} - {title} audio"
+        out.append(
+            SearchTrackItem(
+                id=_hash_str(f"{key_prefix}:{k}"),
+                title=title.strip(),
+                artist=artist.strip() or query,
+                durationSec=dur,
+                thumbnail=thumb,
+                webpageUrl=search_url,
+                platform="ytmusic",
+            )
+        )
+
+    try:
+        with httpx.Client(timeout=8.0, follow_redirects=True, headers=UA_HEADERS) as client:
+            # 1) iTunes Search API (RU + US storefronts, limit=50)
+            for country in ("RU", "US"):
+                if len(out) >= limit:
+                    break
+                try:
+                    r = client.get(
+                        f"https://itunes.apple.com/search?term={q_enc}&entity=song&limit=50&country={country}"
+                    )
+                    if r.status_code == 200:
+                        for item in r.json().get("results", []):
+                            t_name = str(item.get("trackName") or "").strip()
+                            a_name = str(item.get("artistName") or "").strip()
+                            art = str(item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
+                            dur_ms = item.get("trackTimeMillis")
+                            dur = round(float(dur_ms) / 1000.0, 1) if dur_ms else None
+                            _add(a_name, t_name, dur, art, "itunes")
+                except Exception:
+                    pass
+
+            # 2) Deezer Public Search API (limit=50)
+            if len(out) < limit:
+                try:
+                    r = client.get(f"https://api.deezer.com/search?q={q_enc}&limit=50")
+                    if r.status_code == 200:
+                        for item in r.json().get("data", []):
+                            t_name = str(item.get("title_short") or item.get("title") or "").strip()
+                            a_name = str((item.get("artist") or {}).get("name") or "").strip()
+                            alb = item.get("album") or {}
+                            art = str(alb.get("cover_xl") or alb.get("cover_big") or alb.get("cover_medium") or "")
+                            dur = float(item["duration"]) if item.get("duration") else None
+                            _add(a_name, t_name, dur, art, "deezer")
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return out[:limit]
+
+
+def search_tracks(query: str, platform: str = "ytmusic", limit: int = 45) -> List[SearchTrackItem]:
     q = query.strip()
     if not q:
         return []
 
+    target_limit = max(10, min(50, int(limit or 45)))
     is_url = q.startswith("http://") or q.startswith("https://")
     if is_url:
         # Check direct .mp3 / lmusic.kz first
@@ -142,9 +218,9 @@ def search_tracks(query: str, platform: str = "ytmusic", limit: int = 5) -> List
                 ]
         search_expr = q
     elif platform == "soundcloud":
-        search_expr = f"scsearch{limit}:{q}"
+        search_expr = f"scsearch{target_limit}:{q}"
     else:
-        search_expr = f"ytsearch{limit}:{q}"
+        search_expr = f"ytsearch{min(35, target_limit)}:{q}"
 
     ydl_opts: Dict[str, Any] = {
         "quiet": True,
@@ -156,6 +232,16 @@ def search_tracks(query: str, platform: str = "ytmusic", limit: int = 5) -> List
     }
 
     results: List[SearchTrackItem] = []
+    seen_keys: set[str] = set()
+
+    def _append_unique(item: SearchTrackItem) -> None:
+        key = _norm_dedup_key(item.artist, item.title)
+        if key and key in seen_keys:
+            return
+        if key:
+            seen_keys.add(key)
+        results.append(item)
+
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(search_expr, download=False)
@@ -171,7 +257,7 @@ def search_tracks(query: str, platform: str = "ytmusic", limit: int = 5) -> List
                     webpage_url = f"https://www.youtube.com/watch?v={entry['id']}"
                 thumbs = entry.get("thumbnails") or []
                 thumb = entry.get("thumbnail") or (thumbs[-1].get("url") if thumbs else "")
-                results.append(
+                _append_unique(
                     SearchTrackItem(
                         id=str(entry.get("id") or _hash_str(webpage_url or raw_title)),
                         title=title,
@@ -186,7 +272,7 @@ def search_tracks(query: str, platform: str = "ytmusic", limit: int = 5) -> List
         if is_url:
             parsed = _extract_direct_page_audio(q)
             if parsed:
-                results.append(
+                _append_unique(
                     SearchTrackItem(
                         id=_hash_str(q),
                         title=parsed["title"],
@@ -197,7 +283,16 @@ def search_tracks(query: str, platform: str = "ytmusic", limit: int = 5) -> List
                         platform="url",
                     )
                 )
-    return results[:limit]
+
+    # Supplement with iTunes + Deezer catalog up to 45–50 unique tracks (full artist discography + HD covers!)
+    if not is_url and len(results) < target_limit:
+        catalog_items = _fetch_catalog_tracks(q, limit=target_limit)
+        for ci in catalog_items:
+            if len(results) >= target_limit:
+                break
+            _append_unique(ci)
+
+    return results[:target_limit]
 
 
 def _download_cover(url: str, dest: Path) -> bool:
