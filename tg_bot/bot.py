@@ -158,7 +158,7 @@ def get_admin_chat_ids() -> List[int]:
 def main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="Купить"), KeyboardButton(text="Получить подписку")],
+            [KeyboardButton(text="🛒 Купить"), KeyboardButton(text="💎 Получить подписку")],
         ],
         resize_keyboard=True,
     )
@@ -231,7 +231,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(F.text.casefold().in_({"купить", "1. купить", "1 купить"}))
+@router.message(F.text.casefold().in_({"🛒 купить", "купить", "1. купить", "1 купить"}))
 async def handle_buy(message: Message, state: FSMContext) -> None:
     register_admin_if_matched(message.from_user)
     await state.clear()
@@ -249,7 +249,7 @@ async def handle_buy_pay(callback: CallbackQuery) -> None:
         "💳 <b>Информация об оплате</b>\n\n"
         "Информация об оплате.\n\n"
         "После совершения перевода вернитесь в главное меню и нажмите "
-        "<b>«Получить подписку»</b>, чтобы прикрепить чек на проверку."
+        "<b>«💎 Получить подписку»</b>, чтобы прикрепить PDF-чек на проверку."
     )
     try:
         await callback.message.edit_text(
@@ -299,13 +299,17 @@ async def handle_nav_main(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-@router.message(F.text.casefold().in_({"получить подписку", "2. получить подписку", "2 получить подписку"}))
+@router.message(
+    F.text.casefold().in_({"💎 получить подписку", "получить подписку", "2. получить подписку", "2 получить подписку"})
+)
 async def handle_get_subscription(message: Message, state: FSMContext) -> None:
     register_admin_if_matched(message.from_user)
     await state.set_state(OrderFlow.waiting_receipt)
     await message.answer(
-        "🧾 Пожалуйста, предъявите банковский чек об оплате товара (фото, PDF-документ или текст).\n\n"
+        "📄 Пожалуйста, предъявите банковский чек об оплате товара <b>строго в формате PDF-файла</b> (документ <code>.pdf</code>).\n\n"
+        "⚠️ Фотографии, скриншоты и текстовые сообщения не принимаются.\n\n"
         "Если передумали, нажмите кнопку «◀️ Назад» ниже.",
+        parse_mode="HTML",
         reply_markup=back_to_main_keyboard(),
     )
 
@@ -316,10 +320,28 @@ async def handle_receipt(message: Message, state: FSMContext, bot: Bot) -> None:
     if not message.from_user:
         return
 
+    doc = message.document
+    is_pdf = bool(
+        doc
+        and (
+            (doc.mime_type or "").strip().lower() == "application/pdf"
+            or (doc.file_name or "").strip().lower().endswith(".pdf")
+        )
+    )
+    if not is_pdf:
+        await message.answer(
+            "⚠️ <b>Формат не поддерживается.</b>\n\n"
+            "Чек об оплате принимается <b>только в виде PDF-документа</b> (<code>.pdf</code>).\n"
+            "Фотографии и текстовые сообщения не принимаются — пожалуйста, отправьте чек файлом PDF.",
+            parse_mode="HTML",
+            reply_markup=back_to_main_keyboard(),
+        )
+        return
+
     admin_ids = get_admin_chat_ids()
     if not admin_ids:
         await message.answer(
-            "Администраторы (@jesplo, @sizhqa) ещё не запустили бота (/start). Попробуйте чуть позже."
+            "⏳ Администраторы (@jesplo, @sizhqa) ещё не запустили бота (/start). Пожалуйста, попробуйте чуть позже."
         )
         return
 
@@ -338,34 +360,19 @@ async def handle_receipt(message: Message, state: FSMContext, bot: Bot) -> None:
     }
 
     caption = (
-        f"🧾 Новый чек на проверку (#{order_id})\n"
+        f"🧾 Новый PDF-чек на проверку (#{order_id})\n"
         f"Покупатель: {buyer_name} ({buyer_uname}, ID: {buyer_id})"
     )
 
     sent_refs = []
     for admin_id in admin_ids:
         try:
-            if message.photo:
-                sent = await bot.send_photo(
-                    chat_id=admin_id,
-                    photo=message.photo[-1].file_id,
-                    caption=caption,
-                    reply_markup=admin_review_keyboard(order_id),
-                )
-            elif message.document:
-                sent = await bot.send_document(
-                    chat_id=admin_id,
-                    document=message.document.file_id,
-                    caption=caption,
-                    reply_markup=admin_review_keyboard(order_id),
-                )
-            else:
-                text_body = message.text or message.caption or "[вложение]"
-                sent = await bot.send_message(
-                    chat_id=admin_id,
-                    text=f"{caption}\n\nЧек:\n{text_body}",
-                    reply_markup=admin_review_keyboard(order_id),
-                )
+            sent = await bot.send_document(
+                chat_id=admin_id,
+                document=doc.file_id,
+                caption=caption,
+                reply_markup=admin_review_keyboard(order_id),
+            )
             sent_refs.append({"chat_id": admin_id, "message_id": sent.message_id})
         except Exception as exc:
             logger.warning("Failed to forward receipt to admin %s: %s", admin_id, exc)
