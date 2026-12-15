@@ -380,8 +380,10 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
     <div
       style={{
         top: headerBottomY,
-        left: leftOffset,
-        transition: 'left 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        left: 0,
+        transform: `translate3d(${leftOffset}px, 0, 0)`,
+        transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        willChange: 'transform',
       }}
       className="fixed z-40 flex items-start gap-2.5 select-none pointer-events-none"
       onPointerDown={(e) => e.stopPropagation()}

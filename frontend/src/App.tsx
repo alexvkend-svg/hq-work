@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Volume2, VolumeX, Snowflake, LogOut, Search, Check, SlidersHorizontal, Sparkles, Wind } from 'lucide-react'
 import {
@@ -397,6 +397,19 @@ export const App: React.FC = () => {
   }
 
   const lyricStudioBranchOpen = nodes.some((n) => n.kind === 'lyric-workspace')
+
+  const hasHeavyPanelOpen = useMemo(
+    () =>
+      ownerDetailOpen ||
+      nodes.some(
+        (n) =>
+          (n.kind === 'radar' && n.expanded) ||
+          n.kind === 'lyric-workspace' ||
+          (n.kind === 'lyric' && n.expanded) ||
+          n.kind === 'weekly-branch',
+      ),
+    [ownerDetailOpen, nodes],
+  )
 
   const showToast = (text: string, duration = 2600) => {
     const id = String(Date.now())
@@ -1289,6 +1302,7 @@ export const App: React.FC = () => {
         maxPile={visualSettings.snowMaxPile}
         speed={visualSettings.snowSpeed}
         shakeToken={snowShakeToken}
+        throttled={hasHeavyPanelOpen}
       />
 
       <header
@@ -1742,6 +1756,7 @@ export const App: React.FC = () => {
           onNotify={(txt) => showToast(txt)}
           asciiMode={visualSettings.asciiMode}
           asciiPinned={Boolean(visualSettings.asciiPinned)}
+          throttled={hasHeavyPanelOpen}
           userName={user.full_name}
           initialWeeklyReview={weeklyData}
           onCloseWeeklyBranch={closeWeeklyBranch}

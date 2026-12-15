@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Radar,
@@ -101,6 +101,7 @@ interface NodeCanvasProps {
   onNotify: (text: string) => void
   asciiMode?: AsciiBackdropMode
   asciiPinned?: boolean
+  throttled?: boolean
   userName?: string
   initialWeeklyReview?: WeeklyReview | null
   onCloseWeeklyBranch?: (nodeId: string) => void
@@ -382,6 +383,33 @@ function computeAutoRoutedBezier(
   }
 }
 
+// Lazy-mount wrapper using requestAnimationFrame so opening heavy panels starts at 60fps with zero click freeze
+const DeferredNodeBody: React.FC<{ immediate?: boolean; children: React.ReactNode }> = React.memo(
+  ({ immediate = false, children }) => {
+    const [mounted, setMounted] = useState(immediate)
+    useEffect(() => {
+      if (immediate) return
+      let cancelled = false
+      const raf = requestAnimationFrame(() => {
+        if (!cancelled) setMounted(true)
+      })
+      return () => {
+        cancelled = true
+        cancelAnimationFrame(raf)
+      }
+    }, [immediate])
+
+    if (!mounted) {
+      return (
+        <div className="flex-1 min-h-[120px] flex items-center justify-center">
+          <div className="w-4 h-4 rounded-full border border-white/25 border-t-zinc-200 animate-spin" />
+        </div>
+      )
+    }
+    return <>{children}</>
+  },
+)
+
 export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   nodes,
   edges,
@@ -407,6 +435,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   onNotify,
   asciiMode = 'mix',
   asciiPinned = false,
+  throttled = false,
   userName = '',
   initialWeeklyReview,
   onCloseWeeklyBranch,
@@ -455,6 +484,42 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [selectedEdge, setSelectedEdge] = useState<{ id: string; source: string; target: string } | null>(null)
+  const [revealEpoch, setRevealEpoch] = useState(1)
+  const [revealActive, setRevealActive] = useState(true)
+  const revealTimerRef = useRef<number | null>(null)
+
+  const triggerCascadeReveal = () => {
+    setRevealEpoch((e) => e + 1)
+    setRevealActive(true)
+    if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current)
+    revealTimerRef.current = window.setTimeout(() => setRevealActive(false), 820)
+  }
+
+  useEffect(() => {
+    revealTimerRef.current = window.setTimeout(() => setRevealActive(false), 820)
+    return () => {
+      if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current)
+    }
+  }, [])
+
+  const nodeDepthMap = useMemo(() => {
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const depths = new Map<string, number>()
+    for (const n of nodes) {
+      let d = 0
+      let curr: WorkspaceNode | undefined = n
+      let guard = 0
+      while (curr && curr.parentId && guard < 8) {
+        const p = byId.get(curr.parentId)
+        if (!p) break
+        d += 1
+        curr = p
+        guard += 1
+      }
+      depths.set(n.id, d)
+    }
+    return depths
+  }, [nodes])
 
   const [nodeSizes, setNodeSizes] = useState<Record<string, NodeSize>>({})
   const nodeElsRef = useRef<Record<string, HTMLDivElement | null>>({})
@@ -1062,6 +1127,27 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   const toggleChildrenCollapse = (e: React.MouseEvent, id: string) => {
     e.stopPropagation()
     sound.playClick()
+    const target = nodes.find((n) => n.id === id)
+    if (!target) return
+    const willExpand = Boolean(target.collapsedChildren)
+
+    if (target.kind === 'root' && willExpand) {
+      // Full reveal of OBHOD SPACE: unfold root + level-1 branches simultaneously in 3 synchronized waves
+      sound.playExpand()
+      triggerCascadeReveal()
+      onNodesChange(
+        nodes.map((n) => {
+          if (n.id === id) return { ...n, collapsedChildren: false }
+          if (n.parentId === id && n.kind === 'branch') return { ...n, collapsedChildren: false }
+          return n
+        }),
+      )
+      return
+    }
+
+    if (willExpand) {
+      triggerCascadeReveal()
+    }
     onNodesChange(
       nodes.map((n) => (n.id === id ? { ...n, collapsedChildren: !n.collapsedChildren } : n)),
     )
@@ -1130,14 +1216,14 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           : undefined
       }
     >
-      <AsciiCanvasBackdrop mode={asciiMode} pinned={asciiPinned} pan={pan} zoom={zoom} />
+      <AsciiCanvasBackdrop mode={asciiMode} pinned={asciiPinned} pan={pan} zoom={zoom} throttled={throttled} />
       <div
         className={`hq-canvas-world absolute z-10 top-0 left-0 origin-top-left ${
           zoom < 0.85 ? 'hq-low-zoom' : ''
         }`}
         style={{
-          transform: `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px) scale(${Number(zoom.toFixed(2))})`,
-          willChange: 'auto',
+          transform: `translate3d(${Math.round(pan.x)}px, ${Math.round(pan.y)}px, 0) scale(${Number(zoom.toFixed(2))})`,
+          willChange: isPanning ? 'transform' : 'auto',
         }}
       >
         <svg className="overflow-visible absolute top-0 left-0" width="1" height="1">
@@ -1168,10 +1254,17 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               : 'rgba(228, 232, 245, 0.10)'
 
             const mainWidth = isSelected || isHovered || isWarmerRunningEdge ? 2.0 : active ? 1.75 : 1.6
+            const dstDepth = nodeDepthMap.get(edge.target) ?? 1
+            // Wave 1 (0–250ms): Root -> Level 1 | Wave 3 (420–620ms): Level 1 -> Level 2+
+            const edgeAnim = revealActive
+              ? dstDepth <= 1
+                ? 'hq-draw-edge 250ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both'
+                : 'hq-draw-edge 200ms cubic-bezier(0.22, 1, 0.36, 1) 420ms both'
+              : undefined
 
             return (
               <g
-                key={edge.id}
+                key={`${edge.id}-${revealEpoch}`}
                 onMouseEnter={() => setHoveredEdgeId(edge.id)}
                 onMouseLeave={() => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
                 onPointerDown={(e) => {
@@ -1203,7 +1296,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 <path
                   pathLength={1}
                   strokeDasharray="1"
-                  style={{ animation: 'hq-draw-edge 400ms cubic-bezier(0.22, 1, 0.36, 1) both' }}
+                  style={edgeAnim ? { animation: edgeAnim } : undefined}
                   d={edge.pathD}
                   fill="none"
                   stroke={glowStroke}
@@ -1214,7 +1307,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 <path
                   pathLength={1}
                   strokeDasharray="1"
-                  style={{ animation: 'hq-draw-edge 400ms cubic-bezier(0.22, 1, 0.36, 1) both' }}
+                  style={edgeAnim ? { animation: edgeAnim } : undefined}
                   d={edge.pathD}
                   fill="none"
                   stroke={strokeColor}
@@ -1222,7 +1315,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   strokeLinecap="round"
                   className="pointer-events-none"
                 />
-                {!isSelected && (
+                {!isSelected && !throttled && (
                   <circle
                     r="2.1"
                     fill={
@@ -1232,7 +1325,16 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                         ? 'rgba(255, 255, 255, 0.92)'
                         : 'rgba(255, 255, 255, 0.65)'
                     }
-                    style={{ animation: 'hq-dot-fade 520ms ease-out both' }}
+                    style={
+                      revealActive
+                        ? {
+                            animation:
+                              dstDepth <= 1
+                                ? 'hq-dot-fade 320ms ease-out 220ms both'
+                                : 'hq-dot-fade 320ms ease-out 600ms both',
+                          }
+                        : undefined
+                    }
                     className="pointer-events-none"
                   >
                     <animateMotion dur="2.6s" repeatCount="indefinite" path={edge.pathD} />
@@ -1284,7 +1386,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           })()}
         </svg>
 
-        {visibleNodes.map((node, idx) => {
+        {visibleNodes.map((node) => {
           const hasChildren = nodes.some((n) => n.parentId === node.id)
           const active = isNodeActive(node)
           const isRoot = node.kind === 'root'
@@ -1297,7 +1399,32 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           const cardWidth = DEFAULT_WIDTH(node)
           const cardHeight = isSpecialBranch ? DEFAULT_HEIGHT(node) : undefined
           const cardBorderRadius = node.expanded || isSpecialBranch ? 12 : 16
-          const showAscii = isRoot || hoveredId === node.id
+          const showAscii = (isRoot || hoveredId === node.id) && !throttled
+          const depth = nodeDepthMap.get(node.id) ?? 0
+          const measuredSz = nodeSizes[node.id]
+          const traceW = Math.max(40, measuredSz?.w || cardWidth)
+          const traceH = Math.max(40, measuredSz?.h || (cardHeight ?? DEFAULT_HEIGHT(node)))
+
+          // Simultaneous wave timings by depth (Wave 2: 220-450ms for Level 1 | Wave 3: 500-700ms for Level 2+)
+          const borderAnim =
+            revealActive && !isRoot
+              ? depth <= 1
+                ? 'hq-draw-border 230ms cubic-bezier(0.22, 1, 0.36, 1) 220ms both'
+                : 'hq-draw-border 200ms cubic-bezier(0.22, 1, 0.36, 1) 500ms both'
+              : undefined
+          const shellAnim =
+            revealActive && !isRoot
+              ? depth <= 1
+                ? 'hq-node-shell-in 170ms cubic-bezier(0.22, 1, 0.36, 1) 280ms both'
+                : 'hq-node-shell-in 160ms cubic-bezier(0.22, 1, 0.36, 1) 545ms both'
+              : undefined
+          const contentAnim =
+            revealActive && !isRoot
+              ? depth <= 1
+                ? 'hq-node-content-in 170ms cubic-bezier(0.22, 1, 0.36, 1) 285ms both'
+                : 'hq-node-content-in 160ms cubic-bezier(0.22, 1, 0.36, 1) 550ms both'
+              : undefined
+
           const nodeZIndex =
             draggingId === node.id || resizing?.id === node.id
               ? 40
@@ -1320,16 +1447,15 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 nodeElsRef.current[node.id] = el
               }}
               style={{
-                left: node.x,
-                top: node.y,
+                left: 0,
+                top: 0,
+                transform: `translate3d(${Math.round(node.x)}px, ${Math.round(node.y)}px, 0)`,
                 width: cardWidth,
                 height: cardHeight,
                 borderRadius: cardBorderRadius,
                 zIndex: nodeZIndex,
-                transition:
-                  resizing?.id === node.id
-                    ? undefined
-                    : 'width 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1)',
+                willChange: draggingId === node.id || revealActive ? 'transform, opacity' : 'auto',
+                ...(shellAnim ? { animation: shellAnim } : {}),
                 ...(isWarmerActive
                   ? {
                       borderColor: 'rgba(16, 185, 129, 0.55)',
@@ -1373,6 +1499,32 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   : 'bg-[#111114] border-white/[0.08] hover:border-white/[0.14]'
               }`}
             >
+              {/* SVG Perimeter Border Trace Overlay (Wave 2 & Wave 3 — non-blocking, pointer-events-none) */}
+              {borderAnim && (
+                <svg
+                  key={`border-${node.id}-${revealEpoch}`}
+                  width={traceW}
+                  height={traceH}
+                  viewBox={`0 0 ${traceW} ${traceH}`}
+                  className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-30"
+                >
+                  <rect
+                    x={0.75}
+                    y={0.75}
+                    width={Math.max(4, traceW - 1.5)}
+                    height={Math.max(4, traceH - 1.5)}
+                    rx={cardBorderRadius}
+                    ry={cardBorderRadius}
+                    fill="none"
+                    stroke="rgba(255, 255, 255, 0.72)"
+                    strokeWidth={1.6}
+                    pathLength={1}
+                    strokeDasharray="1"
+                    style={{ animation: borderAnim }}
+                  />
+                </svg>
+              )}
+
               {/* 4-Side Connection Handles */}
               {(
                 [
@@ -1399,22 +1551,24 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 />
               ))}
 
-              {/* Inner animated content wrapper (keeps outer node x/y transform 100% synced with SVG edges) */}
-              <motion.div
-                initial={isRoot ? false : { opacity: 0, scale: 0.92 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{
-                  duration: 0.35,
-                  ease: [0.22, 1, 0.36, 1],
-                  delay: isRoot ? 0 : 0.3 + Math.min(idx * 0.03, 0.16),
-                }}
+              {/* Inner animated content wrapper (GPU-only transform + opacity, synchronized with Wave 2/3) */}
+              <div
+                key={`content-${node.id}-${revealEpoch}`}
+                style={contentAnim ? { animation: contentAnim, willChange: 'transform, opacity' } : undefined}
                 className="flex flex-col flex-1 min-h-0"
               >
               {/* Node Header */}
               <div
-                onClick={() => !isRoot && !isBranch && !isSpecialBranch && toggleExpandNode(node.id)}
+                onClick={(e) => {
+                  if (dragStartRef.current.moved) return
+                  if (isRoot && hasChildren) {
+                    toggleChildrenCollapse(e, node.id)
+                  } else if (!isRoot && !isBranch && !isSpecialBranch) {
+                    toggleExpandNode(node.id)
+                  }
+                }}
                 className={`relative overflow-hidden flex items-center justify-between gap-2 px-3.5 shrink-0 ${
-                  isRoot ? 'py-4' : 'py-2.5 cursor-pointer'
+                  isRoot ? 'py-4 cursor-pointer' : 'py-2.5 cursor-pointer'
                 } rounded-t-xl`}
               >
                 {showAscii && (
@@ -1504,41 +1658,42 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 </div>
               </div>
 
-              {/* Adaptive Node Body (silky-smooth synchronized expand/collapse) */}
+              {/* GPU-accelerated Node Body (transform + opacity only, zero height layout thrash + rAF lazy mount) */}
               <AnimatePresence initial={false}>
                 {(node.expanded || isSpecialBranch) && !isRoot && !isBranch && (
                   <motion.div
                     key="node-body"
-                    initial={isSpecialBranch ? false : { height: 0 }}
+                    initial={isSpecialBranch ? false : { opacity: 0, y: -6, scale: 0.985 }}
                     animate={{
-                      height: 'auto',
-                      transition: { duration: 0.36, ease: [0.22, 1, 0.36, 1] },
+                      opacity: 1,
+                      y: 0,
+                      scale: 1,
+                      transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
                     }}
                     exit={{
-                      height: 0,
-                      transition: { duration: 0.36, ease: [0.22, 1, 0.36, 1] },
+                      opacity: 0,
+                      y: -4,
+                      scale: 0.985,
+                      transition: { duration: 0.15, ease: 'easeOut' },
                     }}
-                    className={`overflow-hidden ${isSpecialBranch ? 'flex-1 min-h-0 flex flex-col' : ''}`}
+                    onWheel={(e) => e.stopPropagation()}
+                    style={{
+                      willChange: 'transform, opacity',
+                      ...(!isSpecialBranch && node.height
+                        ? { height: Math.max(120, node.height - 58) }
+                        : {}),
+                    }}
+                    className={`border-t border-white/[0.07] p-3 flex-1 min-h-0 overflow-y-auto flex flex-col ${
+                      isSpecialBranch ? '' : ''
+                    }`}
                   >
-                    <motion.div
-                      initial={isSpecialBranch ? false : { opacity: 0, y: 6 }}
-                      animate={{
-                        opacity: 1,
-                        y: 0,
-                        transition: { duration: 0.24, delay: 0.1, ease: [0.22, 1, 0.36, 1] },
-                      }}
-                      exit={{
-                        opacity: 0,
-                        y: -6,
-                        transition: { duration: 0.18, ease: 'easeOut' },
-                      }}
-                      onWheel={(e) => e.stopPropagation()}
-                      style={
-                        !isSpecialBranch && node.height
-                          ? { height: Math.max(120, node.height - 58) }
-                          : undefined
+                    <DeferredNodeBody
+                      immediate={
+                        node.kind === 'note' ||
+                        node.kind === 'project' ||
+                        node.kind === 'vault' ||
+                        node.kind === 'uptime'
                       }
-                      className="border-t border-white/[0.07] p-3 flex-1 min-h-0 overflow-y-auto flex flex-col"
                     >
                       {node.kind === 'radar' && (
                         <RadarNodeCard
@@ -1659,11 +1814,11 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                           onDelete={deleteNode}
                         />
                       )}
-                    </motion.div>
+                    </DeferredNodeBody>
                   </motion.div>
                 )}
               </AnimatePresence>
-              </motion.div>
+              </div>
 
               {/* 8-Way Interactive Resize Handles (4 Edges 8px + 4 Corners 12x12px) */}
               {!isRoot && !isBranch && (

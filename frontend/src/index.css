@@ -5,11 +5,53 @@
 @keyframes hq-draw-edge {
   from {
     stroke-dashoffset: 1;
-    opacity: 0.15;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
   }
   to {
     stroke-dashoffset: 0;
     opacity: 1;
+  }
+}
+
+@keyframes hq-draw-border {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.95;
+  }
+  80% {
+    stroke-dashoffset: 0;
+    opacity: 0.85;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes hq-node-shell-in {
+  0% {
+    background-color: rgba(17, 17, 20, 0);
+    border-color: rgba(255, 255, 255, 0);
+  }
+  100% {
+    background-color: rgba(17, 17, 20, 1);
+  }
+}
+
+@keyframes hq-node-content-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 

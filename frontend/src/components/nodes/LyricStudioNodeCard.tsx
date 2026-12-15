@@ -11,7 +11,7 @@ interface LyricStudioNodeCardProps {
   onDelete: (id: string) => void
 }
 
-export const LyricStudioNodeCard: React.FC<LyricStudioNodeCardProps> = ({
+export const LyricStudioNodeCard: React.FC<LyricStudioNodeCardProps> = React.memo(({
   node,
   lastRenderName,
   onOpenStudio,
@@ -73,4 +73,4 @@ export const LyricStudioNodeCard: React.FC<LyricStudioNodeCardProps> = ({
       </div>
     </div>
   )
-}
+})

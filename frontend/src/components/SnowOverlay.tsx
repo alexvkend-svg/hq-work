@@ -44,6 +44,7 @@ export interface SnowOverlayProps {
   maxPile?: number // 0..18 (px)
   speed?: number // 0.5..2.0 (x)
   shakeToken?: number
+  throttled?: boolean
 }
 
 const BIN_W = 6
@@ -78,16 +79,17 @@ function resampleFloatArray(src: Float32Array, nextLen: number): Float32Array {
   return next
 }
 
-export const SnowOverlay: React.FC<SnowOverlayProps> = ({
+export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(({
   enabled,
   intensity = 60,
   maxPile = 6,
   speed = 1.0,
   shakeToken = 0,
+  throttled = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const settingsRef = useRef({ intensity, maxPile, speed })
-  settingsRef.current = { intensity, maxPile, speed }
+  const settingsRef = useRef({ intensity, maxPile, speed, throttled })
+  settingsRef.current = { intensity, maxPile, speed, throttled }
 
   const shakeFlagRef = useRef(0)
   useEffect(() => {
@@ -420,8 +422,12 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = ({
     let windPhase = 0
     let frameIdx = 0
     let cachedSurfaces: SurfaceDrift[] = []
+    let lastDrawAt = 0
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick)
+      const isThrottled = settingsRef.current.throttled
+      if (isThrottled && now - lastDrawAt < 84) return
+      lastDrawAt = now
       frameIdx++
       const dtSec = Math.min(0.05, Math.max(0.001, (now - lastTickTs) / 1000))
       lastTickTs = now
@@ -437,7 +443,8 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = ({
       const wind = Math.sin(windPhase) * 0.22 * curSpeed + lateralBias
       currentWind = wind
 
-      if (frameIdx % 2 === 1 || cachedSurfaces.length === 0) {
+      const syncStep = isThrottled ? 10 : 2
+      if (frameIdx % syncStep === 1 || cachedSurfaces.length === 0) {
         cachedSurfaces = syncSurfaces(dtSec)
       }
       const activeSurfaces = cachedSurfaces
@@ -683,4 +690,4 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = ({
       aria-hidden="true"
     />
   )
-}
+})

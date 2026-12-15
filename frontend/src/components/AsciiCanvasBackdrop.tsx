@@ -17,6 +17,7 @@ interface AsciiCanvasBackdropProps {
   pinned?: boolean
   pan?: { x: number; y: number }
   zoom?: number
+  throttled?: boolean
 }
 
 // Currency & crypto glyphs ordered for financial/workspace visual rhythm
@@ -315,15 +316,17 @@ function buildGlyphAtlas(dpr: number): HTMLCanvasElement {
   return atlas
 }
 
-export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.memo(({ mode, pinned = false, pan, zoom = 1 }) => {
+export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.memo(({ mode, pinned = false, pan, zoom = 1, throttled = false }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const modeRef = useRef<AsciiBackdropMode>(mode)
   const pinnedRef = useRef<boolean>(pinned)
   const panRef = useRef<{ x: number; y: number }>(pan || { x: 0, y: 0 })
   const zoomRef = useRef<number>(zoom)
+  const throttledRef = useRef<boolean>(throttled)
   pinnedRef.current = pinned
   panRef.current = pan || { x: 0, y: 0 }
   zoomRef.current = zoom
+  throttledRef.current = throttled
   const morphRef = useRef<{
     from: SceneKind
     to: SceneKind
@@ -393,7 +396,8 @@ export const AsciiCanvasBackdrop: React.FC<AsciiCanvasBackdropProps> = React.mem
 
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick)
-      if (now - lastFrame < FRAME_MS) return
+      const targetMs = throttledRef.current ? 240 : FRAME_MS
+      if (now - lastFrame < targetMs) return
       lastFrame = now
 
       const curMode = modeRef.current
