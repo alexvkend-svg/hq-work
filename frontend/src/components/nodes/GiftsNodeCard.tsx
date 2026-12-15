@@ -12,6 +12,7 @@ export interface TelegramGiftItem {
   name: string
   short_name: string
   photo_url: string
+  backdrop_hex?: string
   floor_price: number
   day_volume: number
   volume: number
@@ -199,7 +200,7 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({
   }, [gifts, search, sortMode])
 
   if (selected) {
-    const backdropHex = details?.backdrops?.[0]?.center_hex || getFallbackTint(selected.name)
+    const backdropHex = selected.backdrop_hex || getFallbackTint(selected.name)
     const collapseT = Math.min(1, Math.max(0, scrollY / 95))
     const imgSize = Math.round(78 - collapseT * 42) // 78px -> 36px
     const headerBgAlpha = (0.42 - collapseT * 0.22).toFixed(3) // dims smoothly on scroll
@@ -510,7 +511,7 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({
           </div>
         ) : (
           filteredAndSorted.map((g) => {
-            const tint = getFallbackTint(g.name)
+            const tint = g.backdrop_hex || getFallbackTint(g.name)
             return (
               <button
                 key={g.id}

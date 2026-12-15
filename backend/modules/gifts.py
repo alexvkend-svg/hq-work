@@ -10,11 +10,13 @@ router = APIRouter(prefix="/api/gifts", tags=["gifts"])
 
 PORTAL_COLLECTIONS_URL = "https://portal-market.com/api/collections?limit=150"
 CHANGES_ID_MAP_URL = "https://cdn.changes.tg/gifts/id-to-name.json"
+CHANGES_BACKDROPS_URL = "https://api.changes.tg/backdrops"
 
 _CACHE: Dict[str, Any] = {
     "items": [],
     "fetched_at": 0.0,
     "id_by_name": {},
+    "backdrops": [],
     "rates": {"USD": 1.0, "RUB": 83.0, "KZT": 470.0, "BYN": 3.03},
     "rates_at": 0.0,
 }
@@ -48,6 +50,26 @@ async def _load_id_map(client: httpx.AsyncClient) -> Dict[str, str]:
     return _CACHE["id_by_name"]
 
 
+async def _load_backdrops(client: httpx.AsyncClient) -> List[str]:
+    if _CACHE["backdrops"]:
+        return _CACHE["backdrops"]
+    try:
+        r = await client.get(CHANGES_BACKDROPS_URL, timeout=6.0)
+        if r.status_code == 200:
+            raw = r.json()
+            if isinstance(raw, list):
+                colors = [
+                    f"#{int(b['centerColor']):06x}"
+                    for b in raw
+                    if isinstance(b.get("centerColor"), int) and str(b.get("name", "")).lower() != "black"
+                ]
+                if colors:
+                    _CACHE["backdrops"] = colors
+    except Exception:
+        pass
+    return _CACHE["backdrops"]
+
+
 async def _fetch_live_gifts() -> List[Dict[str, Any]]:
     async with httpx.AsyncClient(
         timeout=10.0,
@@ -56,7 +78,10 @@ async def _fetch_live_gifts() -> List[Dict[str, Any]]:
     ) as client:
         portal_task = client.get(PORTAL_COLLECTIONS_URL)
         id_map_task = _load_id_map(client)
-        portal_resp, id_by_name = await asyncio.gather(portal_task, id_map_task)
+        backdrops_task = _load_backdrops(client)
+        portal_resp, id_by_name, tg_backdrops = await asyncio.gather(
+            portal_task, id_map_task, backdrops_task
+        )
         portal_resp.raise_for_status()
         raw_cols = portal_resp.json().get("collections", [])
 
@@ -75,6 +100,11 @@ async def _fetch_live_gifts() -> List[Dict[str, Any]]:
         else:
             photo_url = f"https://nft.fragment.com/gift/{short_name}-1.medium.jpg"
 
+        backdrop_hex = ""
+        if tg_backdrops:
+            idx = sum(ord(ch) for ch in name) % len(tg_backdrops)
+            backdrop_hex = tg_backdrops[idx]
+
         items.append(
             {
                 "id": str(c.get("id") or short_name),
@@ -82,6 +112,7 @@ async def _fetch_live_gifts() -> List[Dict[str, Any]]:
                 "name": name,
                 "short_name": short_name,
                 "photo_url": photo_url,
+                "backdrop_hex": backdrop_hex,
                 "floor_price": round(_to_float(c.get("floor_price")), 2),
                 "day_volume": round(_to_float(c.get("day_volume")), 2),
                 "volume": round(_to_float(c.get("volume")), 2),
