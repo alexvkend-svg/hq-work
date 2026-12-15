@@ -164,6 +164,45 @@ def main_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
+def buy_info_text() -> str:
+    return (
+        "✨ <b>OBHOD SPACE</b> — это единое пространственное десктопное рабочее пространство "
+        "для фрилансеров, контент-мейкеров и траферов от <b>OBHOD STUDIO</b>.\n\n"
+        "🚀 <b>Что входит в подписку:</b>\n"
+        "• Бесконечный нодовый холст для организации всех инструментов в одном окне.\n"
+        "• Радар заказов (KZ, RU, BY, Global) с фильтрами и быстрым откликом.\n"
+        "• Встроенный AI Workspace (Gemini, GPT-4o, DeepSeek, Claude) без API-ключей.\n"
+        "• Аналитика рынка Telegram NFT Подарков, Media Downloader и iOS Lyric Studio.\n"
+        "• Автоматические обновления и фоновая телеметрия продуктивности.\n\n"
+        "💳 Чтобы перейти к оформлению подписки, нажмите кнопку <b>«Совершить оплату»</b> ниже."
+    )
+
+
+def buy_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="💳 Совершить оплату", callback_data="buy:pay")],
+            [InlineKeyboardButton(text="◀️ Назад", callback_data="nav:main")],
+        ]
+    )
+
+
+def payment_info_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="◀️ Назад", callback_data="nav:buy")],
+        ]
+    )
+
+
+def back_to_main_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="◀️ Назад", callback_data="nav:main")],
+        ]
+    )
+
+
 def admin_review_keyboard(order_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -183,7 +222,11 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     register_admin_if_matched(message.from_user)
     await state.clear()
     await message.answer(
-        "Добро пожаловать! Выберите действие:",
+        "👋 Добро пожаловать в <b>OBHOD PAY</b>!\n\n"
+        "Здесь вы можете узнать подробнее о платформе <b>OBHOD SPACE</b>, оплатить доступ "
+        "или подтвердить оплату для активации подписки.\n\n"
+        "Выберите нужный раздел на клавиатуре ниже:",
+        parse_mode="HTML",
         reply_markup=main_keyboard(),
     )
 
@@ -192,14 +235,79 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
 async def handle_buy(message: Message, state: FSMContext) -> None:
     register_admin_if_matched(message.from_user)
     await state.clear()
-    await message.answer("информация о покупке", reply_markup=main_keyboard())
+    await message.answer(
+        buy_info_text(),
+        parse_mode="HTML",
+        reply_markup=buy_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "buy:pay")
+async def handle_buy_pay(callback: CallbackQuery) -> None:
+    register_admin_if_matched(callback.from_user)
+    text = (
+        "💳 <b>Информация об оплате</b>\n\n"
+        "Информация об оплате.\n\n"
+        "После совершения перевода вернитесь в главное меню и нажмите "
+        "<b>«Получить подписку»</b>, чтобы прикрепить чек на проверку."
+    )
+    try:
+        await callback.message.edit_text(
+            text,
+            parse_mode="HTML",
+            reply_markup=payment_info_keyboard(),
+        )
+    except Exception:
+        await callback.message.answer(
+            text,
+            parse_mode="HTML",
+            reply_markup=payment_info_keyboard(),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "nav:buy")
+async def handle_nav_buy(callback: CallbackQuery) -> None:
+    register_admin_if_matched(callback.from_user)
+    try:
+        await callback.message.edit_text(
+            buy_info_text(),
+            parse_mode="HTML",
+            reply_markup=buy_keyboard(),
+        )
+    except Exception:
+        await callback.message.answer(
+            buy_info_text(),
+            parse_mode="HTML",
+            reply_markup=buy_keyboard(),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "nav:main")
+async def handle_nav_main(callback: CallbackQuery, state: FSMContext) -> None:
+    register_admin_if_matched(callback.from_user)
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(
+        "🏠 Вы вернулись в главное меню. Выберите действие на клавиатуре ниже:",
+        reply_markup=main_keyboard(),
+    )
+    await callback.answer()
 
 
 @router.message(F.text.casefold().in_({"получить подписку", "2. получить подписку", "2 получить подписку"}))
 async def handle_get_subscription(message: Message, state: FSMContext) -> None:
     register_admin_if_matched(message.from_user)
     await state.set_state(OrderFlow.waiting_receipt)
-    await message.answer("предъявите чек")
+    await message.answer(
+        "🧾 Пожалуйста, предъявите банковский чек об оплате товара (фото, PDF-документ или текст).\n\n"
+        "Если передумали, нажмите кнопку «◀️ Назад» ниже.",
+        reply_markup=back_to_main_keyboard(),
+    )
 
 
 @router.message(OrderFlow.waiting_receipt)
@@ -266,7 +374,10 @@ async def handle_receipt(message: Message, state: FSMContext, bot: Bot) -> None:
     _save_store(store)
 
     await state.clear()
-    await message.answer("Чек отправлен на проверку. Ожидайте решения.", reply_markup=main_keyboard())
+    await message.answer(
+        "⏳ Чек успешно отправлен администраторам на проверку. Пожалуйста, ожидайте ответа.",
+        reply_markup=main_keyboard(),
+    )
 
 
 @router.callback_query(F.data.startswith("approve:"))
@@ -331,14 +442,14 @@ async def handle_approve(callback: CallbackQuery, bot: Bot, state: FSMContext) -
     await bot.send_message(
         chat_id=order["buyer_chat_id"],
         text=(
-            f"Оплата одобрена! Подтвердите, на какой юз будет оформлена подписка "
+            f"🎉 Оплата одобрена! Подтвердите, пожалуйста, на какой юзернейм Telegram будет оформлена подписка "
             f"(нажмите кнопку ниже или отправьте другой @username):"
             if has_uname
-            else "Оплата одобрена! Подтвердите, на какой юз будет оформлена подписка — отправьте @username в Telegram:"
+            else "🎉 Оплата одобрена! Подтвердите, пожалуйста, на какой юзернейм Telegram будет оформлена подписка — отправьте ваш @username:"
         ),
         reply_markup=confirm_kb,
     )
-    await callback.answer("Одобрено")
+    await callback.answer("Заявка одобрена ✅")
 
 
 @router.callback_query(F.data.startswith("confirm_user:"))
@@ -384,10 +495,10 @@ async def handle_confirm_existing_username(
 
     await bot.send_message(
         chat_id=order["buyer_chat_id"],
-        text=f"Спасибо! Подписка будет оформлена на {tg_username}. Данные переданы администраторам.",
+        text=f"✅ Спасибо! Подписка будет оформлена на {tg_username}. Данные успешно переданы администраторам — теперь вы можете зарегистрироваться в OBHOD SPACE.",
         reply_markup=main_keyboard(),
     )
-    await callback.answer("Юз подтверждён")
+    await callback.answer("Юзернейм подтверждён ✅")
 
 
 @router.callback_query(F.data.startswith("reject:"))
@@ -430,8 +541,12 @@ async def handle_reject(callback: CallbackQuery, bot: Bot, state: FSMContext) ->
     buyer_ctx = FSMContext(storage=state.storage, key=buyer_key)
     await buyer_ctx.clear()
 
-    await bot.send_message(chat_id=order["buyer_chat_id"], text="увы нет")
-    await callback.answer("Отклонено")
+    await bot.send_message(
+        chat_id=order["buyer_chat_id"],
+        text="😔 Увы, нет. К сожалению, ваша заявка на подписку была отклонена.",
+        reply_markup=main_keyboard(),
+    )
+    await callback.answer("Заявка отклонена ❌")
 
 
 @router.message(OrderFlow.waiting_tg_username)
@@ -463,7 +578,7 @@ async def handle_buyer_username(message: Message, state: FSMContext, bot: Bot) -
 
     await state.clear()
     await message.answer(
-        f"Спасибо! Подписка будет оформлена на {tg_username}. Данные переданы администраторам.",
+        f"✅ Спасибо! Подписка будет оформлена на {tg_username}. Данные успешно переданы администраторам — теперь вы можете зарегистрироваться в OBHOD SPACE.",
         reply_markup=main_keyboard(),
     )
 
@@ -536,7 +651,10 @@ async def handle_new_password_input(message: Message, state: FSMContext) -> None
 @router.message()
 async def fallback_handler(message: Message) -> None:
     register_admin_if_matched(message.from_user)
-    await message.answer("Выберите действие на клавиатуре:", reply_markup=main_keyboard())
+    await message.answer(
+        "ℹ️ Пожалуйста, выберите нужное действие с помощью кнопок на клавиатуре ниже:",
+        reply_markup=main_keyboard(),
+    )
 
 
 async def main() -> None:
