@@ -327,9 +327,11 @@ export const App: React.FC = () => {
   const [recordingKeybind, setRecordingKeybind] = useState(false)
   const [paletteKeybind, setPaletteKeybind] = useState<string>(() => {
     try {
-      return localStorage.getItem('hq_palette_keybind') || 'Alt+Space'
+      const saved = localStorage.getItem('hq_palette_keybind')
+      if (!saved || saved === 'Alt+Space') return 'F1'
+      return saved
     } catch {
-      return 'Alt+Space'
+      return 'F1'
     }
   })
   const [recordingTidyKeybind, setRecordingTidyKeybind] = useState(false)
