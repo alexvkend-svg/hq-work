@@ -653,7 +653,12 @@ def _clean_order_text(text: str, *, is_title: bool = False, max_len: int = 180) 
     cleaned = _EMOJI_PREFIX_RE.sub("", cleaned).strip()
     cleaned = cleaned.strip(" -–—|/·:,;•")
     if max_len and len(cleaned) > max_len:
-        cleaned = cleaned[: max_len - 1].rstrip(" -–—|/·:,;") + "…"
+        cut = cleaned[: max_len - 1]
+        # Avoid cutting mid-word: step back to the last sentence or word boundary
+        last_space = cut.rfind(" ")
+        if last_space > int(max_len * 0.65):
+            cut = cut[:last_space]
+        cleaned = cut.rstrip(" -–—|/·:,;") + "…"
     return cleaned
 
 
@@ -1064,7 +1069,7 @@ async def _fetch_telegram_channel(client: httpx.AsyncClient, channel: str, count
                 if len(candidate) >= 10:
                     first_meaningful = candidate
                     break
-            clean_summary = _clean_order_text(raw_text, is_title=False, max_len=200)
+            clean_summary = _clean_order_text(raw_text, is_title=False, max_len=1000)
             raw_title_pick = first_meaningful or _clean_order_text(raw_text, is_title=True, max_len=120)
             if not raw_title_pick or len(raw_title_pick) < 8:
                 continue
@@ -1102,6 +1107,7 @@ class RadarService:
     def __init__(self) -> None:
         self.scanning = False
         self.last_sources: List[Dict[str, Any]] = []
+        self.last_scanned_at: float = 0.0
         self._broadcaster: Optional[Callable[[Dict[str, Any]], Coroutine[Any, Any, None]]] = None
 
     def set_broadcaster(self, fn: Callable[[Dict[str, Any]], Coroutine[Any, Any, None]]) -> None:
@@ -1298,6 +1304,7 @@ class RadarService:
             )
 
         self.last_sources = sources_status
+        self.last_scanned_at = now
         self.scanning = False
 
         # Kick off optional non-blocking local-AI title polish in background (zero wait for UI)
@@ -1306,7 +1313,13 @@ class RadarService:
         except Exception:
             pass
 
-        payload = {"countries": countries, "orders": matched[:60], "sources": sources_status, "scanned_at": now}
+        payload = {
+            "online": True,
+            "countries": countries,
+            "orders": matched[:60],
+            "sources": sources_status,
+            "scanned_at": now,
+        }
         if self._broadcaster:
             await self._broadcaster({"type": "radar:update", "data": payload})
         return payload
@@ -1336,7 +1349,7 @@ class RadarService:
                 if len(raw_title.split()) <= 5 and len(raw_title) <= 46
                 else _extract_short_title(raw_title, raw_desc, country=norm)
             )
-            row["description"] = _clean_order_text(raw_desc, is_title=False, max_len=180)
+            row["description"] = _clean_order_text(raw_desc, is_title=False, max_len=1000)
             row["budget"] = _normalize_budget(
                 str(row.get("budget") or ""),
                 f"{row.get('title', '')} {row.get('description', '')}",
@@ -1349,15 +1362,33 @@ class RadarService:
         if country:
             norm = _normalize_country(country)
             if not norm:
-                return {"orders": [], "sources": self.last_sources}
+                return {"online": True, "orders": [], "sources": self.last_sources, "scanned_at": self.last_scanned_at or time.time()}
             rows = db.fetchall(
                 "SELECT * FROM orders_cache WHERE country = ? ORDER BY created_at DESC LIMIT 60",
                 (norm,),
             )
-            return {"orders": self._sanitize_cached_rows(rows), "sources": self.last_sources}
+            cleaned = self._sanitize_cached_rows(rows)
+            latest_ts = max(
+                [self.last_scanned_at] + [float(r.get("created_at") or 0) for r in cleaned]
+            )
+            return {
+                "online": True,
+                "orders": cleaned,
+                "sources": self.last_sources,
+                "scanned_at": latest_ts or time.time(),
+            }
 
         rows = db.fetchall("SELECT * FROM orders_cache ORDER BY created_at DESC LIMIT 80")
-        return {"orders": self._sanitize_cached_rows(rows)[:60], "sources": self.last_sources}
+        cleaned = self._sanitize_cached_rows(rows)[:60]
+        latest_ts = max(
+            [self.last_scanned_at] + [float(r.get("created_at") or 0) for r in cleaned]
+        )
+        return {
+            "online": True,
+            "orders": cleaned,
+            "sources": self.last_sources,
+            "scanned_at": latest_ts or time.time(),
+        }
 
 
 radar_service = RadarService()

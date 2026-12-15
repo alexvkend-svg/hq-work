@@ -90,7 +90,7 @@ interface NodeCanvasProps {
   onMediaProgressUpdate: (p: MediaProgress) => void
   radarOrders: RadarOrder[]
   radarSources: RadarSourceStatus[]
-  onRadarUpdate: (orders: RadarOrder[], sources: RadarSourceStatus[]) => void
+  onRadarUpdate: (orders: RadarOrder[], sources: RadarSourceStatus[], scannedAt?: number) => void
   onSendOrderToAI: (order: RadarOrder) => void
   onBranchAIReply: (parentNode: WorkspaceNode, replyText: string) => void
   onOpenLyricStudio: () => void
@@ -103,7 +103,11 @@ interface NodeCanvasProps {
   onNotify: (text: string) => void
   asciiMode?: AsciiBackdropMode
   asciiPinned?: boolean
+  snowEnabled?: boolean
   throttled?: boolean
+  radarOnline?: boolean
+  radarLastUpdatedAt?: number | null
+  radarError?: string | null
   userName?: string
   initialWeeklyReview?: WeeklyReview | null
   onCloseWeeklyBranch?: (nodeId: string) => void
@@ -183,7 +187,55 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   return 300
 }
 
-const COLLISION_PAD = 28
+const COLLISION_PAD = 32
+const EDGE_OBSTACLE_MARGIN = 20
+
+const SNOW_DRIFT_PATHS = [
+  'M 2 9 C 16 2.2, 34 1.0, 56 3.8 C 76 6.0, 94 1.0, 118 2.6 C 142 4.2, 162 1.4, 182 3.8 C 190 4.8, 195 6.8, 198 9 Z',
+  'M 2 9 C 18 3.2, 38 1.4, 62 2.4 C 86 3.5, 102 5.8, 126 2.2 C 148 0.8, 168 3.2, 186 4.4 C 192 5.2, 196 7.0, 198 9 Z',
+  'M 2 9 C 14 2.0, 32 4.2, 54 2.6 C 74 1.0, 96 2.0, 118 4.4 C 140 6.2, 158 1.2, 180 3.0 C 189 4.2, 195 6.5, 198 9 Z',
+]
+
+function hashNodeId(id: string): number {
+  let h = 0
+  for (let i = 0; i < id.length; i++) {
+    h = (h * 31 + id.charCodeAt(i)) | 0
+  }
+  return Math.abs(h)
+}
+
+/**
+ * Pure DOM/SVG snow cap locked directly inside each card's own GPU transform layer.
+ * Moves atomically with the card — 0ms lag, 0 separation, zero polling.
+ */
+const CardSnowCap: React.FC<{ nodeId: string }> = React.memo(({ nodeId }) => {
+  const pathD = SNOW_DRIFT_PATHS[hashNodeId(nodeId) % SNOW_DRIFT_PATHS.length]
+  const gradId = `hq-snowcap-${nodeId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute overflow-visible"
+      style={{
+        top: -4,
+        left: 10,
+        right: 10,
+        height: 8,
+        zIndex: 5,
+      }}
+    >
+      <svg viewBox="0 0 200 10" preserveAspectRatio="none" className="w-full h-full block">
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgba(255, 255, 255, 0.86)" />
+            <stop offset="62%" stopColor="rgba(241, 245, 255, 0.62)" />
+            <stop offset="100%" stopColor="rgba(255, 255, 255, 0)" />
+          </linearGradient>
+        </defs>
+        <path d={pathD} fill={`url(#${gradId})`} />
+      </svg>
+    </div>
+  )
+})
 
 // Exact cubic-bezier(0.22, 1, 0.36, 1) ease-out for 60fps JS node+edge animation
 function easeOutCubicBezier(t: number): number {
@@ -345,46 +397,286 @@ function getAnchors(node: WorkspaceNode, size?: NodeSize): Record<Side, { x: num
   }
 }
 
+interface ObstacleRect {
+  id: string
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+function buildRoundedPolylinePath(pts: Array<{ x: number; y: number }>, radius = 16): string {
+  if (pts.length < 2) return ''
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1]
+    const curr = pts[i]
+    const next = pts[i + 1]
+    const v1x = prev.x - curr.x
+    const v1y = prev.y - curr.y
+    const v2x = next.x - curr.x
+    const v2y = next.y - curr.y
+    const l1 = Math.hypot(v1x, v1y)
+    const l2 = Math.hypot(v2x, v2y)
+    if (l1 < 0.5 || l2 < 0.5) {
+      d += ` L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`
+      continue
+    }
+    const r = Math.min(radius, l1 * 0.45, l2 * 0.45)
+    const p1x = curr.x + (v1x / l1) * r
+    const p1y = curr.y + (v1y / l1) * r
+    const p2x = curr.x + (v2x / l2) * r
+    const p2y = curr.y + (v2y / l2) * r
+    d += ` L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`
+  }
+  const last = pts[pts.length - 1]
+  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`
+  return d
+}
+
+function segmentHitsRect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  r: ObstacleRect,
+): boolean {
+  const steps = 10
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps
+    const px = ax + (bx - ax) * t
+    const py = ay + (by - ay) * t
+    if (px >= r.left && px <= r.right && py >= r.top && py <= r.bottom) {
+      return true
+    }
+  }
+  return false
+}
+
 function computeAutoRoutedBezier(
   src: WorkspaceNode,
   dst: WorkspaceNode,
   sizes: Record<string, NodeSize>,
+  allVisibleNodes: WorkspaceNode[] = [],
 ): { pathD: string; midX: number; midY: number } {
-  const srcA = getAnchors(src, sizes[src.id])
-  const dstA = getAnchors(dst, sizes[dst.id])
-  const sides: Side[] = ['top', 'right', 'bottom', 'left']
+  const srcW = sizes[src.id]?.w || DEFAULT_WIDTH(src)
+  const srcH = sizes[src.id]?.h || DEFAULT_HEIGHT(src)
+  const dstW = sizes[dst.id]?.w || DEFAULT_WIDTH(dst)
+  const dstH = sizes[dst.id]?.h || DEFAULT_HEIGHT(dst)
 
-  let bestDist = Infinity
-  let bestS = srcA.right
-  let bestD = dstA.left
+  const srcA = getAnchors(src, { w: srcW, h: srcH })
+  const dstA = getAnchors(dst, { w: dstW, h: dstH })
 
-  for (const s of sides) {
-    for (const d of sides) {
-      const a = srcA[s]
-      const b = dstA[d]
-      const dist = Math.hypot(b.x - a.x, b.y - a.y)
-      if (dist < bestDist) {
-        bestDist = dist
-        bestS = a
-        bestD = b
+  const srcCx = src.x + srcW / 2
+  const dstCx = dst.x + dstW / 2
+
+  // Strictly prefer clean outer horizontal anchor ports (right -> left, or mirrored left -> right)
+  const goingRight = dstCx >= srcCx
+  const bestS = goingRight ? srcA.right : srcA.left
+  const bestD = goingRight ? dstA.left : dstA.right
+
+  const horizGap = Math.abs(bestD.x - bestS.x)
+  const vertGap = Math.abs(bestD.y - bestS.y)
+
+  // Keep cubic bezier handles strictly inside the horizontal channel gap between columns
+  const handleLen =
+    horizGap > 24
+      ? Math.max(36, Math.min(horizGap * 0.48, 165))
+      : Math.max(48, Math.min(140, Math.hypot(horizGap, vertGap) * 0.4))
+
+  const c1x = bestS.x + bestS.nx * handleLen
+  const c1y = bestS.y
+  const c2x = bestD.x + bestD.nx * handleLen
+  const c2y = bestD.y
+
+  // Build obstacle rects for all unrelated visible cards with 20px safe clearance margin
+  const obstacles: ObstacleRect[] = []
+  for (const n of allVisibleNodes) {
+    if (n.id === src.id || n.id === dst.id) continue
+    const nw = sizes[n.id]?.w || DEFAULT_WIDTH(n)
+    const nh = sizes[n.id]?.h || DEFAULT_HEIGHT(n)
+    obstacles.push({
+      id: n.id,
+      left: n.x - EDGE_OBSTACLE_MARGIN,
+      top: n.y - EDGE_OBSTACLE_MARGIN,
+      right: n.x + nw + EDGE_OBSTACLE_MARGIN,
+      bottom: n.y + nh + EDGE_OBSTACLE_MARGIN,
+    })
+  }
+
+  // Test sampled points along the cubic bezier against all obstacle cards
+  const hitObstacles: ObstacleRect[] = []
+  if (obstacles.length > 0) {
+    const hitSet = new Set<string>()
+    const samples = 20
+    for (let i = 1; i < samples; i++) {
+      const t = i / samples
+      const mt = 1 - t
+      const px =
+        mt * mt * mt * bestS.x +
+        3 * mt * mt * t * c1x +
+        3 * mt * t * t * c2x +
+        t * t * t * bestD.x
+      const py =
+        mt * mt * mt * bestS.y +
+        3 * mt * mt * t * c1y +
+        3 * mt * t * t * c2y +
+        t * t * t * bestD.y
+      for (const obs of obstacles) {
+        if (
+          !hitSet.has(obs.id) &&
+          px >= obs.left &&
+          px <= obs.right &&
+          py >= obs.top &&
+          py <= obs.bottom
+        ) {
+          hitSet.add(obs.id)
+          hitObstacles.push(obs)
+        }
       }
     }
   }
 
-  const handleLen = Math.max(48, Math.min(180, bestDist * 0.42))
-  const c1x = bestS.x + bestS.nx * handleLen
-  const c1y = bestS.y + bestS.ny * handleLen
-  const c2x = bestD.x + bestD.nx * handleLen
-  const c2y = bestD.y + bestD.ny * handleLen
+  if (hitObstacles.length === 0) {
+    const midX = 0.125 * bestS.x + 0.375 * c1x + 0.375 * c2x + 0.125 * bestD.x
+    const midY = 0.125 * bestS.y + 0.375 * c1y + 0.375 * c2y + 0.125 * bestD.y
+    return {
+      pathD: `M ${bestS.x.toFixed(1)} ${bestS.y.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${bestD.x.toFixed(1)} ${bestD.y.toFixed(1)}`,
+      midX,
+      midY,
+    }
+  }
 
-  const midX = 0.125 * bestS.x + 0.375 * c1x + 0.375 * c2x + 0.125 * bestD.x
-  const midY = 0.125 * bestS.y + 0.375 * c1y + 0.375 * c2y + 0.125 * bestD.y
+  // Obstacle-avoiding rounded-elbow detour around obstructing card cluster (above vs below)
+  let minTop = Infinity
+  let maxBottom = -Infinity
+  for (const obs of hitObstacles) {
+    if (obs.top < minTop) minTop = obs.top
+    if (obs.bottom > maxBottom) maxBottom = obs.bottom
+  }
+  const stub = 24
+  const exitX = bestS.x + bestS.nx * stub
+  const entryX = bestD.x + bestD.nx * stub
 
+  const buildDetour = (routeY: number) => [
+    { x: bestS.x, y: bestS.y },
+    { x: exitX, y: bestS.y },
+    { x: exitX, y: routeY },
+    { x: entryX, y: routeY },
+    { x: entryX, y: bestD.y },
+    { x: bestD.x, y: bestD.y },
+  ]
+
+  const scoreDetour = (pts: Array<{ x: number; y: number }>) => {
+    let len = 0
+    let penalty = 0
+    for (let i = 0; i < pts.length - 1; i++) {
+      len += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+      for (const obs of obstacles) {
+        if (segmentHitsRect(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, obs)) {
+          penalty += 800
+        }
+      }
+    }
+    return len + penalty
+  }
+
+  const aboveY = minTop - 10
+  const belowY = maxBottom + 10
+  const abovePts = buildDetour(aboveY)
+  const belowPts = buildDetour(belowY)
+  const chosenPts = scoreDetour(abovePts) <= scoreDetour(belowPts) ? abovePts : belowPts
+
+  const midX = (exitX + entryX) / 2
+  const midY = chosenPts[2].y
   return {
-    pathD: `M ${bestS.x} ${bestS.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${bestD.x} ${bestD.y}`,
+    pathD: buildRoundedPolylinePath(chosenPts, 18),
     midX,
     midY,
   }
+}
+
+/**
+ * Multi-pass collision separation solver guaranteeing at least `pad` (32px) clearance
+ * between all visible cards whenever any node expands or grows, pushing siblings cleanly apart.
+ */
+function resolveLayoutCollisions(
+  allNodes: WorkspaceNode[],
+  visibleIds: Set<string>,
+  anchorId: string,
+  sizes: Record<string, NodeSize>,
+  pad = COLLISION_PAD,
+): WorkspaceNode[] {
+  const next = allNodes.map((n) => ({
+    ...n,
+    homeX: n.homeX ?? n.x,
+    homeY: n.homeY ?? n.y,
+  }))
+  const visList = next.filter((n) => visibleIds.has(n.id))
+  if (visList.length < 2) return next
+
+  const root = visList.find((n) => n.kind === 'root')
+  const rootCx = root ? root.x + (sizes[root.id]?.w || DEFAULT_WIDTH(root)) / 2 : 625
+
+  const getRect = (n: WorkspaceNode) => {
+    const b = getBoxForCollision(n, sizes, anchorId)
+    return { x: n.x, y: n.y, w: b.w, h: b.h }
+  }
+
+  for (let pass = 0; pass < 10; pass++) {
+    let movedAny = false
+    // Sort top-to-bottom so sibling columns cascade downward cleanly
+    visList.sort((a, b) => a.y - b.y || a.x - b.x)
+
+    for (let i = 0; i < visList.length; i++) {
+      for (let j = i + 1; j < visList.length; j++) {
+        const a = visList[i]
+        const b = visList[j]
+        const ra = getRect(a)
+        const rb = getRect(b)
+
+        const ox = Math.min(ra.x + ra.w + pad - rb.x, rb.x + rb.w + pad - ra.x)
+        const oy = Math.min(ra.y + ra.h + pad - rb.y, rb.y + rb.h + pad - ra.y)
+        if (ox <= 0 || oy <= 0) continue
+
+        movedAny = true
+        const sameColumn = Math.abs(ra.x - rb.x) < Math.max(ra.w, rb.w) * 0.65 || a.parentId === b.parentId
+
+        // Decide which node is movable (never move root; prefer keeping anchor & parent stationary)
+        const aLocked = a.kind === 'root' || a.id === anchorId || (a.kind === 'branch' && b.kind !== 'branch')
+        const bLocked = b.kind === 'root' || b.id === anchorId || (b.kind === 'branch' && a.kind !== 'branch')
+
+        if (sameColumn) {
+          // Vertical separation inside column (cleanly slides siblings downward/upward)
+          const pushY = Math.ceil(oy)
+          if (aLocked && !bLocked) {
+            b.y = Math.round(b.y + pushY)
+          } else if (bLocked && !aLocked) {
+            a.y = Math.round(a.y - pushY)
+          } else {
+            b.y = Math.round(b.y + pushY)
+          }
+        } else {
+          // Horizontal separation between neighboring columns (push outward away from root)
+          const pushX = Math.ceil(ox)
+          const mover = bLocked && !aLocked ? a : b
+          const stationary = mover === a ? b : a
+          const rStat = getRect(stationary)
+          const rMov = getRect(mover)
+          const moverCx = rMov.x + rMov.w / 2
+          const dir = moverCx >= rootCx ? 1 : -1
+          if (dir > 0) {
+            mover.x = Math.round(Math.max(mover.x + pushX, rStat.x + rStat.w + pad))
+          } else {
+            mover.x = Math.round(Math.min(mover.x - pushX, rStat.x - rMov.w - pad))
+          }
+        }
+      }
+    }
+    if (!movedAny) break
+  }
+
+  return next
 }
 
 // Lazy-mount wrapper using requestAnimationFrame so opening heavy panels starts at 60fps with zero click freeze
@@ -439,7 +731,11 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   onNotify,
   asciiMode = 'mix',
   asciiPinned = false,
+  snowEnabled = true,
   throttled = false,
+  radarOnline = true,
+  radarLastUpdatedAt = null,
+  radarError = null,
   userName = '',
   initialWeeklyReview,
   onCloseWeeklyBranch,
@@ -489,20 +785,27 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [selectedEdge, setSelectedEdge] = useState<{ id: string; source: string; target: string } | null>(null)
   const [revealEpoch, setRevealEpoch] = useState(1)
-  const [revealActive, setRevealActive] = useState(true)
+  const [revealActive, setRevealActive] = useState(false)
   const revealTimerRef = useRef<number | null>(null)
+  const [expandingMap, setExpandingMap] = useState<
+    Record<string, { dx: number; dy: number; delayMs: number; token: number }>
+  >({})
+  const [collapsingMap, setCollapsingMap] = useState<
+    Record<string, { dx: number; dy: number; delayMs: number }>
+  >({})
+  const branchTimersRef = useRef<number[]>([])
 
   const triggerCascadeReveal = () => {
     setRevealEpoch((e) => e + 1)
     setRevealActive(true)
     if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current)
-    revealTimerRef.current = window.setTimeout(() => setRevealActive(false), 820)
+    revealTimerRef.current = window.setTimeout(() => setRevealActive(false), 760)
   }
 
   useEffect(() => {
-    revealTimerRef.current = window.setTimeout(() => setRevealActive(false), 820)
     return () => {
       if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current)
+      branchTimersRef.current.forEach((t) => window.clearTimeout(t))
     }
   }, [])
 
@@ -760,7 +1063,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     const dst = visibleNodes.find((n) => n.id === target)
     if (!src || !dst) return
     edgeKeys.add(key)
-    const { pathD, midX, midY } = computeAutoRoutedBezier(src, dst, nodeSizes)
+    const { pathD, midX, midY } = computeAutoRoutedBezier(src, dst, nodeSizes, visibleNodes)
     computedEdges.push({ id, source, target, custom, pathD, midX, midY })
   }
 
@@ -1038,42 +1341,51 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     else sound.playClose()
 
     if (willExpand) {
-      const homeX = cur.homeX ?? cur.x
-      const homeY = cur.homeY ?? cur.y
-      const expandedCandidate: WorkspaceNode = { ...cur, expanded: true, homeX, homeY }
-      const slot = findNearestFreeSlot(
-        nodes,
+      const toggledNodes = nodes.map((n) =>
+        n.id === id
+          ? { ...n, expanded: true, homeX: n.homeX ?? n.x, homeY: n.homeY ?? n.y }
+          : { ...n, homeX: n.homeX ?? n.x, homeY: n.homeY ?? n.y },
+      )
+      const separated = resolveLayoutCollisions(
+        toggledNodes,
         visibleIds,
-        expandedCandidate,
-        homeX,
-        homeY,
-        homeX,
-        homeY,
+        id,
         nodeSizes,
         COLLISION_PAD,
       )
-      expandWatchRef.current = { id, until: performance.now() + 600 }
-      glideNodeTo(id, cur.x, cur.y, slot.x, slot.y, 380)
-      onNodesChange(
-        nodes.map((n) =>
-          n.id === id ? { ...n, expanded: true, homeX, homeY, x: slot.x, y: slot.y } : n,
-        ),
-      )
+      expandWatchRef.current = { id, until: performance.now() + 650 }
+      for (const nextN of separated) {
+        const oldN = nodes.find((o) => o.id === nextN.id)
+        if (oldN && (Math.abs(oldN.x - nextN.x) > 0.5 || Math.abs(oldN.y - nextN.y) > 0.5)) {
+          glideNodeTo(nextN.id, oldN.x, oldN.y, nextN.x, nextN.y, 350)
+        }
+      }
+      onNodesChange(separated)
     } else {
       if (expandWatchRef.current?.id === id) expandWatchRef.current = null
-      const homeX = cur.homeX ?? cur.x
-      const homeY = cur.homeY ?? cur.y
-      glideNodeTo(id, cur.x, cur.y, homeX, homeY, 380)
-      onNodesChange(
-        nodes.map((n) =>
-          n.id === id ? { ...n, expanded: false, homeX, homeY, x: homeX, y: homeY } : n,
-        ),
-      )
+      // Restore cards toward their home slots, then re-separate around any remaining expanded cards
+      const restored = nodes.map((n) => {
+        const homeX = n.homeX ?? n.x
+        const homeY = n.homeY ?? n.y
+        if (n.id === id) return { ...n, expanded: false, x: homeX, y: homeY }
+        return { ...n, x: homeX, y: homeY }
+      })
+      const stillExpanded = restored.find((n) => n.expanded && visibleIds.has(n.id))
+      const finalLayout = stillExpanded
+        ? resolveLayoutCollisions(restored, visibleIds, stillExpanded.id, nodeSizes, COLLISION_PAD)
+        : restored
+      for (const nextN of finalLayout) {
+        const oldN = nodes.find((o) => o.id === nextN.id)
+        if (oldN && (Math.abs(oldN.x - nextN.x) > 0.5 || Math.abs(oldN.y - nextN.y) > 0.5)) {
+          glideNodeTo(nextN.id, oldN.x, oldN.y, nextN.x, nextN.y, 350)
+        }
+      }
+      onNodesChange(finalLayout)
     }
   }
 
-  // Observe nodeSizes for ~600ms after expand (and if an open card grows taller)
-  // Self-relocates ONLY the growing card to the nearest free slot; all other nodes stay 100% stationary
+  // Observe measured nodeSizes for ~650ms after expand (or if an open card grows taller)
+  // Smoothly pushes overlapping sibling/neighbor cards apart with guaranteed 32px clearance
   useEffect(() => {
     const prevSizes = prevNodeSizesRef.current
     prevNodeSizesRef.current = nodeSizes
@@ -1107,54 +1419,131 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
     const anchor = nodes.find((n) => n.id === anchorId && n.expanded)
     if (!anchor || !nodeSizes[anchorId]) return
 
-    const homeX = anchor.homeX ?? anchor.x
-    const homeY = anchor.homeY ?? anchor.y
-    const slot = findNearestFreeSlot(
-      nodes,
-      visibleIds,
-      anchor,
-      homeX,
-      homeY,
-      anchor.x,
-      anchor.y,
-      nodeSizes,
-      COLLISION_PAD,
-    )
-    if (Math.abs(slot.x - anchor.x) > 0.5 || Math.abs(slot.y - anchor.y) > 0.5) {
-      glideNodeTo(anchor.id, anchor.x, anchor.y, slot.x, slot.y, 380)
-      onNodesChange(
-        nodes.map((n) => (n.id === anchor.id ? { ...n, x: slot.x, y: slot.y } : n)),
-      )
+    const separated = resolveLayoutCollisions(nodes, visibleIds, anchor.id, nodeSizes, COLLISION_PAD)
+    let anyChanged = false
+    for (const nextN of separated) {
+      const oldN = nodes.find((o) => o.id === nextN.id)
+      if (oldN && (Math.abs(oldN.x - nextN.x) > 1 || Math.abs(oldN.y - nextN.y) > 1)) {
+        anyChanged = true
+        glideNodeTo(nextN.id, oldN.x, oldN.y, nextN.x, nextN.y, 340)
+      }
+    }
+    if (anyChanged) {
+      onNodesChange(separated)
     }
   }, [nodeSizes])
 
+  const collectDescendants = (parentId: string, sourceList: WorkspaceNode[]): WorkspaceNode[] => {
+    const res: WorkspaceNode[] = []
+    const queue = [parentId]
+    const seen = new Set<string>([parentId])
+    while (queue.length > 0) {
+      const curr = queue.shift()!
+      for (const n of sourceList) {
+        if (n.parentId === curr && !seen.has(n.id)) {
+          seen.add(n.id)
+          res.push(n)
+          queue.push(n.id)
+        }
+      }
+    }
+    return res
+  }
+
   const toggleChildrenCollapse = (e: React.MouseEvent, id: string) => {
     e.stopPropagation()
-    sound.playClick()
     const target = nodes.find((n) => n.id === id)
     if (!target) return
     const willExpand = Boolean(target.collapsedChildren)
 
-    if (target.kind === 'root' && willExpand) {
-      // Full reveal of OBHOD SPACE: unfold root + level-1 branches simultaneously in 3 synchronized waves
-      sound.playExpand()
-      triggerCascadeReveal()
-      onNodesChange(
-        nodes.map((n) => {
-          if (n.id === id) return { ...n, collapsedChildren: false }
-          if (n.parentId === id && n.kind === 'branch') return { ...n, collapsedChildren: false }
-          return n
-        }),
-      )
+    if (!willExpand) {
+      // Smooth synchronized collapse: animate BOTH child nodes and their connecting edges out together,
+      // then commit collapsedChildren: true so ZERO dangling SVG lines can ever appear!
+      sound.playClose()
+      const desc = collectDescendants(id, visibleNodes)
+      if (desc.length === 0) {
+        onNodesChange(nodes.map((n) => (n.id === id ? { ...n, collapsedChildren: true } : n)))
+        return
+      }
+      const nextCollapsing: Record<string, { dx: number; dy: number; delayMs: number }> = {}
+      const byId = new Map(visibleNodes.map((n) => [n.id, n]))
+      desc.forEach((child, idx) => {
+        const p = (child.parentId && byId.get(child.parentId)) || target
+        const dx = Math.max(-54, Math.min(54, Math.round((p.x - child.x) * 0.22)))
+        const dy = Math.max(-36, Math.min(36, Math.round((p.y - child.y) * 0.22)))
+        nextCollapsing[child.id] = { dx, dy, delayMs: Math.min(80, idx * 14) }
+      })
+      setCollapsingMap((prev) => ({ ...prev, ...nextCollapsing }))
+      const idsToClear = Object.keys(nextCollapsing)
+      const timer = window.setTimeout(() => {
+        onNodesChange(nodes.map((n) => (n.id === id ? { ...n, collapsedChildren: true } : n)))
+        setCollapsingMap((prev) => {
+          const copy = { ...prev }
+          idsToClear.forEach((k) => delete copy[k])
+          return copy
+        })
+      }, 330)
+      branchTimersRef.current.push(timer)
       return
     }
 
-    if (willExpand) {
+    // Smooth synchronized expand: draw ONLY the newly revealed branch edges + glide child nodes in with 35ms stagger
+    sound.playExpand()
+    const nextNodes =
+      target.kind === 'root'
+        ? nodes.map((n) => {
+            if (n.id === id) return { ...n, collapsedChildren: false }
+            if (n.parentId === id && n.kind === 'branch') return { ...n, collapsedChildren: false }
+            return n
+          })
+        : nodes.map((n) => (n.id === id ? { ...n, collapsedChildren: false } : n))
+
+    const byId = new Map(nextNodes.map((n) => [n.id, n]))
+    const revealed = collectDescendants(id, nextNodes).filter((child) => {
+      if (child.kind === 'ai-local' && !localAiOnline) return false
+      let curr: WorkspaceNode | undefined = child
+      while (curr && curr.parentId) {
+        const p = byId.get(curr.parentId)
+        if (!p) break
+        if (p.collapsedChildren) return false
+        curr = p
+      }
+      return true
+    })
+
+    const token = Date.now()
+    const nextExpanding: Record<string, { dx: number; dy: number; delayMs: number; token: number }> = {}
+    revealed.forEach((child, idx) => {
+      const p = (child.parentId && byId.get(child.parentId)) || target
+      const dx = Math.max(-56, Math.min(56, Math.round((p.x - child.x) * 0.2)))
+      const dy = Math.max(-36, Math.min(36, Math.round((p.y - child.y) * 0.2)))
+      const dDepth = (nodeDepthMap.get(child.id) ?? 1) - (nodeDepthMap.get(id) ?? 0)
+      const delayMs =
+        target.kind === 'root'
+          ? dDepth <= 1
+            ? Math.min(90, idx * 25)
+            : 180 + Math.min(180, (idx % 6) * 35)
+          : Math.min(180, idx * 35)
+      nextExpanding[child.id] = { dx, dy, delayMs, token }
+    })
+
+    if (target.kind === 'root') {
       triggerCascadeReveal()
     }
-    onNodesChange(
-      nodes.map((n) => (n.id === id ? { ...n, collapsedChildren: !n.collapsedChildren } : n)),
-    )
+    setExpandingMap((prev) => ({ ...prev, ...nextExpanding }))
+    onNodesChange(nextNodes)
+
+    const clearIds = Object.keys(nextExpanding)
+    const timer = window.setTimeout(() => {
+      setExpandingMap((prev) => {
+        const copy = { ...prev }
+        clearIds.forEach((k) => {
+          if (copy[k]?.token === token) delete copy[k]
+        })
+        return copy
+      })
+    }, target.kind === 'root' ? 760 : 580)
+    branchTimersRef.current.push(timer)
   }
 
   const resetCameraManual = () => {
@@ -1207,18 +1596,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
       onPointerUp={handleCanvasPointerUp}
       onWheel={handleWheel}
       onContextMenu={handleContextMenu}
-      className={`relative w-full h-full overflow-hidden bg-[#09090B] select-none ${
+      className={`relative w-full h-full overflow-hidden bg-[#07080B] select-none ${
         isPanning ? 'cursor-grabbing' : 'cursor-grab'
       }`}
-      style={
-        asciiMode === 'off'
-          ? {
-              backgroundImage: 'radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px)',
-              backgroundSize: `${28 * zoom}px ${28 * zoom}px`,
-              backgroundPosition: `${pan.x}px ${pan.y}px`,
-            }
-          : undefined
-      }
     >
       <AsciiCanvasBackdrop mode={asciiMode} pinned={asciiPinned} pan={pan} zoom={zoom} throttled={throttled} />
       <div
@@ -1230,7 +1610,13 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           willChange: isPanning ? 'transform' : 'auto',
         }}
       >
-        <svg className="overflow-visible absolute top-0 left-0" width="1" height="1">
+        {/* Dedicated SVG Web Layer strictly beneath all cards (z-index: 1 vs cards >= 10) */}
+        <svg
+          className="overflow-visible absolute top-0 left-0 pointer-events-none"
+          style={{ zIndex: 1 }}
+          width="1"
+          height="1"
+        >
           {computedEdges.map((edge) => {
             const dst = visibleNodes.find((n) => n.id === edge.target)
             const isWarmerRunningEdge =
@@ -1244,7 +1630,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
             const isSelected = selectedEdge?.id === edge.id || isBranchFocused
 
             const strokeColor = isSelected || isHovered
-              ? 'rgba(255, 255, 255, 0.75)'
+              ? 'rgba(255, 255, 255, 0.78)'
               : isWarmerRunningEdge
               ? 'rgba(52, 211, 153, 0.68)'
               : active
@@ -1258,17 +1644,19 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               : 'rgba(228, 232, 245, 0.10)'
 
             const mainWidth = isSelected || isHovered || isWarmerRunningEdge ? 2.0 : active ? 1.75 : 1.6
-            const dstDepth = nodeDepthMap.get(edge.target) ?? 1
-            // Wave 1 (0–250ms): Root -> Level 1 | Wave 3 (420–620ms): Level 1 -> Level 2+
-            const edgeAnim = revealActive
-              ? dstDepth <= 1
-                ? 'hq-draw-edge 250ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both'
-                : 'hq-draw-edge 200ms cubic-bezier(0.22, 1, 0.36, 1) 420ms both'
+            const expInfo = expandingMap[edge.target]
+            const colInfo = collapsingMap[edge.target] || collapsingMap[edge.source]
+
+            // Synchronized edge animation: draws outward on branch expand, retracts together on collapse (zero dangling lines!)
+            const edgeAnim = colInfo
+              ? `hq-undraw-edge 310ms cubic-bezier(0.22, 1, 0.36, 1) ${colInfo.delayMs}ms both`
+              : expInfo
+              ? `hq-draw-edge 340ms cubic-bezier(0.22, 1, 0.36, 1) ${expInfo.delayMs}ms both`
               : undefined
 
             return (
               <g
-                key={`${edge.id}-${revealEpoch}`}
+                key={expInfo ? `${edge.id}-${expInfo.token}` : edge.id}
                 onMouseEnter={() => setHoveredEdgeId(edge.id)}
                 onMouseLeave={() => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
                 onPointerDown={(e) => {
@@ -1294,7 +1682,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   fill="none"
                   stroke="transparent"
                   strokeWidth={14}
-                  className="cursor-pointer pointer-events-auto"
+                  className={colInfo ? 'pointer-events-none' : 'cursor-pointer pointer-events-auto'}
                 />
                 {/* Subtle clean light/glass under-glow halo */}
                 <path
@@ -1304,7 +1692,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   d={edge.pathD}
                   fill="none"
                   stroke={glowStroke}
-                  strokeWidth={isSelected || isHovered ? 5.2 : 3.8}
+                  strokeWidth={isSelected || isHovered ? 5.2 : 3.6}
                   strokeLinecap="round"
                   className="pointer-events-none"
                 />
@@ -1319,32 +1707,22 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                   strokeLinecap="round"
                   className="pointer-events-none"
                 />
-                {!isSelected && !throttled && (
+                {!isSelected && !throttled && !colInfo && !expInfo && (
                   <circle
-                    r="2.1"
+                    r="2.0"
                     fill={
                       isWarmerRunningEdge
                         ? 'rgba(52, 211, 153, 0.95)'
                         : active || isHovered
-                        ? 'rgba(255, 255, 255, 0.92)'
-                        : 'rgba(255, 255, 255, 0.65)'
-                    }
-                    style={
-                      revealActive
-                        ? {
-                            animation:
-                              dstDepth <= 1
-                                ? 'hq-dot-fade 320ms ease-out 220ms both'
-                                : 'hq-dot-fade 320ms ease-out 600ms both',
-                          }
-                        : undefined
+                        ? 'rgba(255, 255, 255, 0.9)'
+                        : 'rgba(255, 255, 255, 0.58)'
                     }
                     className="pointer-events-none"
                   >
-                    <animateMotion dur="2.6s" repeatCount="indefinite" path={edge.pathD} />
+                    <animateMotion dur="2.8s" repeatCount="indefinite" path={edge.pathD} />
                   </circle>
                 )}
-                {(isHovered || isSelected) && (
+                {(isHovered || isSelected) && !colInfo && (
                   <g
                     transform={`translate(${edge.midX}, ${edge.midY})`}
                     className="cursor-pointer pointer-events-auto"
@@ -1356,7 +1734,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                       setHoveredEdgeId(null)
                     }}
                   >
-                    <circle r="9" fill="#111114" stroke="rgba(255,255,255,0.35)" strokeWidth="1" />
+                    <circle r="9" fill="#121419" stroke="rgba(255,255,255,0.35)" strokeWidth="1" />
                     <path
                       d="M -3 -3 L 3 3 M 3 -3 L -3 3"
                       stroke="#FAFAFA"
@@ -1409,26 +1787,34 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           const traceW = Math.max(40, measuredSz?.w || cardWidth)
           const traceH = Math.max(40, measuredSz?.h || (cardHeight ?? DEFAULT_HEIGHT(node)))
 
-          // Simultaneous wave timings by depth (Wave 2: 220-450ms for Level 1 | Wave 3: 500-700ms for Level 2+)
+          const expNode = expandingMap[node.id]
+          const colNode = collapsingMap[node.id]
+
           const borderAnim =
-            revealActive && !isRoot
+            revealActive && !isRoot && expNode
               ? depth <= 1
-                ? 'hq-draw-border 230ms cubic-bezier(0.22, 1, 0.36, 1) 220ms both'
-                : 'hq-draw-border 200ms cubic-bezier(0.22, 1, 0.36, 1) 500ms both'
-              : undefined
-          const shellAnim =
-            revealActive && !isRoot
-              ? depth <= 1
-                ? 'hq-node-shell-in 170ms cubic-bezier(0.22, 1, 0.36, 1) 280ms both'
-                : 'hq-node-shell-in 160ms cubic-bezier(0.22, 1, 0.36, 1) 545ms both'
-              : undefined
-          const contentAnim =
-            revealActive && !isRoot
-              ? depth <= 1
-                ? 'hq-node-content-in 170ms cubic-bezier(0.22, 1, 0.36, 1) 285ms both'
-                : 'hq-node-content-in 160ms cubic-bezier(0.22, 1, 0.36, 1) 550ms both'
+                ? 'hq-draw-border 240ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both'
+                : 'hq-draw-border 220ms cubic-bezier(0.22, 1, 0.36, 1) 420ms both'
               : undefined
 
+          // Synchronized smooth child glide in/out animation (cubic-bezier(0.22, 1, 0.36, 1))
+          const branchContentStyle: React.CSSProperties | undefined = colNode
+            ? ({
+                '--hq-dx': `${colNode.dx}px`,
+                '--hq-dy': `${colNode.dy}px`,
+                animation: `hq-branch-node-out 320ms cubic-bezier(0.22, 1, 0.36, 1) ${colNode.delayMs}ms both`,
+                willChange: 'transform, opacity',
+              } as React.CSSProperties)
+            : expNode
+            ? ({
+                '--hq-dx': `${expNode.dx}px`,
+                '--hq-dy': `${expNode.dy}px`,
+                animation: `hq-branch-node-in 360ms cubic-bezier(0.22, 1, 0.36, 1) ${expNode.delayMs}ms both`,
+                willChange: 'transform, opacity',
+              } as React.CSSProperties)
+            : undefined
+
+          // Strict z-index layering: SVG edges = 1, all cards >= 10, hovered = 20, active/focused = 30, dragged = 40
           const nodeZIndex =
             draggingId === node.id || resizing?.id === node.id
               ? 40
@@ -1437,14 +1823,13 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               : hoveredId === node.id
               ? 20
               : active
-              ? 10
-              : 1
+              ? 14
+              : 10
 
           return (
             <div
               key={node.id}
               data-node-id={node.id}
-              data-snow-surface
               data-world-x={node.x}
               data-world-y={node.y}
               ref={(el) => {
@@ -1458,8 +1843,13 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 height: cardHeight,
                 borderRadius: cardBorderRadius,
                 zIndex: nodeZIndex,
-                willChange: draggingId === node.id || revealActive ? 'transform, opacity' : 'auto',
-                ...(shellAnim ? { animation: shellAnim } : {}),
+                backgroundColor: 'rgba(18, 20, 25, 0.94)',
+                boxShadow:
+                  draggingId === node.id || focusedId === node.id
+                    ? '0 18px 42px rgba(0, 0, 0, 0.62)'
+                    : '0 8px 24px rgba(0, 0, 0, 0.42)',
+                willChange: draggingId === node.id || Boolean(colNode || expNode) ? 'transform, opacity' : 'auto',
+                pointerEvents: colNode ? 'none' : 'auto',
                 ...(isWarmerActive
                   ? {
                       borderColor: 'rgba(16, 185, 129, 0.55)',
@@ -1493,17 +1883,20 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               }}
               className={`group/node absolute rounded-xl border flex flex-col ${
                 node.kind === 'ai-local'
-                  ? 'bg-[#111114] border-emerald-400/25'
+                  ? 'border-emerald-400/25'
                   : node.kind === 'radar'
-                  ? 'bg-[#111114] border-white/[0.16]'
+                  ? 'border-white/[0.12]'
                   : isWarmerActive
-                  ? 'bg-[#111114] border-emerald-500/55'
+                  ? 'border-emerald-500/55'
                   : active
-                  ? 'bg-[#111114] border-white/[0.16]'
-                  : 'bg-[#111114] border-white/[0.08] hover:border-white/[0.14]'
+                  ? 'border-white/[0.14]'
+                  : 'border-white/[0.08] hover:border-white/[0.15]'
               }`}
             >
-              {/* SVG Perimeter Border Trace Overlay (Wave 2 & Wave 3 — non-blocking, pointer-events-none) */}
+              {/* Locked DOM Snow Cap — direct child of card, moves in exact same GPU frame (0ms lag!) */}
+              {snowEnabled && !colNode && <CardSnowCap nodeId={node.id} />}
+
+              {/* SVG Perimeter Border Trace Overlay */}
               {borderAnim && (
                 <svg
                   key={`border-${node.id}-${revealEpoch}`}
@@ -1555,10 +1948,10 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                 />
               ))}
 
-              {/* Inner animated content wrapper (GPU-only transform + opacity, synchronized with Wave 2/3) */}
+              {/* Inner animated content wrapper (GPU-only transform + opacity, synchronized with branch edges) */}
               <div
-                key={`content-${node.id}-${revealEpoch}`}
-                style={contentAnim ? { animation: contentAnim, willChange: 'transform, opacity' } : undefined}
+                key={expNode ? `content-${node.id}-${expNode.token}` : `content-${node.id}`}
+                style={branchContentStyle}
                 className="flex flex-col flex-1 min-h-0"
               >
               {/* Node Header */}
@@ -1640,9 +2033,24 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                     </span>
                   )}
                   {node.kind === 'radar' && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.07] border border-white/[0.14] font-mono-num text-[9px] text-zinc-200 tracking-wide">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
-                      {(node.countryFilter || 'KZ').toUpperCase()}
+                    <span
+                      title={
+                        radarOnline
+                          ? 'Радар заказов подключён и обновляется'
+                          : radarError || 'Нет связи со сканером заказов'
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-mono-num text-[9px] tracking-wide ${
+                        radarOnline
+                          ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-200'
+                          : 'bg-white/[0.05] border-white/[0.12] text-zinc-400'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          radarOnline ? 'bg-emerald-400' : 'bg-rose-400/80'
+                        }`}
+                      />
+                      {(node.countryFilter || 'KZ').toUpperCase()} · {radarOnline ? 'Онлайн' : 'Офлайн'}
                     </span>
                   )}
                   {hasChildren && (
@@ -1704,6 +2112,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                           countryFilter={node.countryFilter || 'KZ'}
                           orders={radarOrders}
                           sources={radarSources}
+                          backendOnline={radarOnline}
+                          lastUpdatedAt={radarLastUpdatedAt}
+                          backendError={radarError}
                           onOrdersUpdate={onRadarUpdate}
                           onSendOrderToAI={onSendOrderToAI}
                         />

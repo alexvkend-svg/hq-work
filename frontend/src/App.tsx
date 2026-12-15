@@ -30,6 +30,7 @@ import { ToastBar, ToastItem } from './components/ToastBar'
 import { UpdateBanner } from './components/UpdateBanner'
 import { BootSplash } from './components/BootSplash'
 import { OperatorPanel } from './components/OperatorPanel'
+import { TikTokStudioModal } from './components/TikTokStudioModal'
 import { DEMO_SCENARIO, Scenario } from './modules/lyric_studio/types/scenario'
 
 const DEFAULT_WARMER: WarmerState = {
@@ -268,6 +269,10 @@ export const App: React.FC = () => {
   const [mediaProgress, setMediaProgress] = useState<MediaProgress>(DEFAULT_MEDIA)
   const [radarOrders, setRadarOrders] = useState<RadarOrder[]>([])
   const [radarSources, setRadarSources] = useState<RadarSourceStatus[]>([])
+  const [radarOnline, setRadarOnline] = useState(false)
+  const [radarLastUpdatedAt, setRadarLastUpdatedAt] = useState<number | null>(null)
+  const [radarError, setRadarError] = useState<string | null>(null)
+  const [tiktokStudioOpen, setTiktokStudioOpen] = useState(false)
 
   const [muted, setMuted] = useState(sound.isMuted())
   const [snowEnabled, setSnowEnabled] = useState<boolean>(() => {
@@ -414,10 +419,11 @@ export const App: React.FC = () => {
     }
   }
 
-  const lyricStudioBranchOpen = nodes.some((n) => n.kind === 'lyric-workspace')
+  const lyricStudioBranchOpen = tiktokStudioOpen
 
   const hasHeavyPanelOpen = useMemo(
     () =>
+      tiktokStudioOpen ||
       ownerDetailOpen ||
       nodes.some(
         (n) =>
@@ -426,7 +432,7 @@ export const App: React.FC = () => {
           (n.kind === 'lyric' && n.expanded) ||
           n.kind === 'weekly-branch',
       ),
-    [ownerDetailOpen, nodes],
+    [tiktokStudioOpen, ownerDetailOpen, nodes],
   )
 
   const showToast = (text: string, duration = 2600) => {
@@ -594,12 +600,66 @@ export const App: React.FC = () => {
             setRadarOrders(incoming)
           }
           setRadarSources(msg.data.sources || [])
+          setRadarOnline(true)
+          setRadarError(null)
+          setRadarLastUpdatedAt(
+            msg.data.scanned_at ? Number(msg.data.scanned_at) * 1000 : Date.now(),
+          )
         }
       },
       (connected) => setEngineOnline(connected),
     )
     return disconnect
   }, [])
+
+  // Auto-run initial live radar connectivity & feed check on startup so Orders immediately show Онлайн
+  useEffect(() => {
+    let cancelled = false
+    const syncRadarOnBoot = async () => {
+      try {
+        const res = await apiRequest<{
+          online?: boolean
+          orders: RadarOrder[]
+          sources: RadarSourceStatus[]
+          scanned_at?: number
+        }>('/api/radar/orders')
+        if (cancelled) return
+        setRadarOnline(true)
+        setRadarError(null)
+        const tsMs = res.scanned_at ? res.scanned_at * 1000 : Date.now()
+        setRadarLastUpdatedAt(tsMs)
+        if (res.orders?.length) setRadarOrders(res.orders)
+        if (res.sources?.length) setRadarSources(res.sources)
+        if (!res.orders || res.orders.length === 0) {
+          const scanRes = await apiRequest<{
+            online?: boolean
+            orders: RadarOrder[]
+            sources: RadarSourceStatus[]
+            scanned_at?: number
+          }>('/api/radar/scan', {
+            method: 'POST',
+            body: JSON.stringify({ countries: ['KZ', 'RU', 'BY', 'GLOBAL'] }),
+          })
+          if (cancelled) return
+          setRadarOnline(true)
+          setRadarError(null)
+          setRadarLastUpdatedAt(scanRes.scanned_at ? scanRes.scanned_at * 1000 : Date.now())
+          if (scanRes.orders?.length) setRadarOrders(scanRes.orders)
+          if (scanRes.sources?.length) setRadarSources(scanRes.sources)
+        }
+      } catch (err) {
+        if (cancelled) return
+        setRadarOnline(false)
+        setRadarError(err instanceof Error ? err.message : 'Сканер заказов недоступен')
+      }
+    }
+    syncRadarOnBoot()
+    const timer = window.setInterval(syncRadarOnBoot, 180000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [engineOnline])
 
   useEffect(() => {
     if (!engineOnline) return
@@ -887,38 +947,15 @@ export const App: React.FC = () => {
     return [...shifted, branchNode]
   }
 
-  // Open or close iOS Lyric Studio as a native child branch node on the canvas
+  // Open or close TikTok Studio via root-level Portal modal (always visible on top of everything)
   const openLyricStudioBranch = () => {
-    const existing = nodes.find((n) => n.kind === 'lyric-workspace')
-    if (existing) {
-      setFocusRequest({ nodeId: existing.id, ts: Date.now() })
-      return
-    }
-    const parent = nodes.find((n) => n.kind === 'lyric')
-    const px = parent ? parent.x : -180
-    const py = parent ? parent.y : 185
-    const branchNode: WorkspaceNode = {
-      id: `lyric-ws-${Date.now()}`,
-      parentId: parent ? parent.id : 'root',
-      kind: 'lyric-workspace',
-      title: 'TikTok Studio',
-      subtitle: 'Lyrics · AI Carousels · 60fps',
-      x: Math.max(-180, Math.round(px)),
-      y: Math.round(py + 115),
-      width: 920,
-      height: 560,
-      expanded: true,
-    }
     sound.playExpand()
-    setNodes(placeBranchWithoutOverlap(branchNode, nodes))
-    setFocusRequest({ nodeId: branchNode.id, ts: Date.now() })
+    setTiktokStudioOpen(true)
   }
 
-  const closeLyricStudioBranch = (nodeId?: string) => {
-    const nextNodes = nodes.filter((n) =>
-      nodeId ? n.id !== nodeId : n.kind !== 'lyric-workspace',
-    )
-    setNodes(nextNodes)
+  const closeLyricStudioBranch = (_nodeId?: string) => {
+    setTiktokStudioOpen(false)
+    setNodes((prev) => prev.filter((n) => n.kind !== 'lyric-workspace'))
     setSidebarActive('canvas')
   }
 
@@ -1529,58 +1566,17 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
-              <div className="flex items-center gap-1.5 font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
-                <Sparkles className="w-3 h-3" />
-                <span>Живой ASCII-фон</span>
+            <div className="pt-2 border-t border-white/[0.08] space-y-1">
+              <div className="flex items-center justify-between font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3 h-3" />
+                  <span>Фон рабочего стола</span>
+                </span>
+                <span className="text-emerald-400/90">60 FPS</span>
               </div>
-              <div className="grid grid-cols-2 gap-1">
-                {(
-                  [
-                    ['mix', 'Микс (Автосмена)'],
-                    ['money', 'Капитал / Бабки'],
-                    ['space', 'Космос (Сатурн)'],
-                    ['mountains', 'Горный хребет'],
-                    ['city', 'Ночной мегаполис'],
-                    ['eye', 'Кибер-око'],
-                    ['dna', 'Спираль ДНК'],
-                    ['canyon', 'Шоссе в каньоне'],
-                    ['flow', 'Цифровой поток'],
-                    ['off', 'Выкл'],
-                  ] as [AsciiBackdropMode, string][]
-                ).map(([mId, mLabel]) => {
-                  const active = visualSettings.asciiMode === mId
-                  return (
-                    <button
-                      key={mId}
-                      type="button"
-                      onClick={() => {
-                        sound.play('toggleOn')
-                        updateVisualSettings({ asciiMode: mId })
-                      }}
-                      className={`py-1 px-1.5 rounded-lg text-[10px] font-medium border transition-colors truncate ${
-                        active
-                          ? 'bg-zinc-100 text-zinc-950 border-white/25'
-                          : 'bg-[#09090B] text-zinc-400 border-white/[0.07] hover:text-zinc-200'
-                      }`}
-                    >
-                      {mLabel}
-                    </button>
-                  )
-                })}
+              <div className="rounded-lg bg-[#07080B] border border-white/[0.07] px-2.5 py-2 text-[10.5px] text-zinc-400 leading-snug">
+                Спокойный матовый Obsidian (`#07080B`) с лёгкой точечной сеткой и мягкой виньеткой.
               </div>
-              <label className="flex items-center justify-between pt-1 text-[10.5px] text-zinc-400 cursor-pointer">
-                <span>Закрепить один фон</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(visualSettings.asciiPinned)}
-                  onChange={(e) => {
-                    sound.play(e.target.checked ? 'toggleOn' : 'toggleOff')
-                    updateVisualSettings({ asciiPinned: e.target.checked })
-                  }}
-                  className="accent-zinc-100"
-                />
-              </label>
             </div>
 
             <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
@@ -1756,9 +1752,15 @@ export const App: React.FC = () => {
           onMediaProgressUpdate={setMediaProgress}
           radarOrders={radarOrders}
           radarSources={radarSources}
-          onRadarUpdate={(o, s) => {
+          radarOnline={radarOnline || engineOnline}
+          radarLastUpdatedAt={radarLastUpdatedAt}
+          radarError={radarError}
+          onRadarUpdate={(o, s, scannedAt) => {
             setRadarOrders(o)
             setRadarSources(s)
+            setRadarOnline(true)
+            setRadarError(null)
+            setRadarLastUpdatedAt(scannedAt || Date.now())
           }}
           onSendOrderToAI={handleSendOrderToAI}
           onBranchAIReply={handleBranchAIReply}
@@ -1775,6 +1777,7 @@ export const App: React.FC = () => {
           onNotify={(txt) => showToast(txt)}
           asciiMode={visualSettings.asciiMode}
           asciiPinned={Boolean(visualSettings.asciiPinned)}
+          snowEnabled={snowEnabled}
           throttled={hasHeavyPanelOpen}
           userName={user.full_name}
           initialWeeklyReview={weeklyData}
@@ -1787,6 +1790,18 @@ export const App: React.FC = () => {
           localAiModelName={localAiModelName}
         />
       </main>
+
+      <TikTokStudioModal
+        open={tiktokStudioOpen}
+        scenario={lyricScenario}
+        onScenarioChange={handleLyricScenarioChange}
+        onRenderDone={(fname) => {
+          setLastLyricRender(fname)
+          showToast(`Рендер готов: ${fname}`)
+        }}
+        onClose={() => closeLyricStudioBranch()}
+        onNotify={(txt) => showToast(txt)}
+      />
 
       <CatMascotOverlay />
 
