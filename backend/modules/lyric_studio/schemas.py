@@ -92,6 +92,15 @@ class BackgroundMedia(BaseModel):
     opacity: float = 0.85
 
 
+class TelegramPushConfig(BaseModel):
+    enabled: bool = False
+    sender: str = "OBHOD SPACE"
+    message: str = "⚡ Собрано в OBHOD SPACE"
+    timeLabel: str = "сейчас"
+    triggerSec: float = 4.5
+    durationSec: float = 3.8
+
+
 class Scenario(BaseModel):
     aspectRatio: AspectRatio = "9:16"
     fps: int = 60
@@ -103,6 +112,26 @@ class Scenario(BaseModel):
     pushes: List[PushNotification] = Field(default_factory=list)
     promoSlot: PromoSlot = Field(default_factory=PromoSlot)
     backgroundMedia: BackgroundMedia = Field(default_factory=BackgroundMedia)
+    telegramPush: Optional[TelegramPushConfig] = None
+
+
+class MonthSlotConfig(BaseModel):
+    month: str
+    trackId: str = ""
+    audioUrl: str = ""
+    coverUrl: str = ""
+    title: str = "Track Title"
+    artist: str = "Artist"
+    startSec: float = 0.0
+
+
+class ViralRenderRequest(BaseModel):
+    mode: Literal["month", "shazam", "dnd"]
+    fps: int = 60
+    crf: int = 17
+    preset: str = "slow"
+    config: Dict[str, Any] = Field(default_factory=dict)
+    telegramPush: Optional[TelegramPushConfig] = None
 
 
 # --- API Request / Response Models ---

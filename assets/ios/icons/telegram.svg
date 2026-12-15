@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="tgGrad" x1="60" y1="0" x2="60" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2AABEE"/>
+      <stop offset="100%" stop-color="#229ED9"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" rx="27" fill="url(#tgGrad)"/>
+  <path d="M92.4 32.8L81.2 86.2C80.3 90.0 78.1 90.9 75.0 89.1L57.9 76.5L49.7 84.4C48.8 85.3 48.0 86.1 46.2 86.1L47.4 68.7L79.1 40.1C80.5 38.9 78.8 38.2 77.0 39.4L37.8 64.1L20.9 58.8C17.2 57.7 17.1 55.1 21.7 53.3L87.8 27.8C90.9 26.7 93.6 28.5 92.4 32.8Z" fill="#FFFFFF"/>
+</svg>

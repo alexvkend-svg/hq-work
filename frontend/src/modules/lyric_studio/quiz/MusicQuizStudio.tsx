@@ -64,8 +64,11 @@ import {
   saveTelegramHandle,
 } from './quizTypes'
 
+import { TelegramPushConfig } from '../viral/viralTypes'
+
 interface MusicQuizStudioProps {
   isActive?: boolean
+  telegramPush?: TelegramPushConfig
   onExportDone?: (filename: string) => void
 }
 
@@ -100,8 +103,11 @@ function pickSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } 
 
 export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
   isActive = true,
+  telegramPush,
   onExportDone,
 }) => {
+  const telegramPushRef = useRef<TelegramPushConfig | undefined>(telegramPush)
+  telegramPushRef.current = telegramPush
   const initialPersisted = useMemo(() => loadPersistedQuizState(), [])
 
   const [config, setConfig] = useState<QuizConfig>(
@@ -355,6 +361,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
             timeSec: timeRef.current,
             frequencyLevels: eqLevels,
             singleRoundIndex: previewModeRef.current === 'round' ? activeRoundIdxRef.current : null,
+            telegramPush: telegramPushRef.current,
           })
         }
       }
@@ -717,6 +724,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
         timeSec: 0,
         frequencyLevels: audioSession.getFrequencyLevels(18, 0),
         singleRoundIndex: null,
+        telegramPush: telegramPushRef.current,
       })
 
       setExportStatus(`Запись 1080×1920 + DSP (${totalSec.toFixed(1)}s)...`)
@@ -738,6 +746,7 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
             timeSec: clampedT,
             frequencyLevels: audioSession!.getFrequencyLevels(18, clampedT),
             singleRoundIndex: null,
+            telegramPush: telegramPushRef.current,
           })
 
           // Mirror live frame onto preview canvas so user watches the render happen in real time

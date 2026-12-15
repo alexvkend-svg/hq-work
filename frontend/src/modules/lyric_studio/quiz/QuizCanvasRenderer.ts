@@ -25,8 +25,106 @@ import {
   TRANSITION_DURATION_SEC,
 } from './quizTypes'
 
-const FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif"
+import {
+  appleSpring,
+  clamp01,
+  easeAppleSheet,
+  IOS_FONT_TEXT,
+  IOS_ICONS,
+} from '../../../utils/iosAssets'
+import { TelegramPushConfig } from '../viral/viralTypes'
+
+const FONT_STACK = "'SF Pro Display', 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Inter', system-ui, sans-serif"
 const MONO_STACK = "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace"
+
+let _tgIconImg: HTMLImageElement | null = null
+function getTelegramIconImage(): HTMLImageElement | null {
+  if (_tgIconImg) return _tgIconImg.complete && _tgIconImg.naturalWidth > 0 ? _tgIconImg : null
+  if (typeof Image === 'undefined') return null
+  const img = new Image()
+  img.crossOrigin = 'anonymous'
+  img.src = IOS_ICONS.telegram
+  _tgIconImg = img
+  return null
+}
+
+function drawCanvasTelegramPush(
+  ctx: CanvasRenderingContext2D,
+  push: TelegramPushConfig | undefined,
+  timeSec: number,
+): void {
+  if (!push || !push.enabled) return
+  const tIn = Math.max(0, push.triggerSec)
+  const tOut = tIn + Math.max(1, push.durationSec)
+  if (timeSec < tIn || timeSec > tOut + 0.38) return
+
+  let translateYPct = 0
+  let opacity = 1
+  if (timeSec < tIn + 0.45) {
+    const dt = timeSec - tIn
+    const sp = appleSpring(dt, 290, 22)
+    opacity = clamp01(dt / 0.14)
+    translateYPct = (1 - sp) * -135
+  } else if (timeSec > tOut) {
+    const p = easeAppleSheet((timeSec - tOut) / 0.35)
+    opacity = Math.max(0, 1 - p)
+    translateYPct = p * -135
+  }
+
+  const s = 3 // 1080x1920 = 3x logical 360x640
+  const x = 12 * s
+  const w = QUIZ_WIDTH - 24 * s
+  const h = 72 * s
+  const y = 52 * s + (translateYPct / 100) * (h + 60 * s)
+  const r = 22 * s
+
+  ctx.save()
+  ctx.globalAlpha = opacity
+  ctx.beginPath()
+  ctx.roundRect(x, y, w, h, r)
+  ctx.fillStyle = 'rgba(36, 36, 38, 0.88)'
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
+  ctx.shadowBlur = 40
+  ctx.shadowOffsetY = 18
+  ctx.fill()
+  ctx.shadowBlur = 0
+  ctx.shadowOffsetY = 0
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
+  ctx.lineWidth = 1.5
+  ctx.stroke()
+
+  // Telegram squircle icon
+  const ix = x + 14 * s
+  const iy = y + (h - 38 * s) / 2
+  const iw = 38 * s
+  const tgImg = getTelegramIconImage()
+  if (tgImg) {
+    ctx.drawImage(tgImg, ix, iy, iw, iw)
+  } else {
+    ctx.beginPath()
+    ctx.roundRect(ix, iy, iw, iw, 9 * s)
+    ctx.fillStyle = '#2AABEE'
+    ctx.fill()
+  }
+
+  const tx = ix + iw + 11 * s
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.font = `600 ${14 * s}px ${IOS_FONT_TEXT}`
+  ctx.fillStyle = '#FFFFFF'
+  ctx.fillText(push.sender || 'OBHOD SPACE', tx, y + 15 * s, w - 120 * s)
+
+  ctx.textAlign = 'right'
+  ctx.font = `400 ${12 * s}px ${IOS_FONT_TEXT}`
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)'
+  ctx.fillText(push.timeLabel || 'сейчас', x + w - 14 * s, y + 16 * s)
+
+  ctx.textAlign = 'left'
+  ctx.font = `400 ${13.5 * s}px ${IOS_FONT_TEXT}`
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
+  ctx.fillText(push.message || '⚡ Собрано в OBHOD SPACE', tx, y + 36 * s, w - 78 * s)
+  ctx.restore()
+}
 
 export interface QuizRenderState {
   config: QuizConfig
@@ -36,6 +134,8 @@ export interface QuizRenderState {
   frequencyLevels: number[]
   /** When previewing a single round, pass its index; otherwise null for full quiz */
   singleRoundIndex?: number | null
+  /** Optional Native iOS Telegram Push overlay */
+  telegramPush?: TelegramPushConfig
 }
 
 /**
@@ -1374,6 +1474,7 @@ export function renderQuizFrame(
 
   if (timeline.kind === 'outro') {
     drawOutroEndCard(ctx, timeline.outroLocalSec, rounds.length, config.telegramHandle, bgPalette)
+    drawCanvasTelegramPush(ctx, state.telegramPush, timeSec)
     ctx.restore()
     return
   }
@@ -1450,5 +1551,6 @@ export function renderQuizFrame(
     )
   }
 
+  drawCanvasTelegramPush(ctx, state.telegramPush, timeSec)
   ctx.restore()
 }

@@ -20,6 +20,8 @@ import {
 import { api, RenderStatus, SearchTrackItem, TrackLoadedResponse } from '../../modules/lyric_studio/api'
 import { ScenarioEditor } from '../../modules/lyric_studio/components/ScenarioEditor'
 import { MusicQuizStudio } from '../../modules/lyric_studio/quiz/MusicQuizStudio'
+import { ViralModesStudio } from '../../modules/lyric_studio/viral/ViralModesStudio'
+import { DEFAULT_TELEGRAM_PUSH, TelegramPushConfig, ViralModeId } from '../../modules/lyric_studio/viral/viralTypes'
 import { AICarouselsStudio } from '../../modules/ai_carousels/AICarouselsStudio'
 import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
 import { AspectRatio, LyricWord, Scenario } from '../../modules/lyric_studio/types/scenario'
@@ -35,7 +37,7 @@ const SPRING = { type: 'spring' as const, stiffness: 380, damping: 30, mass: 0.8
 
 type EditorTab = 'lyrics' | 'widgets' | 'pushes' | 'design'
 type TopStudioTab = 'lyric-studio' | 'ai-carousels'
-type StudioMode = 'lyric' | 'quiz'
+type StudioMode = 'lyric' | 'quiz' | ViralModeId
 
 interface LyricWorkspaceNodeCardProps {
   node: WorkspaceNode
@@ -78,6 +80,12 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
   const playerRef = useRef<PlayerRef | null>(null)
   const [topTab, setTopTab] = useState<TopStudioTab>('lyric-studio')
   const [studioMode, setStudioMode] = useState<StudioMode>('lyric')
+  const [lastViralMode, setLastViralMode] = useState<ViralModeId>('shazam')
+  const isViralMode = studioMode === 'month' || studioMode === 'shazam' || studioMode === 'dnd'
+  const telegramPush: TelegramPushConfig = scenario.telegramPush || DEFAULT_TELEGRAM_PUSH
+  const handleTelegramPushChange = (next: TelegramPushConfig) => {
+    onScenarioChange({ ...scenario, telegramPush: next })
+  }
   const [platform, setPlatform] = useState<'ytmusic' | 'soundcloud' | 'url'>('ytmusic')
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
@@ -266,6 +274,9 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
       } catch {
         // ignore
       }
+    }
+    if (nextMode === 'month' || nextMode === 'shazam' || nextMode === 'dnd') {
+      setLastViralMode(nextMode)
     }
     setStudioMode(nextMode)
   }
@@ -490,7 +501,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
             <div
               role="tablist"
               aria-label="Режим Lyric Studio"
-              className="inline-flex items-center rounded-lg bg-[#09090B]/80 border border-white/[0.08] p-0.5 gap-0.5"
+              className="inline-flex items-center flex-wrap rounded-lg bg-[#09090B]/80 border border-white/[0.08] p-0.5 gap-0.5"
             >
               <button
                 type="button"
@@ -522,6 +533,48 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
                 <Headphones className="w-2.5 h-2.5" />
                 <span>Угадай трек (Quiz)</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioMode === 'month'}
+                data-testid="studio-mode-month"
+                onClick={() => handleSwitchMode('month')}
+                className={`h-6 px-2.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-all ${
+                  studioMode === 'month'
+                    ? 'bg-white/[0.14] text-white shadow-sm'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <span>🗓 Месяц = Трек</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioMode === 'shazam'}
+                data-testid="studio-mode-shazam"
+                onClick={() => handleSwitchMode('shazam')}
+                className={`h-6 px-2.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-all ${
+                  studioMode === 'shazam'
+                    ? 'bg-[#0088FF]/25 text-sky-200 border border-[#0088FF]/35'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <span>🔍 Shazam POV</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioMode === 'dnd'}
+                data-testid="studio-mode-dnd"
+                onClick={() => handleSwitchMode('dnd')}
+                className={`h-6 px-2.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-all ${
+                  studioMode === 'dnd'
+                    ? 'bg-[#5E5CE6]/25 text-indigo-200 border border-[#5E5CE6]/35'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <span>🌙 Не беспокоить</span>
+              </button>
             </div>
           )}
         </div>
@@ -543,6 +596,15 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
               <span>1080×1920</span>
               <span className="text-zinc-600">•</span>
               <span>Web Audio DSP</span>
+            </span>
+          )}
+          {topTab === 'lyric-studio' && isViralMode && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] font-mono-num text-[9.5px] text-zinc-400">
+              <span>iOS 9:16</span>
+              <span className="text-zinc-600">•</span>
+              <span>1080×1920</span>
+              <span className="text-zinc-600">•</span>
+              <span>60fps</span>
             </span>
           )}
           <button
@@ -574,6 +636,26 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
         <MusicQuizStudio
           isActive={topTab === 'lyric-studio' && studioMode === 'quiz'}
           onExportDone={onRenderDone}
+          telegramPush={telegramPush}
+        />
+      </div>
+
+      {/* Keep ViralModesStudio mounted across tab switches so Month / Shazam / DND state NEVER resets */}
+      <div
+        className={
+          topTab === 'lyric-studio' && isViralMode
+            ? 'flex-1 min-h-0 flex overflow-hidden'
+            : 'hidden'
+        }
+        aria-hidden={topTab !== 'lyric-studio' || !isViralMode}
+      >
+        <ViralModesStudio
+          mode={isViralMode ? studioMode : lastViralMode}
+          isActive={topTab === 'lyric-studio' && isViralMode}
+          telegramPush={telegramPush}
+          onTelegramPushChange={handleTelegramPushChange}
+          onRenderDone={onRenderDone}
+          onNotify={onNotify}
         />
       </div>
 

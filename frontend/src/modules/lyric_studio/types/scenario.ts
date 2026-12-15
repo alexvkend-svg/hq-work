@@ -1,3 +1,5 @@
+import { DEFAULT_TELEGRAM_PUSH, TelegramPushConfig } from '../viral/viralTypes';
+
 export type WidgetType =
   | 'breathing'
   | 'heartbeat'
@@ -110,6 +112,7 @@ export type Scenario = {
   pushes: PushNotification[];
   promoSlot: PromoSlot;
   backgroundMedia: BackgroundMedia;
+  telegramPush?: TelegramPushConfig;
 };
 
 export const DEMO_SCENARIO: Scenario = {
@@ -192,4 +195,5 @@ export const DEMO_SCENARIO: Scenario = {
     type: 'none',
     opacity: 0.85,
   },
+  telegramPush: { ...DEFAULT_TELEGRAM_PUSH },
 };

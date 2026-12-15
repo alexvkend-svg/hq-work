@@ -1,9 +1,12 @@
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Set
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import httpx
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.auth import router as auth_router, set_auth_broadcaster
@@ -31,8 +34,47 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+IOS_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "ios"
+(IOS_ASSETS_DIR / "fonts").mkdir(parents=True, exist_ok=True)
+(IOS_ASSETS_DIR / "icons").mkdir(parents=True, exist_ok=True)
+(IOS_ASSETS_DIR / "emojis").mkdir(parents=True, exist_ok=True)
+
 app.mount("/media", StaticFiles(directory=str(LYRIC_STORAGE_DIR)), name="lyric-media")
 app.mount("/carousel-slides", StaticFiles(directory=str(CAROUSEL_SLIDES_DIR)), name="carousel-slides")
+app.mount("/ios-assets", StaticFiles(directory=str(IOS_ASSETS_DIR)), name="ios-assets")
+
+
+@app.get("/api/ios-assets/emoji/{hex_code}.png")
+async def get_apple_emoji_png(hex_code: str) -> FileResponse:
+    clean = re.sub(r"[^0-9a-f\-]", "", hex_code.lower()).strip("-")
+    if not clean or len(clean) > 48:
+        raise HTTPException(status_code=400, detail="Invalid emoji code")
+    emojis_dir = IOS_ASSETS_DIR / "emojis"
+    candidates = [clean]
+    if "-fe0f" in clean:
+        candidates.append(clean.replace("-fe0f", ""))
+    else:
+        candidates.append(f"{clean}-fe0f")
+
+    for cand in candidates:
+        local = emojis_dir / f"{cand}.png"
+        if local.exists() and local.stat().st_size > 100:
+            return FileResponse(str(local), media_type="image/png", headers={"Cache-Control": "public, max-age=31536000"})
+
+    # On-demand fetch & local cache from emoji-datasource-apple@15.1.2
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        for cand in candidates:
+            url = f"https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64/{cand}.png"
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200 and len(resp.content) > 100:
+                    dest = emojis_dir / f"{clean}.png"
+                    dest.write_bytes(resp.content)
+                    return FileResponse(str(dest), media_type="image/png", headers={"Cache-Control": "public, max-age=31536000"})
+            except Exception:
+                continue
+
+    raise HTTPException(status_code=404, detail="Apple emoji PNG not found")
 
 app.include_router(auth_router)
 app.include_router(carousels_router)

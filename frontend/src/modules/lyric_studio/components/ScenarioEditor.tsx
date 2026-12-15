@@ -1,6 +1,8 @@
 ﻿import React, { useEffect, useState } from 'react';
 import { Bell, Code2, Layers, Palette, Plus, Trash2, Type, Upload } from 'lucide-react';
 import { ALL_WIDGET_TYPES, Scenario, WidgetType } from '../types/scenario';
+import { DEFAULT_TELEGRAM_PUSH } from '../viral/viralTypes';
+import { TelegramPushEditor } from '../viral/TelegramPushBanner';
 import { api } from '../api';
 
 interface ScenarioEditorProps {
@@ -341,6 +343,10 @@ export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({
         {/* PUSHES TAB */}
         {tab === 'pushes' && (
           <div className="space-y-2.5">
+            <TelegramPushEditor
+              value={scenario.telegramPush || DEFAULT_TELEGRAM_PUSH}
+              onChange={(nextTg) => onChange({ ...scenario, telegramPush: nextTg })}
+            />
             <div className="flex justify-between items-center">
               <span className="text-xs text-slate-400">Вылетающие сверху iOS-уведомления</span>
               <button
@@ -549,6 +555,12 @@ export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Native iOS Telegram Push Overlay */}
+            <TelegramPushEditor
+              value={scenario.telegramPush || DEFAULT_TELEGRAM_PUSH}
+              onChange={(nextTg) => onChange({ ...scenario, telegramPush: nextTg })}
+            />
 
             {/* Promo Slot */}
             <div className="rounded-xl bg-slate-950/70 border border-white/10 p-3 space-y-2.5">

@@ -7,6 +7,7 @@ import { MiniPlayer } from './components/MiniPlayer'
 import { PushNotificationOverlay } from './components/PushNotification'
 import { StatusBarIsland } from './components/StatusBarIsland'
 import { WidgetHost } from './widgets/WidgetHost'
+import { NativeTelegramPushBanner } from '../viral/TelegramPushBanner'
 
 export const LyricDashboard: React.FC<Scenario> = (scenario) => {
   const frame = useCurrentFrame()
@@ -55,6 +56,13 @@ export const LyricDashboard: React.FC<Scenario> = (scenario) => {
       ) : null}
 
       <PushNotificationOverlay pushes={pushes} accent={theme.accent} />
+      {scenario.telegramPush?.enabled && (
+        <NativeTelegramPushBanner
+          push={scenario.telegramPush}
+          timeSec={t}
+          scale={isHorizontal ? 2 : 3}
+        />
+      )}
 
       {/* Strict Dense Apple Grid: 28px (16:9) / 24px (9:16), 16px gap, ZERO empty black voids */}
       {isHorizontal ? (

@@ -32,6 +32,7 @@ from modules.lyric_studio.schemas import (
     SearchTrackItem,
     SearchTrackRequest,
     TrackLoadedResponse,
+    ViralRenderRequest,
 )
 from modules.lyric_studio.services.align_service import align_clip_lyrics
 from modules.lyric_studio.services.audio_service import (
@@ -53,6 +54,10 @@ from modules.lyric_studio.services.quiz_service import (
     transcode_blob_to_mp4,
 )
 from modules.lyric_studio.services.render_service import get_render_status, start_render_job
+from modules.lyric_studio.services.viral_render_service import (
+    get_viral_render_status,
+    start_viral_render_job,
+)
 
 router = APIRouter(prefix="/api/lyric", tags=["lyric-studio"])
 quiz_router = APIRouter(prefix="/api/music-quiz", tags=["music-quiz"])
@@ -329,6 +334,19 @@ def api_render_status(job_id: str) -> RenderStatus:
     st = get_render_status(job_id)
     if not st:
         raise HTTPException(status_code=404, detail="Render job not found")
+    return st
+
+
+@router.post("/viral/render", response_model=RenderStatus)
+def api_start_viral_render(req: ViralRenderRequest) -> RenderStatus:
+    return start_viral_render_job(req)
+
+
+@router.get("/viral/status/{job_id}", response_model=RenderStatus)
+def api_viral_render_status(job_id: str) -> RenderStatus:
+    st = get_viral_render_status(job_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Viral render job not found")
     return st
 
 
