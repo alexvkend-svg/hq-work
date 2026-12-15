@@ -66,13 +66,14 @@ async def _fetch_live_gifts() -> List[Dict[str, Any]]:
         if not name:
             continue
         short_name = str(c.get("short_name") or name.lower().replace(" ", "")).strip()
-        photo_url = str(c.get("photo_url") or "").strip()
+        portal_photo = str(c.get("photo_url") or "").strip()
         tg_id = id_by_name.get(name.lower(), "")
-        if not photo_url:
-            if tg_id:
-                photo_url = f"https://cdn.changes.tg/gifts/originals/{tg_id}/Original.png"
-            else:
-                photo_url = f"https://nft.fragment.com/gift/{short_name}-1.medium.jpg"
+        if tg_id:
+            photo_url = f"https://cdn.changes.tg/gifts/originals/{tg_id}/Original.png"
+        elif portal_photo:
+            photo_url = portal_photo
+        else:
+            photo_url = f"https://nft.fragment.com/gift/{short_name}-1.medium.jpg"
 
         items.append(
             {

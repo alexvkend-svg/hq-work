@@ -499,10 +499,10 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({
         </div>
       )}
 
-      {/* Adaptive 2x3+ Gifts Grid */}
+      {/* Adaptive 2x3+ Telegram-Style Gifts Grid */}
       <div
         onWheel={(e) => e.stopPropagation()}
-        className="nowheel flex-1 min-h-0 overflow-y-auto grid grid-cols-[repeat(auto-fill,minmax(155px,1fr))] gap-1.5 pr-1 content-start"
+        className="nowheel flex-1 min-h-0 overflow-y-auto grid grid-cols-[repeat(auto-fill,minmax(145px,1fr))] gap-1.5 pr-1 content-start"
       >
         {filteredAndSorted.length === 0 ? (
           <div className="col-span-full text-[11px] text-zinc-600 text-center py-6 font-mono-num">
@@ -511,44 +511,33 @@ export const GiftsNodeCard: React.FC<GiftsNodeCardProps> = ({
         ) : (
           filteredAndSorted.map((g) => {
             const tint = getFallbackTint(g.name)
-            const fiatPrice = formatConverted(g.floor_price, currency, rates)
             return (
               <button
                 key={g.id}
                 type="button"
                 onClick={() => openGiftDetails(g)}
-                className="text-left bg-[#09090B] hover:bg-[#16161B] border border-white/[0.08] hover:border-white/20 rounded-xl p-2 flex items-center gap-2 transition-colors"
+                style={{
+                  background: `radial-gradient(circle at 50% 35%, ${hexToRgba(tint, 0.36)} 0%, rgba(12, 12, 15, 0.96) 90%)`,
+                }}
+                className="text-center border border-white/[0.1] hover:border-white/25 rounded-xl px-2 py-2.5 flex flex-col items-center justify-center gap-1 transition-all hover:brightness-110"
               >
-                <div
-                  className="w-11 h-11 rounded-lg border border-white/10 overflow-hidden flex items-center justify-center shrink-0"
-                  style={{
-                    background: `radial-gradient(circle at 50% 45%, ${hexToRgba(tint, 0.45)} 0%, #111114 95%)`,
-                  }}
-                >
+                <div className="w-14 h-14 flex items-center justify-center shrink-0">
                   {g.photo_url ? (
                     <img
                       src={g.photo_url}
                       alt={g.name}
                       loading="lazy"
-                      className="w-full h-full object-contain p-0.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.6)]"
+                      className="w-full h-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.65)]"
                     />
                   ) : (
-                    <Gift className="w-4 h-4 text-zinc-400" />
+                    <Gift className="w-6 h-6 text-zinc-400" />
                   )}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-medium text-zinc-100 truncate">{g.name}</div>
-                  <div className="font-mono-num text-[9.5px] text-zinc-300 truncate">
-                    {g.floor_price} TON
-                  </div>
-                  {fiatPrice && (
-                    <div className="font-mono-num text-[9px] text-emerald-400/85 truncate">
-                      {fiatPrice}
-                    </div>
-                  )}
-                  <div className="font-mono-num text-[8.5px] text-zinc-600 truncate">
-                    {g.sales_24h_count} прод./24ч
-                  </div>
+                <div className="w-full text-[11px] font-medium text-zinc-100 truncate mt-0.5">
+                  {g.name}
+                </div>
+                <div className="font-mono-num text-[10px] text-zinc-300/90">
+                  {g.floor_price} TON
                 </div>
               </button>
             )
