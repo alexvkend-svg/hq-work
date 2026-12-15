@@ -14,6 +14,7 @@ export type NodeKind =
   | 'ai'
   | 'ai-local'
   | 'markets'
+  | 'gifts'
   | 'media'
   | 'vault'
   | 'launcher'

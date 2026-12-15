@@ -78,6 +78,7 @@ const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
   ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
   'ai-local': { title: 'ИИ Локал', subtitle: 'llama-server · Local' },
   markets: { title: 'Markets & Converter', subtitle: 'Fiat · Crypto Live' },
+  gifts: { title: 'TG NFT Подарки', subtitle: 'Рынок · Floor · Редкость' },
   media: { title: 'Media Downloader', subtitle: 'TikTok No-WM · YT' },
   vault: { title: 'Буфер и Сниппеты', subtitle: 'Буфер + Шаблоны' },
   browser: { title: 'Тёмный браузер', subtitle: 'Webview · Dark Mode' },
@@ -216,6 +217,23 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
         migrated.push({ ...regional })
       }
     }
+  }
+
+  if (
+    migrated.some((n) => n.id === 'branch-tools') &&
+    !migrated.some((n) => n.kind === 'gifts')
+  ) {
+    const toolsBranch = migrated.find((n) => n.id === 'branch-tools')
+    migrated.push({
+      id: 'gifts-main',
+      parentId: 'branch-tools',
+      kind: 'gifts',
+      title: 'TG NFT Подарки',
+      subtitle: 'Рынок · Floor · Редкость',
+      x: (toolsBranch?.x ?? 830) + 265,
+      y: (toolsBranch?.y ?? 479) + 129,
+      expanded: false,
+    })
   }
 
   return deduplicateWorkspaceNodes(migrated)
@@ -1131,7 +1149,7 @@ export const App: React.FC = () => {
     }
 
     const regionOrder: Record<string, number> = { KZ: 0, RU: 1, BY: 2, GLOBAL: 3 }
-    const toolOrder: Record<string, number> = { ai: 0, markets: 1, 'ai-local': 2 }
+    const toolOrder: Record<string, number> = { ai: 0, markets: 1, 'ai-local': 2, gifts: 3 }
 
     const getOrderedChildren = (br: WorkspaceNode): WorkspaceNode[] => {
       const list = updated.filter((c) => c.parentId === br.id)
@@ -1691,6 +1709,7 @@ export const App: React.FC = () => {
                 ['warmer', 'TikTok Warmer Pro', -230, 60],
                 ['media', 'Media Downloader', -230, 185],
                 ['markets', 'Markets & Converter', 1030, 440],
+                ['gifts', 'TG NFT Подарки', 1030, 560],
                 ['vault', 'Буфер и Сниппеты', 420, 480],
                 ['browser', 'Тёмный браузер', 380, 420],
                 ['launcher', 'Workspace Launcher', 420, 40],

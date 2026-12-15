@@ -182,6 +182,16 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         y: 522,
         expanded: false,
       },
+      {
+        id: 'gifts-main',
+        parentId: 'branch-tools',
+        kind: 'gifts',
+        title: 'TG NFT Подарки',
+        subtitle: 'Рынок · Floor · Редкость',
+        x: 1095,
+        y: 608,
+        expanded: false,
+      },
     )
   }
 

@@ -26,6 +26,7 @@ import {
   CalendarRange,
   Settings,
   Cpu,
+  Gift,
 } from 'lucide-react'
 import {
   MediaProgress,
@@ -47,6 +48,7 @@ import { LyricWorkspaceNodeCard } from './nodes/LyricWorkspaceNodeCard'
 import { AIWorkspaceNodeCard } from './nodes/AIWorkspaceNodeCard'
 import { LocalAINodeCard } from './nodes/LocalAINodeCard'
 import { MarketsNodeCard } from './nodes/MarketsNodeCard'
+import { GiftsNodeCard } from './nodes/GiftsNodeCard'
 import { MediaNodeCard } from './nodes/MediaNodeCard'
 import { VaultNodeCard } from './nodes/VaultNodeCard'
 import { LauncherNodeCard } from './nodes/LauncherNodeCard'
@@ -126,6 +128,7 @@ const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
   ai: <Sparkles className="w-3.5 h-3.5 text-zinc-200" />,
   'ai-local': <Cpu className="w-3.5 h-3.5 text-emerald-300" />,
   markets: <TrendingUp className="w-3.5 h-3.5 text-zinc-300" />,
+  gifts: <Gift className="w-3.5 h-3.5 text-zinc-300" />,
   media: <Download className="w-3.5 h-3.5 text-zinc-300" />,
   vault: <ClipboardList className="w-3.5 h-3.5 text-zinc-300" />,
   launcher: <Rocket className="w-3.5 h-3.5 text-zinc-300" />,
@@ -175,6 +178,7 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.kind === 'radar') return 330
   if (node.kind === 'lyric') return 215
   if (node.kind === 'markets') return 370
+  if (node.kind === 'gifts') return 390
   if (node.kind === 'warmer') return 340
   return 300
 }
@@ -1764,6 +1768,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                       {node.kind === 'markets' && (
                         <MarketsNodeCard node={node} onDelete={deleteNode} />
                       )}
+                      {node.kind === 'gifts' && (
+                        <GiftsNodeCard node={node} onDelete={deleteNode} />
+                      )}
                       {node.kind === 'media' && (
                         <MediaNodeCard
                           node={node}
@@ -2033,6 +2040,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
               ['warmer', 'TikTok Warmer Pro'],
               ['media', 'Media Downloader'],
               ['markets', 'Markets & Converter'],
+              ['gifts', 'TG NFT Подарки'],
               ['vault', 'Буфер и Сниппеты'],
               ['browser', 'Тёмный браузер'],
               ['launcher', 'Workspace Launcher'],

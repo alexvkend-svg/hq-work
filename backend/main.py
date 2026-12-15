@@ -17,6 +17,7 @@ from modules.launcher import router as launcher_router
 from modules.lyric_studio.config import STORAGE_DIR as LYRIC_STORAGE_DIR
 from modules.lyric_studio.router import quiz_router as music_quiz_router, router as lyric_router
 from modules.markets import router as markets_router
+from modules.gifts import router as gifts_router
 from modules.media_downloader import media_service, router as media_router
 from modules.radar import radar_service, router as radar_router
 from modules.tiktok_warmer import router as warmer_router, warmer_service
@@ -83,6 +84,7 @@ app.include_router(radar_router)
 app.include_router(warmer_router)
 app.include_router(ai_router)
 app.include_router(markets_router)
+app.include_router(gifts_router)
 app.include_router(launcher_router)
 app.include_router(media_router)
 app.include_router(vault_router)
