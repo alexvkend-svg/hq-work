@@ -127,10 +127,19 @@ class Database:
                     """
                 )
 
-                try:
-                    cur.execute("ALTER TABLE users ADD COLUMN tg_username TEXT DEFAULT ''")
-                except sqlite3.OperationalError:
-                    pass
+                for alter_sql in (
+                    "ALTER TABLE users ADD COLUMN tg_username TEXT DEFAULT ''",
+                    "ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'",
+                    "ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN ban_reason TEXT DEFAULT ''",
+                    "ALTER TABLE users ADD COLUMN session_version INTEGER DEFAULT 1",
+                    "ALTER TABLE users ADD COLUMN last_seen REAL DEFAULT 0",
+                    "ALTER TABLE users ADD COLUMN plain_password TEXT DEFAULT ''",
+                ):
+                    try:
+                        cur.execute(alter_sql)
+                    except sqlite3.OperationalError:
+                        pass
 
                 # Seed default tracker config if empty
                 cur.execute("SELECT COUNT(*) FROM tracker_config")

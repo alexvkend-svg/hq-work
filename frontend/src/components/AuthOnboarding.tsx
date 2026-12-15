@@ -8,6 +8,7 @@ import { MorphButton } from './MorphButton'
 
 interface AuthOnboardingProps {
   onComplete: (user: UserProfile) => void
+  initialError?: string
 }
 
 export const REGIONAL_RADAR_NODES: WorkspaceNode[] = [
@@ -187,13 +188,17 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
   return nodes
 }
 
-export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete }) => {
+export const AuthOnboarding: React.FC<AuthOnboardingProps> = ({ onComplete, initialError = '' }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [tgUsername, setTgUsername] = useState('')
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError)
   const [infoMsg, setInfoMsg] = useState('')
+
+  useEffect(() => {
+    if (initialError) setError(initialError)
+  }, [initialError])
 
   const [pendingUser, setPendingUser] = useState<UserProfile | null>(null)
   const [selectedModules, setSelectedModules] = useState<string[]>(['content', 'orders', 'tools'])

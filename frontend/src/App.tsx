@@ -340,6 +340,10 @@ export const App: React.FC = () => {
   const [appVersion, setAppVersion] = useState<string>(() =>
     typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '1.01',
   )
+  const [logoutReason, setLogoutReason] = useState('')
+  const [ownerDetailOpen, setOwnerDetailOpen] = useState(false)
+  const userRef = useRef<UserProfile | null>(null)
+  userRef.current = user
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const saveBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -427,16 +431,110 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const savedId = localStorage.getItem('hq_user_id')
+    const savedToken = localStorage.getItem('hq_session_token') || ''
     if (savedId) {
-      apiRequest<{ ok: boolean; user: UserProfile }>(`/api/auth/user/${savedId}`)
-        .then((res) => hydrateUserWorkspace(res.user))
-        .catch(() => localStorage.removeItem('hq_user_id'))
+      const qs = savedToken ? `?session_token=${encodeURIComponent(savedToken)}` : ''
+      apiRequest<{ ok: boolean; user: UserProfile }>(`/api/auth/user/${savedId}${qs}`)
+        .then((res) => {
+          if (res.user?.session_token) {
+            localStorage.setItem('hq_session_token', res.user.session_token)
+          }
+          hydrateUserWorkspace(res.user)
+        })
+        .catch((err) => {
+          localStorage.removeItem('hq_user_id')
+          localStorage.removeItem('hq_session_token')
+          if (err?.message) setLogoutReason(err.message)
+        })
     }
   }, [])
+
+  // Periodic session heartbeat (updates online status & enforces Force Logout / Ban)
+  useEffect(() => {
+    if (!user?.id) return
+    let active = true
+    const doPing = async () => {
+      try {
+        const sessionToken = localStorage.getItem('hq_session_token') || user.session_token || ''
+        const res = await apiRequest<{ ok: boolean; user: UserProfile }>('/api/auth/ping', {
+          method: 'POST',
+          body: JSON.stringify({ user_id: user.id, session_token: sessionToken }),
+        })
+        if (!active) return
+        if (res?.user) {
+          if (res.user.session_token) {
+            localStorage.setItem('hq_session_token', res.user.session_token)
+          }
+          setUser((prev) =>
+            prev && prev.id === res.user.id
+              ? {
+                  ...prev,
+                  tier: res.user.tier,
+                  role: res.user.role,
+                  is_operator: res.user.is_operator,
+                  is_banned: res.user.is_banned,
+                  ban_reason: res.user.ban_reason,
+                  session_token: res.user.session_token,
+                }
+              : prev,
+          )
+        }
+      } catch (err: any) {
+        if (!active) return
+        const msg = String(err?.message || '')
+        // Only force logout on explicit auth/ban/session revocation (ignore transient offline)
+        if (
+          msg.includes('заблокирован') ||
+          msg.includes('завершена') ||
+          msg.includes('отозвана') ||
+          msg.includes('удалён') ||
+          msg.includes('401') ||
+          msg.includes('403')
+        ) {
+          localStorage.removeItem('hq_user_id')
+          localStorage.removeItem('hq_session_token')
+          setLogoutReason(msg || 'Сессия завершена')
+          setUser(null)
+        }
+      }
+    }
+    doPing()
+    const timer = window.setInterval(doPing, 8000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [user?.id])
 
   useEffect(() => {
     const disconnect = connectEngineWS(
       (msg) => {
+        if (msg.type === 'auth:force_logout') {
+          const curr = userRef.current
+          if (
+            curr &&
+            (msg.data?.user_id === curr.id ||
+              (msg.data?.tg_username && msg.data.tg_username === curr.tg_username))
+          ) {
+            localStorage.removeItem('hq_user_id')
+            localStorage.removeItem('hq_session_token')
+            setLogoutReason(msg.data?.reason || 'Сессия завершена владельцем')
+            setUser(null)
+          }
+        }
+        if (msg.type === 'auth:account_reset') {
+          const curr = userRef.current
+          if (curr && msg.data?.user_id === curr.id) {
+            try {
+              localStorage.removeItem(`hq_workspace_v2_${curr.id}`)
+            } catch {
+              // ignore
+            }
+            setNodes(buildDefaultNodes(STARTER_BRANCHES))
+            setEdges([])
+            showToast('Владелец сбросил настройки и статистику аккаунта', 4000)
+          }
+        }
         if (msg.type === 'warmer:state') setWarmerState(msg.data)
         if (msg.type === 'media:progress') {
           setMediaProgress(msg.data)
@@ -1163,6 +1261,10 @@ export const App: React.FC = () => {
 
   const handleAuthComplete = (u: UserProfile) => {
     localStorage.setItem('hq_user_id', u.id)
+    if (u.session_token) {
+      localStorage.setItem('hq_session_token', u.session_token)
+    }
+    setLogoutReason('')
     hydrateUserWorkspace(u)
   }
 
@@ -1170,7 +1272,7 @@ export const App: React.FC = () => {
     return (
       <>
         {!bootDone && <BootSplash onReady={() => setBootDone(true)} />}
-        <AuthOnboarding onComplete={handleAuthComplete} />
+        <AuthOnboarding onComplete={handleAuthComplete} initialError={logoutReason} />
       </>
     )
   }
@@ -1282,6 +1384,8 @@ export const App: React.FC = () => {
             type="button"
             onClick={() => {
               localStorage.removeItem('hq_user_id')
+              localStorage.removeItem('hq_session_token')
+              setLogoutReason('')
               setUser(null)
             }}
             title="Сменить аккаунт"
@@ -1297,6 +1401,7 @@ export const App: React.FC = () => {
         <OperatorPanel
           operatorUsername={user.tg_username || user.email}
           onNotify={(msg) => showToast(msg)}
+          onDetailOpenChange={setOwnerDetailOpen}
         />
       )}
 

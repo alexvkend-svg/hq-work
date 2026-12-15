@@ -1,4 +1,4 @@
-export type Tier = 'trial' | 'pro' | 'team'
+export type Tier = 'trial' | 'pro' | 'team' | 'free' | 'banned' | 'revoked'
 
 export type AIModelPreset = 'gemini' | 'gpt4o' | 'deepseek' | 'claude'
 
@@ -79,7 +79,12 @@ export interface UserProfile {
   full_name: string
   license_key: string
   tier: Tier
+  role?: 'op' | 'user'
   is_operator?: boolean
+  is_banned?: boolean
+  ban_reason?: string
+  online?: boolean
+  session_token?: string
   onboarding_done: boolean
   workspace: {
     nodes?: WorkspaceNode[]

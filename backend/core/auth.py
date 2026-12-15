@@ -2,10 +2,12 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import string
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -14,6 +16,21 @@ from pydantic import BaseModel
 from core.database import db
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+_broadcaster: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None
+
+
+def set_auth_broadcaster(fn: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+    global _broadcaster
+    _broadcaster = fn
+
+
+async def _broadcast_event(event_type: str, data: Dict[str, Any]) -> None:
+    if _broadcaster:
+        try:
+            await _broadcaster({"type": event_type, "data": data})
+        except Exception:
+            pass
 
 
 class AuthRegisterRequest(BaseModel):
@@ -44,6 +61,17 @@ def normalize_tg_username(raw: str) -> str:
 
 
 def is_operator_username(raw: str) -> bool:
+    uname = normalize_tg_username(raw)
+    if uname in OPERATOR_USERNAMES:
+        return True
+    row = db.fetchone(
+        "SELECT role FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
+        (uname, uname),
+    )
+    return bool(row and (row.get("role") or "").lower() == "op")
+
+
+def is_root_owner(raw: str) -> bool:
     return normalize_tg_username(raw) in OPERATOR_USERNAMES
 
 
@@ -54,6 +82,40 @@ class RevokeSubRequest(BaseModel):
 
 class ForgotPasswordRequest(BaseModel):
     tg_username: str
+
+
+class SessionPingRequest(BaseModel):
+    user_id: str
+    session_token: Optional[str] = ""
+
+
+class OperatorResetPasswordRequest(BaseModel):
+    operator: str
+    user_id: Optional[str] = ""
+    tg_username: Optional[str] = ""
+    new_password: Optional[str] = ""
+
+
+class OperatorSetPlanRequest(BaseModel):
+    operator: str
+    user_id: Optional[str] = ""
+    tg_username: Optional[str] = ""
+    tier: Optional[str] = None
+    role: Optional[str] = None
+
+
+class OperatorTargetRequest(BaseModel):
+    operator: str
+    user_id: Optional[str] = ""
+    tg_username: Optional[str] = ""
+
+
+class OperatorBanRequest(BaseModel):
+    operator: str
+    user_id: Optional[str] = ""
+    tg_username: Optional[str] = ""
+    banned: bool
+    reason: Optional[str] = ""
 
 
 def _read_tg_bot_token() -> str:
@@ -101,6 +163,12 @@ def _hash_password(password: str) -> str:
     return hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
 
 
+def _generate_password(length: int = 10) -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+    raw = "".join(secrets.choice(alphabet) for _ in range(length))
+    return f"obh-{raw[:4]}-{raw[4:8]}"
+
+
 def parse_license_tier(key: str) -> str:
     clean = (key or "").strip().upper()
     if re.match(r"^HQW-TEAM-[A-Z0-9]{4}-[A-Z0-9]{4}$", clean):
@@ -112,49 +180,61 @@ def parse_license_tier(key: str) -> str:
     return "trial"
 
 
-async def _try_supabase_auth(action: str, email: str, password: str) -> Optional[Dict[str, Any]]:
-    supa_url = os.environ.get("SUPABASE_URL") or os.environ.get("VITE_SUPABASE_URL")
-    supa_key = os.environ.get("SUPABASE_ANON_KEY") or os.environ.get("VITE_SUPABASE_ANON_KEY")
-    if not supa_url or not supa_key:
-        return None
-    endpoint = (
-        f"{supa_url.rstrip('/')}/auth/v1/signup"
-        if action == "register"
-        else f"{supa_url.rstrip('/')}/auth/v1/token?grant_type=password"
-    )
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            resp = await client.post(
-                endpoint,
-                headers={"apikey": supa_key, "Content-Type": "application/json"},
-                json={"email": email, "password": password},
-            )
-            if resp.status_code in (200, 201):
-                return resp.json()
-    except Exception:
-        return None
-    return None
+def _make_session_token(row: Dict[str, Any]) -> str:
+    ver = int(row.get("session_version") or 1)
+    return f"{row['id']}:v{ver}"
 
 
-def _serialize_user(row: Dict[str, Any]) -> Dict[str, Any]:
+def _serialize_user(row: Dict[str, Any], include_admin_fields: bool = False) -> Dict[str, Any]:
     workspace = {}
     try:
         workspace = json.loads(row.get("workspace_json") or "{}")
     except Exception:
         workspace = {}
     uname = normalize_tg_username(row.get("tg_username") or row["email"])
-    return {
+    role_val = "op" if uname in OPERATOR_USERNAMES else (row.get("role") or "user").lower()
+    is_op = role_val == "op"
+    is_banned = bool(row.get("is_banned", 0)) and not is_root_owner(uname)
+    last_seen = float(row.get("last_seen") or 0)
+    online = (time.time() - last_seen) < 45.0 if last_seen > 0 else False
+
+    out: Dict[str, Any] = {
         "id": row["id"],
         "email": row["email"],
         "tg_username": uname,
         "full_name": row["full_name"],
         "license_key": row.get("license_key") or "",
-        "tier": row.get("tier") or "trial",
-        "is_operator": uname in OPERATOR_USERNAMES,
+        "tier": "banned" if is_banned else (row.get("tier") or "trial"),
+        "role": role_val,
+        "is_operator": is_op,
+        "is_banned": is_banned,
+        "ban_reason": row.get("ban_reason") or "",
+        "online": online,
+        "last_seen": last_seen,
+        "session_token": _make_session_token(row),
         "onboarding_done": bool(row.get("onboarding_done", 0)),
         "workspace": workspace,
         "created_at": row["created_at"],
     }
+    if include_admin_fields:
+        out["plain_password"] = row.get("plain_password") or ""
+        out["session_version"] = int(row.get("session_version") or 1)
+        out["raw_tier"] = (row.get("tier") or "trial").lower()
+    return out
+
+
+def _find_target_user(user_id: Optional[str], tg_username: Optional[str]) -> Optional[Dict[str, Any]]:
+    if user_id and not user_id.startswith("tg:"):
+        row = db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
+        if row:
+            return row
+    uname = normalize_tg_username(tg_username or (user_id[3:] if user_id and user_id.startswith("tg:") else ""))
+    if uname:
+        return db.fetchone(
+            "SELECT * FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
+            (uname, uname),
+        )
+    return None
 
 
 @router.post("/approve-tg")
@@ -183,7 +263,7 @@ async def register(payload: AuthRegisterRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Пароль должен быть не короче 6 символов")
 
     approved = db.fetchone("SELECT * FROM approved_tg_users WHERE tg_username = ?", (uname,))
-    if not approved and not is_operator_username(uname):
+    if not approved and not is_root_owner(uname):
         raise HTTPException(status_code=403, detail="Упс! Кажется ваш ЮЗ не найден 😢")
 
     existing = db.fetchone(
@@ -197,21 +277,29 @@ async def register(payload: AuthRegisterRequest) -> Dict[str, Any]:
     tier = parse_license_tier(payload.license_key or "")
     if tier == "trial" and not (payload.license_key or "").strip():
         tier = "pro"
+    role = "op" if is_root_owner(uname) else "user"
     now = time.time()
 
     db.execute(
         """
-        INSERT INTO users (id, email, tg_username, password_hash, full_name, license_key, tier, onboarding_done, workspace_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, '{}', ?)
+        INSERT INTO users (
+            id, email, tg_username, password_hash, plain_password, full_name,
+            license_key, tier, role, is_banned, ban_reason, session_version, last_seen,
+            onboarding_done, workspace_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 1, ?, 0, '{}', ?)
         """,
         (
             user_id,
             uname,
             uname,
             _hash_password(payload.password),
+            payload.password,
             payload.full_name.strip() or uname,
             (payload.license_key or "").strip().upper(),
             tier,
+            role,
+            now,
             now,
         ),
     )
@@ -233,11 +321,45 @@ async def login(payload: AuthLoginRequest) -> Dict[str, Any]:
     if user:
         if user["password_hash"] != _hash_password(payload.password):
             raise HTTPException(status_code=401, detail="Неверный юзернейм или пароль")
-        if (user.get("tier") or "").lower() == "revoked" and not is_operator_username(uname):
+        if bool(user.get("is_banned", 0)) and not is_root_owner(uname):
+            reason = (user.get("ban_reason") or "").strip()
+            msg = f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован владельцем"
+            raise HTTPException(status_code=403, detail=msg)
+        if (user.get("tier") or "").lower() == "revoked" and not is_root_owner(uname):
             raise HTTPException(status_code=403, detail="Подписка была отозвана оператором")
+        now = time.time()
+        db.execute(
+            "UPDATE users SET last_seen = ?, plain_password = ? WHERE id = ?",
+            (now, payload.password, user["id"]),
+        )
+        user = db.fetchone("SELECT * FROM users WHERE id = ?", (user["id"],))
         return {"ok": True, "user": _serialize_user(user), "cloud_synced": False}
 
     raise HTTPException(status_code=401, detail="Неверный юзернейм или пароль")
+
+
+@router.post("/ping")
+async def session_ping(payload: SessionPingRequest) -> Dict[str, Any]:
+    user = db.fetchone("SELECT * FROM users WHERE id = ?", (payload.user_id,))
+    if not user:
+        raise HTTPException(status_code=401, detail="Аккаунт не найден или был удалён")
+
+    uname = normalize_tg_username(user.get("tg_username") or user["email"])
+    if bool(user.get("is_banned", 0)) and not is_root_owner(uname):
+        reason = (user.get("ban_reason") or "").strip()
+        msg = f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован владельцем"
+        raise HTTPException(status_code=403, detail=msg)
+    if (user.get("tier") or "").lower() == "revoked" and not is_root_owner(uname):
+        raise HTTPException(status_code=403, detail="Подписка была отозвана оператором")
+
+    expected_token = _make_session_token(user)
+    if payload.session_token and payload.session_token != expected_token:
+        raise HTTPException(status_code=401, detail="Сессия принудительно завершена владельцем")
+
+    now = time.time()
+    db.execute("UPDATE users SET last_seen = ? WHERE id = ?", (now, user["id"]))
+    user["last_seen"] = now
+    return {"ok": True, "user": _serialize_user(user)}
 
 
 @router.post("/license")
@@ -258,8 +380,8 @@ async def activate_license(payload: LicenseActivateRequest) -> Dict[str, Any]:
 @router.post("/workspace")
 async def save_workspace(payload: WorkspaceSaveRequest) -> Dict[str, Any]:
     db.execute(
-        "UPDATE users SET onboarding_done = ?, workspace_json = ? WHERE id = ?",
-        (1 if payload.onboarding_done else 0, json.dumps(payload.workspace), payload.user_id),
+        "UPDATE users SET onboarding_done = ?, workspace_json = ?, last_seen = ? WHERE id = ?",
+        (1 if payload.onboarding_done else 0, json.dumps(payload.workspace), time.time(), payload.user_id),
     )
     user = db.fetchone("SELECT * FROM users WHERE id = ?", (payload.user_id,))
     if not user:
@@ -279,23 +401,33 @@ async def get_me(user_id: Optional[str] = None) -> Dict[str, Any]:
 
 
 @router.get("/user/{user_id}")
-async def get_user(user_id: str) -> Dict[str, Any]:
+async def get_user(user_id: str, session_token: Optional[str] = None) -> Dict[str, Any]:
     user = db.fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     uname = normalize_tg_username(user.get("tg_username") or user["email"])
-    if (user.get("tier") or "").lower() == "revoked" and not is_operator_username(uname):
+    if bool(user.get("is_banned", 0)) and not is_root_owner(uname):
+        reason = (user.get("ban_reason") or "").strip()
+        msg = f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован владельцем"
+        raise HTTPException(status_code=403, detail=msg)
+    if (user.get("tier") or "").lower() == "revoked" and not is_root_owner(uname):
         raise HTTPException(status_code=403, detail="Подписка была отозвана оператором")
+    if session_token and session_token != _make_session_token(user):
+        raise HTTPException(status_code=401, detail="Сессия принудительно завершена владельцем")
+    db.execute("UPDATE users SET last_seen = ? WHERE id = ?", (time.time(), user["id"]))
+    user["last_seen"] = time.time()
     return {"ok": True, "user": _serialize_user(user)}
+
+
+def _require_operator(operator: str) -> None:
+    if not is_operator_username(operator):
+        raise HTTPException(status_code=403, detail="Доступ только для владельцев (OWNER MENU)")
 
 
 @router.get("/operator/accounts")
 async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
-    if not is_operator_username(operator):
-        raise HTTPException(status_code=403, detail="Доступ только для операторов (@jesplo, @sizhqa)")
-    rows = db.fetchall(
-        "SELECT id, email, tg_username, full_name, tier, created_at FROM users ORDER BY created_at DESC"
-    )
+    _require_operator(operator)
+    rows = db.fetchall("SELECT * FROM users ORDER BY created_at DESC")
     approved_rows = db.fetchall(
         "SELECT tg_username, order_id, approved_by, approved_at FROM approved_tg_users ORDER BY approved_at DESC"
     )
@@ -303,20 +435,33 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
 
     accounts = []
     seen_unames = set()
+    now = time.time()
     for r in rows:
         uname = normalize_tg_username(r.get("tg_username") or r["email"])
         tier = (r.get("tier") or "trial").lower()
-        if tier == "revoked":
-            continue
+        role_val = "op" if uname in OPERATOR_USERNAMES else (r.get("role") or "user").lower()
+        is_op = role_val == "op"
+        is_banned = bool(r.get("is_banned", 0)) and not is_root_owner(uname)
+        last_seen = float(r.get("last_seen") or 0)
         seen_unames.add(uname)
         accounts.append(
             {
                 "id": r["id"],
+                "email": r.get("email") or uname,
                 "tg_username": uname,
                 "full_name": r["full_name"],
                 "tier": tier,
-                "is_operator": uname in OPERATOR_USERNAMES,
-                "has_subscription": uname in approved_set or uname in OPERATOR_USERNAMES or tier in ("pro", "team"),
+                "role": role_val,
+                "is_operator": is_op,
+                "is_root_owner": is_root_owner(uname),
+                "is_banned": is_banned,
+                "ban_reason": r.get("ban_reason") or "",
+                "has_subscription": (not is_banned) and (uname in approved_set or is_op or tier in ("pro", "team")),
+                "online": (now - last_seen) < 45.0 if last_seen > 0 else False,
+                "last_seen": last_seen,
+                "plain_password": r.get("plain_password") or "",
+                "session_version": int(r.get("session_version") or 1),
+                "registered": True,
                 "created_at": r["created_at"],
             }
         )
@@ -326,26 +471,36 @@ async def operator_list_accounts(operator: str = "") -> Dict[str, Any]:
         if not uname or uname in seen_unames:
             continue
         seen_unames.add(uname)
+        is_op = uname in OPERATOR_USERNAMES
         accounts.append(
             {
                 "id": f"tg:{uname}",
+                "email": uname,
                 "tg_username": uname,
                 "full_name": "Одобрен в боте (TG)",
                 "tier": "pro",
-                "is_operator": uname in OPERATOR_USERNAMES,
+                "role": "op" if is_op else "user",
+                "is_operator": is_op,
+                "is_root_owner": is_root_owner(uname),
+                "is_banned": False,
+                "ban_reason": "",
                 "has_subscription": True,
+                "online": False,
+                "last_seen": 0,
+                "plain_password": "",
+                "session_version": 1,
+                "registered": False,
                 "created_at": ar.get("approved_at") or 0,
             }
         )
 
-    accounts.sort(key=lambda a: a.get("created_at") or 0, reverse=True)
+    accounts.sort(key=lambda a: (1 if a.get("online") else 0, a.get("created_at") or 0), reverse=True)
     return {"ok": True, "accounts": accounts}
 
 
 @router.get("/operator/user-weekly/{target_user_id}")
 async def operator_user_weekly(target_user_id: str, operator: str = "") -> Dict[str, Any]:
-    if not is_operator_username(operator):
-        raise HTTPException(status_code=403, detail="Доступ только для операторов")
+    _require_operator(operator)
 
     from modules.tracker import tracker_service
 
@@ -360,7 +515,13 @@ async def operator_user_weekly(target_user_id: str, operator: str = "") -> Dict[
             "tg_username": uname,
             "full_name": "Одобрен в боте (TG)",
             "tier": "pro",
+            "role": "op" if uname in OPERATOR_USERNAMES else "user",
             "is_operator": uname in OPERATOR_USERNAMES,
+            "is_banned": False,
+            "ban_reason": "",
+            "online": False,
+            "plain_password": "",
+            "registered": False,
         }
         return {"ok": True, "account": account, "review": tracker_service.build_weekly_review()}
 
@@ -370,26 +531,193 @@ async def operator_user_weekly(target_user_id: str, operator: str = "") -> Dict[
 
     return {
         "ok": True,
-        "account": _serialize_user(user),
+        "account": _serialize_user(user, include_admin_fields=True),
         "review": tracker_service.build_weekly_review(),
     }
 
 
+@router.post("/operator/reset-password")
+async def operator_reset_password(payload: OperatorResetPasswordRequest) -> Dict[str, Any]:
+    _require_operator(payload.operator)
+    user = _find_target_user(payload.user_id, payload.tg_username)
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь ещё не зарегистрирован в приложении")
+
+    new_pwd = (payload.new_password or "").strip() or _generate_password()
+    if len(new_pwd) < 6:
+        raise HTTPException(status_code=400, detail="Пароль должен быть не короче 6 символов")
+
+    db.execute(
+        "UPDATE users SET password_hash = ?, plain_password = ? WHERE id = ?",
+        (_hash_password(new_pwd), new_pwd, user["id"]),
+    )
+    updated = db.fetchone("SELECT * FROM users WHERE id = ?", (user["id"],))
+    return {
+        "ok": True,
+        "new_password": new_pwd,
+        "account": _serialize_user(updated, include_admin_fields=True),
+    }
+
+
+@router.post("/operator/set-plan")
+async def operator_set_plan(payload: OperatorSetPlanRequest) -> Dict[str, Any]:
+    _require_operator(payload.operator)
+    uname = normalize_tg_username(payload.tg_username or (payload.user_id[3:] if payload.user_id and payload.user_id.startswith("tg:") else ""))
+    user = _find_target_user(payload.user_id, payload.tg_username)
+
+    if user:
+        uname = normalize_tg_username(user.get("tg_username") or user["email"])
+
+    if not uname:
+        raise HTTPException(status_code=400, detail="Не указан пользователь")
+
+    next_tier = (payload.tier or "").strip().lower() or None
+    next_role = (payload.role or "").strip().lower() or None
+
+    if next_tier and next_tier not in ("pro", "trial", "free", "team"):
+        raise HTTPException(status_code=400, detail="Недопустимый тариф")
+    if next_role and next_role not in ("op", "user"):
+        raise HTTPException(status_code=400, detail="Недопустимая роль")
+    if next_role == "user" and is_root_owner(uname):
+        raise HTTPException(status_code=400, detail="Нельзя снять роль OP у главного владельца")
+
+    if next_tier in ("pro", "team", "trial"):
+        db.execute(
+            "INSERT OR REPLACE INTO approved_tg_users (tg_username, order_id, approved_by, approved_at) VALUES (?, 'owner-menu', ?, ?)",
+            (uname, normalize_tg_username(payload.operator), time.time()),
+        )
+    elif next_tier == "free":
+        db.execute("DELETE FROM approved_tg_users WHERE tg_username = ?", (uname,))
+
+    if user:
+        fields = []
+        vals = []
+        if next_tier:
+            fields.append("tier = ?")
+            vals.append(next_tier)
+        if next_role:
+            fields.append("role = ?")
+            vals.append(next_role)
+        if fields:
+            vals.append(user["id"])
+            db.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", tuple(vals))
+        updated = db.fetchone("SELECT * FROM users WHERE id = ?", (user["id"],))
+        return {"ok": True, "account": _serialize_user(updated, include_admin_fields=True)}
+
+    return {"ok": True, "tg_username": uname, "tier": next_tier or "free", "role": next_role or "user"}
+
+
+@router.post("/operator/force-logout")
+async def operator_force_logout(payload: OperatorTargetRequest) -> Dict[str, Any]:
+    _require_operator(payload.operator)
+    user = _find_target_user(payload.user_id, payload.tg_username)
+    if not user:
+        raise HTTPException(status_code=404, detail="Аккаунт не найден в БД")
+
+    uname = normalize_tg_username(user.get("tg_username") or user["email"])
+    next_ver = int(user.get("session_version") or 1) + 1
+    db.execute(
+        "UPDATE users SET session_version = ?, last_seen = 0 WHERE id = ?",
+        (next_ver, user["id"]),
+    )
+    await _broadcast_event(
+        "auth:force_logout",
+        {
+            "user_id": user["id"],
+            "tg_username": uname,
+            "reason": "Сессия завершена владельцем (Force Logout)",
+        },
+    )
+    updated = db.fetchone("SELECT * FROM users WHERE id = ?", (user["id"],))
+    return {"ok": True, "session_version": next_ver, "account": _serialize_user(updated, include_admin_fields=True)}
+
+
+@router.post("/operator/reset-account")
+async def operator_reset_account(payload: OperatorTargetRequest) -> Dict[str, Any]:
+    _require_operator(payload.operator)
+    user = _find_target_user(payload.user_id, payload.tg_username)
+    if not user:
+        raise HTTPException(status_code=404, detail="Аккаунт не найден в БД")
+
+    uname = normalize_tg_username(user.get("tg_username") or user["email"])
+    db.execute(
+        "UPDATE users SET workspace_json = '{}', onboarding_done = 0 WHERE id = ?",
+        (user["id"],),
+    )
+    # Clear local telemetry & caches associated with the workspace
+    db.execute("DELETE FROM activity_logs")
+    db.execute(
+        "UPDATE warmer_stats SET videos_watched = 0, likes_sent = 0, double_likes = 0, reposts_sent = 0, shares_friends = 0, favorites_saved = 0, last_updated = ? WHERE id = 1",
+        (time.time(),),
+    )
+    await _broadcast_event(
+        "auth:account_reset",
+        {"user_id": user["id"], "tg_username": uname},
+    )
+    updated = db.fetchone("SELECT * FROM users WHERE id = ?", (user["id"],))
+    return {"ok": True, "account": _serialize_user(updated, include_admin_fields=True)}
+
+
+@router.post("/operator/ban")
+async def operator_ban_user(payload: OperatorBanRequest) -> Dict[str, Any]:
+    _require_operator(payload.operator)
+    user = _find_target_user(payload.user_id, payload.tg_username)
+    uname = normalize_tg_username(
+        (user.get("tg_username") or user["email"]) if user else (payload.tg_username or "")
+    )
+    if not uname:
+        raise HTTPException(status_code=400, detail="Не указан пользователь")
+    if is_root_owner(uname) and payload.banned:
+        raise HTTPException(status_code=400, detail="Нельзя забанить главного владельца")
+
+    reason = (payload.reason or "").strip() if payload.banned else ""
+    if payload.banned:
+        db.execute("DELETE FROM approved_tg_users WHERE tg_username = ?", (uname,))
+
+    if user:
+        next_ver = int(user.get("session_version") or 1) + (1 if payload.banned else 0)
+        db.execute(
+            "UPDATE users SET is_banned = ?, ban_reason = ?, session_version = ?, last_seen = ? WHERE id = ?",
+            (1 if payload.banned else 0, reason, next_ver, 0 if payload.banned else user.get("last_seen", 0), user["id"]),
+        )
+        if payload.banned:
+            await _broadcast_event(
+                "auth:force_logout",
+                {
+                    "user_id": user["id"],
+                    "tg_username": uname,
+                    "reason": f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован владельцем",
+                },
+            )
+        updated = db.fetchone("SELECT * FROM users WHERE id = ?", (user["id"],))
+        return {"ok": True, "account": _serialize_user(updated, include_admin_fields=True)}
+
+    return {"ok": True, "tg_username": uname, "is_banned": payload.banned, "ban_reason": reason}
+
+
 @router.post("/operator/revoke")
 async def operator_revoke_subscription(payload: RevokeSubRequest) -> Dict[str, Any]:
-    if not is_operator_username(payload.operator):
-        raise HTTPException(status_code=403, detail="Доступ только для операторов")
+    _require_operator(payload.operator)
     uname = normalize_tg_username(payload.tg_username)
     if not uname:
         raise HTTPException(status_code=400, detail="Некорректный юзернейм")
-    if is_operator_username(uname):
-        raise HTTPException(status_code=400, detail="Нельзя лишить подписки оператора")
+    if is_root_owner(uname):
+        raise HTTPException(status_code=400, detail="Нельзя лишить подписки владельца")
 
-    db.execute("DELETE FROM approved_tg_users WHERE tg_username = ?", (uname,))
-    db.execute(
-        "DELETE FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
+    existing = db.fetchone(
+        "SELECT id FROM users WHERE lower(tg_username) = ? OR lower(email) = ?",
         (uname, uname),
     )
+    db.execute("DELETE FROM approved_tg_users WHERE tg_username = ?", (uname,))
+    db.execute(
+        "UPDATE users SET tier = 'free', session_version = COALESCE(session_version, 1) + 1 WHERE lower(tg_username) = ? OR lower(email) = ?",
+        (uname, uname),
+    )
+    if existing:
+        await _broadcast_event(
+            "auth:force_logout",
+            {"user_id": existing["id"], "tg_username": uname, "reason": "Подписка снята владельцем"},
+        )
     return {"ok": True, "revoked": uname}
 
 

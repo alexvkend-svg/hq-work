@@ -6,7 +6,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from core.auth import router as auth_router
+from core.auth import router as auth_router, set_auth_broadcaster
 from modules.ai_workspace import router as ai_router
 from modules.launcher import router as launcher_router
 from modules.lyric_studio.config import STORAGE_DIR as LYRIC_STORAGE_DIR
@@ -75,6 +75,7 @@ ws_manager = ConnectionManager()
 
 @app.on_event("startup")
 async def on_startup() -> None:
+    set_auth_broadcaster(ws_manager.broadcast)
     tracker_service.set_broadcaster(ws_manager.broadcast)
     radar_service.set_broadcaster(ws_manager.broadcast)
     warmer_service.set_broadcaster(ws_manager.broadcast)
