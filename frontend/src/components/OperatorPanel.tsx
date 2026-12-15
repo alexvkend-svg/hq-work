@@ -346,6 +346,8 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
     }
   }
 
+  const isBannedAccount = (a: OperatorAccount) => Boolean(a.is_banned || a.tier === 'banned')
+
   const testAccountsCount = useMemo(
     () => accounts.filter((a) => a.is_test_account).length,
     [accounts],
@@ -356,21 +358,26 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
     [accounts, hideTestAccounts],
   )
 
-  const onlineCount = useMemo(
-    () => visibleAccounts.filter((a) => a.online && !a.is_banned).length,
+  const defaultAccounts = useMemo(
+    () => visibleAccounts.filter((a) => !isBannedAccount(a)),
     [visibleAccounts],
+  )
+
+  const onlineCount = useMemo(
+    () => defaultAccounts.filter((a) => a.online).length,
+    [defaultAccounts],
   )
 
   const filteredAccounts = useMemo(() => {
     const q = search.trim().replace(/^@/, '').toLowerCase()
-    if (!q) return visibleAccounts
+    if (!q) return defaultAccounts
     return visibleAccounts.filter(
       (a) =>
         a.tg_username.toLowerCase().includes(q) ||
         a.full_name.toLowerCase().includes(q) ||
         (a.email || '').toLowerCase().includes(q),
     )
-  }, [visibleAccounts, search])
+  }, [defaultAccounts, visibleAccounts, search])
 
   const handlePurgeTestAccounts = async () => {
     if (busyAction) return
@@ -461,7 +468,7 @@ export const OperatorPanel: React.FC<OperatorPanelProps> = ({
                 {onlineCount} онл
               </span>
             )}
-            <span className="font-mono-num text-[9px] text-zinc-500 mr-0.5">{visibleAccounts.length}</span>
+            <span className="font-mono-num text-[9px] text-zinc-500 mr-0.5">{defaultAccounts.length}</span>
             <button
               type="button"
               onClick={fetchAccounts}
