@@ -20,4 +20,17 @@ if (Test-Path $iconPath) {
 }
 $sc.Save()
 
+$startMenu = [Environment]::GetFolderPath("Programs")
+$smShortcutPath = Join-Path $startMenu "OBHOD Space.lnk"
+$sc2 = $wsh.CreateShortcut($smShortcutPath)
+$sc2.TargetPath = "wscript.exe"
+$sc2.Arguments = """$vbsPath"""
+$sc2.WorkingDirectory = $root
+$sc2.Description = "OBHOD Space by OBHOD STUDIO"
+if (Test-Path $iconPath) {
+    $sc2.IconLocation = "$iconPath,0"
+}
+$sc2.Save()
+
 Write-Output "Shortcut created: $shortcutPath -> $vbsPath (Icon: $iconPath)"
+Write-Output "Start Menu shortcut created: $smShortcutPath"

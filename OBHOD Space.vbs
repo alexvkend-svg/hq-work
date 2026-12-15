@@ -7,5 +7,5 @@ If fso.FileExists(exePath) Then
     shell.Run """" & exePath & """", 0, False
 Else
     shell.CurrentDirectory = rootDir & "\frontend"
-    shell.Run "cmd /c npm run dev", 0, False
+    shell.Run "cmd /c npm.cmd run dev", 0, False
 End If
