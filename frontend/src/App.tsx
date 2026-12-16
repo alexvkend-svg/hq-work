@@ -13,6 +13,16 @@ import {
   WorkspaceNode,
 } from './types'
 import { apiRequest, connectEngineWS } from './services/api'
+import {
+  formatRecordedKeybind,
+  getPaletteKeybind,
+  getTidyKeybind,
+  isEditableElement,
+  KEYBINDS_CHANGED_EVENT,
+  matchesKeybind,
+  setPaletteKeybindStorage,
+  setTidyKeybindStorage,
+} from './services/keybinds'
 import { checkLocalAiHealth, LOCAL_AI_URL_CHANGED_EVENT } from './services/localAi'
 import { sound } from './services/sound'
 import { AsciiEdgeEffect } from './components/AsciiEdgeEffect'
@@ -344,23 +354,9 @@ export const App: React.FC = () => {
   const [bootDone, setBootDone] = useState(false)
   const [confirmClearWeb, setConfirmClearWeb] = useState(false)
   const [recordingKeybind, setRecordingKeybind] = useState(false)
-  const [paletteKeybind, setPaletteKeybind] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('hq_palette_keybind')
-      if (!saved || saved === 'Alt+Space') return 'F1'
-      return saved
-    } catch {
-      return 'F1'
-    }
-  })
+  const [paletteKeybind, setPaletteKeybind] = useState<string>(() => getPaletteKeybind())
   const [recordingTidyKeybind, setRecordingTidyKeybind] = useState(false)
-  const [tidyKeybind, setTidyKeybind] = useState<string>(() => {
-    try {
-      return localStorage.getItem('hq_tidy_keybind') || 'Alt+T'
-    } catch {
-      return 'Alt+T'
-    }
-  })
+  const [tidyKeybind, setTidyKeybind] = useState<string>(() => getTidyKeybind())
 
   const updateVisualSettings = (
     patch: Partial<{
@@ -731,65 +727,68 @@ export const App: React.FC = () => {
   }, [user?.id, engineOnline])
 
   useEffect(() => {
-    const matchesKeybind = (e: KeyboardEvent, bind: string) => {
-      const parts = bind.split('+')
-      const keyPart = (parts[parts.length - 1] || '').toLowerCase()
-      const needCtrl = parts.includes('Ctrl')
-      const needAlt = parts.includes('Alt')
-      const needShift = parts.includes('Shift')
-      const pressedKey = e.code === 'Space' ? 'space' : e.key.toLowerCase()
-      return (
-        (e.ctrlKey || e.metaKey) === needCtrl &&
-        e.altKey === needAlt &&
-        e.shiftKey === needShift &&
-        pressedKey === keyPart
-      )
+    const syncBinds = () => {
+      setPaletteKeybind(getPaletteKeybind())
+      setTidyKeybind(getTidyKeybind())
     }
+    window.addEventListener(KEYBINDS_CHANGED_EVENT, syncBinds)
+    return () => window.removeEventListener(KEYBINDS_CHANGED_EVENT, syncBinds)
+  }, [])
 
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (recordingTidyKeybind) {
-        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
         e.preventDefault()
-        const mods: string[] = []
-        if (e.ctrlKey || e.metaKey) mods.push('Ctrl')
-        if (e.altKey) mods.push('Alt')
-        if (e.shiftKey) mods.push('Shift')
-        const k = e.code === 'Space' ? 'Space' : e.key.toUpperCase()
-        const nextBind = [...mods, k].join('+')
-        setTidyKeybind(nextBind)
-        try {
-          localStorage.setItem('hq_tidy_keybind', nextBind)
-        } catch {
-          // ignore
+        if (e.key === 'Escape') {
+          setRecordingTidyKeybind(false)
+          return
         }
+        const { bind, error } = formatRecordedKeybind(e)
+        if (error) {
+          showToast(error)
+          return
+        }
+        if (!bind) return
+        setTidyKeybind(setTidyKeybindStorage(bind))
         setRecordingTidyKeybind(false)
         sound.play('toggleOn')
-        showToast(`Хоткей «Причесать паутину»: ${nextBind}`)
+        showToast(`Хоткей «Причесать паутину»: ${bind}`)
         return
       }
 
       if (recordingKeybind) {
-        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
         e.preventDefault()
-        const mods: string[] = []
-        if (e.ctrlKey || e.metaKey) mods.push('Ctrl')
-        if (e.altKey) mods.push('Alt')
-        if (e.shiftKey) mods.push('Shift')
-        const k = e.code === 'Space' ? 'Space' : e.key.toUpperCase()
-        const nextBind = [...mods, k].join('+')
-        setPaletteKeybind(nextBind)
-        try {
-          localStorage.setItem('hq_palette_keybind', nextBind)
-        } catch {
-          // ignore
+        if (e.key === 'Escape') {
+          setRecordingKeybind(false)
+          return
         }
+        const { bind, error } = formatRecordedKeybind(e)
+        if (error) {
+          showToast(error)
+          return
+        }
+        if (!bind) return
+        setPaletteKeybind(setPaletteKeybindStorage(bind))
         setRecordingKeybind(false)
         sound.play('toggleOn')
-        showToast(`Хоткей палитры: ${nextBind}`)
+        showToast(`Хоткей окна команд: ${bind}`)
         return
       }
 
-      if (matchesKeybind(e, tidyKeybind)) {
+      if (e.key === 'Escape') {
+        setPaletteOpen(false)
+        setAddCatalogOpen(false)
+        setVisualPopoverOpen(false)
+        return
+      }
+
+      const typing = isEditableElement(e.target)
+      const isFnKey = /^F([1-9]|1[0-2])$/i.test(e.key)
+      const isBareSpace = e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey
+      if (isBareSpace) return
+      if (typing && !isFnKey && !e.ctrlKey && !e.metaKey && !e.altKey) return
+
+      if (matchesKeybind(e, tidyKeybind) && !typing) {
         e.preventDefault()
         tidyWebTree()
         return
@@ -802,11 +801,6 @@ export const App: React.FC = () => {
         e.preventDefault()
         sound.playClick()
         setPaletteOpen((v) => !v)
-      }
-      if (e.key === 'Escape') {
-        setPaletteOpen(false)
-        setAddCatalogOpen(false)
-        setVisualPopoverOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -1443,7 +1437,10 @@ export const App: React.FC = () => {
         <div className="relative z-10 flex items-center gap-1.5 app-no-drag">
           <button
             type="button"
-            onClick={() => setPaletteOpen(true)}
+            onClick={(e) => {
+              e.currentTarget.blur()
+              setPaletteOpen(true)
+            }}
             className="h-6 px-2.5 rounded-md bg-[#111114] hover:bg-[#18181B] border border-white/[0.08] text-[11px] text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-2"
           >
             <Search className="w-3 h-3" />
@@ -1652,11 +1649,33 @@ export const App: React.FC = () => {
             <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
               <div className="flex items-center justify-between text-[10.5px] text-zinc-300">
                 <span className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
+                  Окно команд
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecordingTidyKeybind(false)
+                    setRecordingKeybind((v) => !v)
+                  }}
+                  className={`px-2 py-0.5 rounded font-mono-num text-[10px] border ${
+                    recordingKeybind
+                      ? 'bg-zinc-100 text-zinc-950 border-white/30'
+                      : 'bg-[#09090B] text-zinc-300 border-white/10'
+                  }`}
+                >
+                  {recordingKeybind ? 'Нажми клавиши...' : paletteKeybind}
+                </button>
+              </div>
+              <div className="flex items-center justify-between text-[10.5px] text-zinc-300">
+                <span className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
                   Паутина и Хоткей
                 </span>
                 <button
                   type="button"
-                  onClick={() => setRecordingTidyKeybind((v) => !v)}
+                  onClick={() => {
+                    setRecordingKeybind(false)
+                    setRecordingTidyKeybind((v) => !v)
+                  }}
                   className={`px-2 py-0.5 rounded font-mono-num text-[10px] border ${
                     recordingTidyKeybind
                       ? 'bg-zinc-100 text-zinc-950 border-white/30'

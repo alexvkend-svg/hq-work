@@ -1,8 +1,18 @@
 import React, { useEffect, useState } from 'react'
-import { RefreshCw, Save, UploadCloud, X } from 'lucide-react'
+import { Keyboard, RefreshCw, RotateCcw, Save, UploadCloud, X } from 'lucide-react'
 import { AIConfig, WorkspaceNode } from '../../types'
 import { apiRequest } from '../../services/api'
 import { getLocalAiUrl, LOCAL_AI_DEFAULT_URL, setLocalAiUrl } from '../../services/localAi'
+import {
+  DEFAULT_PALETTE_KEYBIND,
+  DEFAULT_TIDY_KEYBIND,
+  formatRecordedKeybind,
+  getPaletteKeybind,
+  getTidyKeybind,
+  KEYBINDS_CHANGED_EVENT,
+  setPaletteKeybindStorage,
+  setTidyKeybindStorage,
+} from '../../services/keybinds'
 import { MorphButton } from '../MorphButton'
 
 interface SettingsBranchNodeCardProps {
@@ -28,6 +38,46 @@ export const SettingsBranchNodeCard: React.FC<SettingsBranchNodeCardProps> = ({
   const [localAiUrlInput, setLocalAiUrlInput] = useState(() => getLocalAiUrl())
   const [gitBusy, setGitBusy] = useState<'check' | 'push' | null>(null)
   const [gitMsg, setGitMsg] = useState('')
+  const [paletteBind, setPaletteBind] = useState(() => getPaletteKeybind())
+  const [tidyBind, setTidyBind] = useState(() => getTidyKeybind())
+  const [recordingTarget, setRecordingTarget] = useState<'palette' | 'tidy' | null>(null)
+
+  useEffect(() => {
+    const sync = () => {
+      setPaletteBind(getPaletteKeybind())
+      setTidyBind(getTidyKeybind())
+    }
+    window.addEventListener(KEYBINDS_CHANGED_EVENT, sync)
+    return () => window.removeEventListener(KEYBINDS_CHANGED_EVENT, sync)
+  }, [])
+
+  useEffect(() => {
+    if (!recordingTarget) return
+    const onCaptureKey = (e: KeyboardEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') {
+        setRecordingTarget(null)
+        return
+      }
+      const { bind, error } = formatRecordedKeybind(e)
+      if (error) {
+        onSavedToast(error)
+        return
+      }
+      if (!bind) return
+      if (recordingTarget === 'palette') {
+        setPaletteBind(setPaletteKeybindStorage(bind))
+        onSavedToast(`Бинд окна команд: ${bind}`)
+      } else {
+        setTidyBind(setTidyKeybindStorage(bind))
+        onSavedToast(`Бинд «Причесать паутину»: ${bind}`)
+      }
+      setRecordingTarget(null)
+    }
+    window.addEventListener('keydown', onCaptureKey, true)
+    return () => window.removeEventListener('keydown', onCaptureKey, true)
+  }, [recordingTarget, onSavedToast])
 
   useEffect(() => {
     setLocalAiUrlInput(getLocalAiUrl())
@@ -170,6 +220,70 @@ export const SettingsBranchNodeCard: React.FC<SettingsBranchNodeCardProps> = ({
               onChange={(e) => setAfkSec(Number(e.target.value))}
               className="w-20 bg-[#09090B] border border-white/10 rounded-lg px-2 py-1 font-mono-num text-xs text-zinc-200"
             />
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+          <div className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-500 inline-flex items-center gap-1.5">
+            <Keyboard className="w-3 h-3" />
+            <span>Горячие клавиши</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-zinc-300">Открыть окно команд</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setRecordingTarget((t) => (t === 'palette' ? null : 'palette'))}
+                className={`px-2.5 py-1 rounded-lg font-mono-num text-[10.5px] border transition-colors ${
+                  recordingTarget === 'palette'
+                    ? 'bg-zinc-100 text-zinc-950 border-white/30 font-medium'
+                    : 'bg-[#09090B] text-zinc-200 border-white/10 hover:border-white/25'
+                }`}
+              >
+                {recordingTarget === 'palette' ? 'Нажмите клавишу...' : paletteBind}
+              </button>
+              <button
+                type="button"
+                title={`Сбросить на ${DEFAULT_PALETTE_KEYBIND}`}
+                onClick={() => {
+                  setRecordingTarget(null)
+                  setPaletteBind(setPaletteKeybindStorage(DEFAULT_PALETTE_KEYBIND))
+                  onSavedToast(`Бинд окна команд сброшен на ${DEFAULT_PALETTE_KEYBIND}`)
+                }}
+                className="p-1.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/10 text-zinc-400 hover:text-zinc-100"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-zinc-300">Причесать паутину</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setRecordingTarget((t) => (t === 'tidy' ? null : 'tidy'))}
+                className={`px-2.5 py-1 rounded-lg font-mono-num text-[10.5px] border transition-colors ${
+                  recordingTarget === 'tidy'
+                    ? 'bg-zinc-100 text-zinc-950 border-white/30 font-medium'
+                    : 'bg-[#09090B] text-zinc-200 border-white/10 hover:border-white/25'
+                }`}
+              >
+                {recordingTarget === 'tidy' ? 'Нажмите клавишу...' : tidyBind}
+              </button>
+              <button
+                type="button"
+                title={`Сбросить на ${DEFAULT_TIDY_KEYBIND}`}
+                onClick={() => {
+                  setRecordingTarget(null)
+                  setTidyBind(setTidyKeybindStorage(DEFAULT_TIDY_KEYBIND))
+                  onSavedToast(`Бинд «Причесать паутину» сброшен на ${DEFAULT_TIDY_KEYBIND}`)
+                }}
+                className="p-1.5 rounded-lg bg-[#09090B] hover:bg-[#18181B] border border-white/10 text-zinc-400 hover:text-zinc-100"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            </div>
           </div>
         </div>
 
