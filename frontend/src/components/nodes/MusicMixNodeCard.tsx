@@ -11,6 +11,8 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Volume2,
+  VolumeX,
 } from 'lucide-react'
 import { WorkspaceNode } from '../../types'
 import { API_BASE, apiRequest } from '../../services/api'
@@ -468,10 +470,24 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
   const [playing, setPlaying] = useState(false)
   const [playRatio, setPlayRatio] = useState(0)
   const [exporting, setExporting] = useState(false)
+  const [masterVolume, setMasterVolume] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('hq_music_mix_volume_v1')
+      if (saved !== null) {
+        const n = Number(saved)
+        if (Number.isFinite(n) && n >= 0 && n <= 100) return n
+      }
+    } catch {
+      // ignore
+    }
+    return 80
+  })
+  const [masterMuted, setMasterMuted] = useState(false)
 
   const bufARef = useRef<AudioBuffer | null>(null)
   const bufBRef = useRef<AudioBuffer | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
+  const masterGainRef = useRef<GainNode | null>(null)
   const stopPlaybackRef = useRef<(() => void) | null>(null)
   const rafRef = useRef<number | null>(null)
   const fileARef = useRef<HTMLInputElement | null>(null)
@@ -497,6 +513,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
       stopPlaybackRef.current()
       stopPlaybackRef.current = null
     }
+    masterGainRef.current = null
     setPlaying(false)
   }
 
@@ -662,7 +679,11 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     const comp = ctx.createDynamicsCompressor()
     comp.threshold.value = -8
     comp.ratio.value = 3
-    comp.connect(ctx.destination)
+    const masterGain = ctx.createGain()
+    masterGain.gain.value = masterMuted ? 0 : masterVolume / 100
+    comp.connect(masterGain)
+    masterGain.connect(ctx.destination)
+    masterGainRef.current = masterGain
 
     // First compute timeline length with offset=0
     const probe = scheduleMixGraph(
@@ -707,6 +728,21 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.bars, settings.volume, settings.eq, settings.effect, settings.bpmSync])
+
+  // Smooth real-time master volume update without restarting playback
+  useEffect(() => {
+    try {
+      localStorage.setItem('hq_music_mix_volume_v1', String(masterVolume))
+    } catch {
+      // ignore
+    }
+    const gainNode = masterGainRef.current
+    const ctx = audioCtxRef.current
+    if (gainNode && ctx && ctx.state !== 'closed') {
+      const target = masterMuted ? 0 : Math.max(0, Math.min(1, masterVolume / 100))
+      gainNode.gain.setTargetAtTime(target, ctx.currentTime, 0.02)
+    }
+  }, [masterVolume, masterMuted])
 
   const exportMixedWav = async () => {
     const bufA = bufARef.current
@@ -1379,6 +1415,45 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
             </button>
           )
         })}
+      </div>
+
+      {/* MASTER VOLUME CONTROL FOR MUSIC MIX */}
+      <div className="rounded-xl bg-[#09090B] border border-white/[0.08] px-2.5 py-1.5 flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            sound.playClick()
+            setMasterMuted((m) => !m)
+          }}
+          title={masterMuted ? 'Включить звук' : 'Выключить звук'}
+          className="h-6 w-6 rounded-md bg-[#18181B] hover:bg-zinc-800 border border-white/10 flex items-center justify-center text-zinc-300 hover:text-white shrink-0"
+        >
+          {masterMuted || masterVolume === 0 ? (
+            <VolumeX className="w-3.5 h-3.5 text-zinc-500" />
+          ) : (
+            <Volume2 className="w-3.5 h-3.5 text-zinc-200" />
+          )}
+        </button>
+        <span className="font-mono-num text-[9.5px] uppercase tracking-wider text-zinc-400 shrink-0">
+          Громкость
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={masterMuted ? 0 : masterVolume}
+          onChange={(e) => {
+            const v = Number(e.target.value)
+            setMasterVolume(v)
+            if (v > 0 && masterMuted) setMasterMuted(false)
+            else if (v === 0 && !masterMuted) setMasterMuted(true)
+          }}
+          className="flex-1 accent-zinc-200 h-1.5 bg-[#18181B] rounded-lg cursor-pointer"
+        />
+        <span className="font-mono-num text-[10px] text-zinc-300 w-9 text-right shrink-0">
+          {masterMuted || masterVolume === 0 ? 'MUTE' : `${masterVolume}%`}
+        </span>
       </div>
 
       {/* FOOTER BAR: BPM Sync + Export WAV + Delete */}

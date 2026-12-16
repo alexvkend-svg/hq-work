@@ -193,7 +193,7 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.kind === 'lyric') return 215
   if (node.kind === 'markets') return 370
   if (node.kind === 'gifts') return 470
-  if (node.kind === 'music-mix') return 600
+  if (node.kind === 'music-mix') return 635
   if (node.kind === 'warmer') return 340
   return 300
 }
