@@ -18,6 +18,7 @@ from modules.lyric_studio.config import STORAGE_DIR as LYRIC_STORAGE_DIR
 from modules.lyric_studio.router import quiz_router as music_quiz_router, router as lyric_router
 from modules.markets import router as markets_router
 from modules.gifts import router as gifts_router
+from modules.music_mix import router as music_mix_router
 from modules.media_downloader import media_service, router as media_router
 from modules.radar import radar_service, router as radar_router
 from modules.tiktok_warmer import router as warmer_router, warmer_service
@@ -91,6 +92,7 @@ app.include_router(vault_router)
 app.include_router(uptime_router)
 app.include_router(lyric_router)
 app.include_router(music_quiz_router)
+app.include_router(music_mix_router)
 
 
 class ConnectionManager:

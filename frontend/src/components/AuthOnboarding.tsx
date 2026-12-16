@@ -117,6 +117,16 @@ export const buildDefaultNodes = (enabledModules: string[]): WorkspaceNode[] => 
         expanded: false,
       },
       {
+        id: 'music-mix',
+        parentId: 'branch-content',
+        kind: 'music-mix',
+        title: 'Music Mix',
+        subtitle: 'Переходы · 2 трека · EQ & FX',
+        x: -75,
+        y: 540,
+        expanded: false,
+      },
+      {
         id: 'content-ideas',
         parentId: 'branch-content',
         kind: 'note',

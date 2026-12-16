@@ -27,6 +27,7 @@ import {
   Settings,
   Cpu,
   Gift,
+  Disc3,
 } from 'lucide-react'
 import {
   MediaProgress,
@@ -46,6 +47,7 @@ import { RadarNodeCard } from './nodes/RadarNodeCard'
 import { WarmerNodeCard } from './nodes/WarmerNodeCard'
 import { LyricStudioNodeCard } from './nodes/LyricStudioNodeCard'
 import { LyricWorkspaceNodeCard } from './nodes/LyricWorkspaceNodeCard'
+import { MusicMixNodeCard } from './nodes/MusicMixNodeCard'
 import { AIWorkspaceNodeCard } from './nodes/AIWorkspaceNodeCard'
 import { LocalAINodeCard } from './nodes/LocalAINodeCard'
 import { MarketsNodeCard } from './nodes/MarketsNodeCard'
@@ -129,6 +131,7 @@ const NODE_ICONS: Record<NodeKind, React.ReactNode> = {
   warmer: <Flame className="w-3.5 h-3.5 text-zinc-300" />,
   lyric: <Film className="w-3.5 h-3.5 text-zinc-200" />,
   'lyric-workspace': <Film className="w-3.5 h-3.5 text-zinc-100" />,
+  'music-mix': <Disc3 className="w-3.5 h-3.5 text-zinc-200" />,
   'weekly-branch': <CalendarRange className="w-3.5 h-3.5 text-zinc-100" />,
   'settings-branch': <Settings className="w-3.5 h-3.5 text-zinc-100" />,
   browser: <Globe className="w-3.5 h-3.5 text-zinc-200" />,
@@ -157,6 +160,7 @@ function getMinBounds(node: WorkspaceNode): { minW: number; minH: number } {
   if (node.kind === 'ai-local') return { minW: 300, minH: 300 }
   if (node.kind === 'radar') return { minW: 290, minH: 230 }
   if (node.kind === 'gifts') return { minW: 320, minH: 300 }
+  if (node.kind === 'music-mix') return { minW: 360, minH: 480 }
   if (node.kind === 'warmer') return { minW: 270, minH: 220 }
   return { minW: 250, minH: 160 }
 }
@@ -171,6 +175,7 @@ const DEFAULT_WIDTH = (node: WorkspaceNode) => {
   if (node.width) return node.width
   if (node.kind === 'browser') return 520
   if (node.kind === 'gifts') return 380
+  if (node.kind === 'music-mix') return 430
   return 344
 }
 
@@ -188,6 +193,7 @@ const DEFAULT_HEIGHT = (node: WorkspaceNode) => {
   if (node.kind === 'lyric') return 215
   if (node.kind === 'markets') return 370
   if (node.kind === 'gifts') return 470
+  if (node.kind === 'music-mix') return 600
   if (node.kind === 'warmer') return 340
   return 300
 }
@@ -2151,6 +2157,9 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
                           onNotify={onNotify}
                         />
                       )}
+                      {node.kind === 'music-mix' && (
+                        <MusicMixNodeCard node={node} onDelete={deleteNode} />
+                      )}
                       {node.kind === 'weekly-branch' && (
                         <WeeklyBranchNodeCard
                           node={node}
@@ -2458,6 +2467,7 @@ export const NodeCanvas: React.FC<NodeCanvasProps> = ({
           {(
             [
               ['lyric', 'TikTok Studio (Lyrics · AI Carousels)'],
+              ['music-mix', 'Music Mix (Сведение треков)'],
               ['ai', 'AI Workspace (Без ключей)'],
               ['warmer', 'TikTok Warmer Pro'],
               ['media', 'Media Downloader'],
