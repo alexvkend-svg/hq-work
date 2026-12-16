@@ -25,6 +25,7 @@ from modules.lyric_studio.services.audio_service import (
     _clean_artist_title,
     _extract_direct_page_audio,
     _norm_dedup_key,
+    search_tracks as yt_search_tracks,
     upgrade_cover_url,
 )
 from modules.lyric_studio.services.quiz_service import ARTIST_ALIAS_GROUPS
