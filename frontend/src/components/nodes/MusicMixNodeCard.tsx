@@ -642,7 +642,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     }
   }
 
-  const selectTrack = async (deck: 'A' | 'B', item: MixSearchItem, fullMode = false) => {
+  const selectTrack = async (deck: 'A' | 'B', item: MixSearchItem, fullMode = true) => {
     stopMix()
     setPlayRatio(0)
     if (deck === 'A') {

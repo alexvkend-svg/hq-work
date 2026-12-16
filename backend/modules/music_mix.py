@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -38,6 +39,10 @@ CAMELOT_KEYS = [
 
 BROWSER_AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".webm", ".opus", ".ogg", ".wav"}
 
+NODE_BIN = shutil.which("node") or (
+    r"C:\Program Files\nodejs\node.exe" if Path(r"C:\Program Files\nodejs\node.exe").exists() else ""
+)
+
 # Fast in-memory cache for track searches (TTL 5 minutes)
 _SEARCH_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _SEARCH_CACHE_TTL = 300.0
@@ -58,7 +63,7 @@ class MixPrepareRequest(BaseModel):
     previewUrl: str = ""
     sourceUrl: str = ""
     durationSec: Optional[float] = None
-    fullMode: bool = False
+    fullMode: bool = True
 
 
 def _hash_key(text: str) -> str:
@@ -75,7 +80,30 @@ def _resolve_alias_query(query: str) -> str:
     return ""
 
 
-def _search_itunes_mix(query: str, country: str = "RU", limit: int = 18) -> List[Dict[str, Any]]:
+def _relevance_score(query: str, item: Dict[str, Any]) -> float:
+    q_low = query.lower().replace("ё", "е")
+    q_tokens = [t for t in re.split(r"[^a-zа-я0-9]+", q_low) if len(t) >= 2]
+    hay = f"{item.get('artist', '')} {item.get('title', '')}".lower().replace("ё", "е")
+    if not q_tokens:
+        return 0.0
+    matched = sum(1 for tok in q_tokens if tok in hay)
+    score = matched / float(len(q_tokens))
+    # Bonus for direct full-track sources (SoundCloud / YouTube) and studio duration
+    if item.get("source") == "soundcloud":
+        score += 0.25
+    elif item.get("source") == "youtube":
+        score += 0.12
+    dur = float(item.get("durationSec") or 0)
+    if 60 <= dur <= 420:
+        score += 0.08
+    # Prefer original tracks over speed-up / slowed / remix edits unless explicitly requested
+    for edit_tag in ("speed up", "sped up", "slowed", "reverb", "nightcore", "8d", "cover"):
+        if edit_tag in hay and edit_tag not in q_low:
+            score -= 0.18
+    return score
+
+
+def _search_itunes_mix(query: str, country: str = "RU", limit: int = 15) -> List[Dict[str, Any]]:
     encoded = urllib.parse.quote(query)
     url = (
         f"https://itunes.apple.com/search?term={encoded}"
@@ -83,7 +111,7 @@ def _search_itunes_mix(query: str, country: str = "RU", limit: int = 18) -> List
     )
     out: List[Dict[str, Any]] = []
     try:
-        resp = _SHARED_HTTP.get(url, timeout=2.2)
+        resp = _SHARED_HTTP.get(url, timeout=2.0)
         if resp.status_code != 200:
             return out
         for item in resp.json().get("results", []):
@@ -93,7 +121,7 @@ def _search_itunes_mix(query: str, country: str = "RU", limit: int = 18) -> List
             if not title:
                 continue
             cover = upgrade_cover_url(item.get("artworkUrl100") or item.get("artworkUrl60") or "")
-            dur_ms = item.get("trackTimeMillis") or 30000
+            dur_ms = item.get("trackTimeMillis") or 180000
             out.append(
                 {
                     "id": f"itunes_{item.get('trackId') or _hash_key(artist + title)}",
@@ -101,48 +129,9 @@ def _search_itunes_mix(query: str, country: str = "RU", limit: int = 18) -> List
                     "artist": artist or query,
                     "coverUrl": cover,
                     "previewUrl": preview,
-                    "sourceUrl": f"ytsearch1:{artist} - {title} audio",
+                    "sourceUrl": f"scsearch1:{artist} {title}",
                     "durationSec": round(max(10.0, float(dur_ms) / 1000.0), 1),
                     "source": "itunes",
-                }
-            )
-    except Exception:
-        pass
-    return out
-
-
-def _search_deezer_mix(query: str, limit: int = 18) -> List[Dict[str, Any]]:
-    encoded = urllib.parse.quote(query)
-    url = f"https://api.deezer.com/search?q={encoded}&limit={limit}"
-    out: List[Dict[str, Any]] = []
-    try:
-        resp = _SHARED_HTTP.get(url, timeout=1.8)
-        if resp.status_code != 200:
-            return out
-        for item in resp.json().get("data", []):
-            title = (item.get("title_short") or item.get("title") or "").strip()
-            if not title:
-                continue
-            artist_obj = item.get("artist") or {}
-            album_obj = item.get("album") or {}
-            artist = (artist_obj.get("name") or "").strip()
-            preview = (item.get("preview") or "").strip()
-            cover = (
-                album_obj.get("cover_xl")
-                or album_obj.get("cover_big")
-                or album_obj.get("cover_medium")
-                or ""
-            )
-            out.append(
-                {
-                    "id": f"deezer_{item.get('id') or _hash_key(artist + title)}",
-                    "title": title,
-                    "artist": artist or query,
-                    "coverUrl": cover,
-                    "previewUrl": preview,
-                    "sourceUrl": f"ytsearch1:{artist} - {title} audio",
-                    "durationSec": float(item.get("duration") or 30),
-                    "source": "deezer",
                 }
             )
     except Exception:
@@ -195,12 +184,12 @@ def _ytdlp_flat_search(expr: str, platform: str) -> List[Dict[str, Any]]:
     return out
 
 
-def search_mix_tracks(query: str, limit: int = 16) -> List[Dict[str, Any]]:
+def search_mix_tracks(query: str, limit: int = 14) -> List[Dict[str, Any]]:
     q = (query or "").strip()
     if not q:
         return []
 
-    target = max(6, min(25, int(limit or 16)))
+    target = max(6, min(25, int(limit or 14)))
     cache_id = f"{q.lower()}:{target}"
     now = time.time()
     cached = _SEARCH_CACHE.get(cache_id)
@@ -240,54 +229,38 @@ def search_mix_tracks(query: str, limit: int = 16) -> List[Dict[str, Any]]:
     else:
         alias_q = _resolve_alias_query(q)
         pool = ThreadPoolExecutor(max_workers=4)
-        f_ru = pool.submit(_search_itunes_mix, q, "RU", 15)
-        f_us = pool.submit(_search_itunes_mix, q, "US", 15)
-        f_dz = pool.submit(_search_deezer_mix, q, 15)
-        f_al = pool.submit(_search_itunes_mix, alias_q, "RU", 12) if alias_q and alias_q != q.lower() else None
+        f_sc = pool.submit(_ytdlp_flat_search, f"scsearch8:{q}", "soundcloud")
+        f_ru = pool.submit(_search_itunes_mix, q, "RU", 12)
+        f_us = pool.submit(_search_itunes_mix, q, "US", 10)
+        f_al = pool.submit(_search_itunes_mix, alias_q, "RU", 10) if alias_q and alias_q != q.lower() else None
 
-        primary = [f_ru, f_us] + ([f_al] if f_al is not None else [])
-        wait(primary, timeout=1.8)
-        wait([f_dz], timeout=0.35)
+        futs = [f_sc, f_ru, f_us] + ([f_al] if f_al is not None else [])
+        wait(futs, timeout=2.3)
 
-        batches: List[List[Dict[str, Any]]] = []
-        for fut in primary + [f_dz]:
+        candidates: List[Dict[str, Any]] = []
+        for fut in futs:
             if fut.done():
                 try:
-                    batches.append(fut.result())
+                    candidates.extend(fut.result())
                 except Exception:
                     pass
         pool.shutdown(wait=False)
 
-        with_preview: List[Dict[str, Any]] = []
-        without_preview: List[Dict[str, Any]] = []
-        for batch in batches:
-            for item in batch:
-                if item.get("previewUrl"):
-                    with_preview.append(item)
-                else:
-                    without_preview.append(item)
+        # Rank by actual query match & SoundCloud availability so unrelated iTunes noise doesn't bury real songs
+        candidates.sort(key=lambda item: _relevance_score(q, item), reverse=True)
+        strong_hits = [item for item in candidates if _relevance_score(q, item) >= 0.45]
 
-        for item in with_preview + without_preview:
+        # If SoundCloud + iTunes didn't yield strong matches (e.g. Russian transliteration like "трай тру френд фортуна"),
+        # query YouTube Music/Video which resolves Cyrillic phonetics accurately
+        if len(strong_hits) < 2:
+            yt_hits = _ytdlp_flat_search(f"ytsearch6:{q}", "youtube")
+            candidates = yt_hits + candidates
+            candidates.sort(key=lambda item: _relevance_score(q, item), reverse=True)
+
+        for item in candidates:
             _add(item)
             if len(results) >= target:
                 break
-
-        # Fast parallel SoundCloud + YouTube lookup for underground / CIS tracks absent on iTunes/Deezer
-        if len(results) < 4:
-            yt_pool = ThreadPoolExecutor(max_workers=2)
-            f_sc = yt_pool.submit(_ytdlp_flat_search, f"scsearch6:{q}", "soundcloud")
-            f_yt = yt_pool.submit(_ytdlp_flat_search, f"ytsearch6:{q}", "youtube")
-            wait([f_sc, f_yt], timeout=3.8)
-            for fut in (f_sc, f_yt):
-                if fut.done():
-                    try:
-                        for item in fut.result():
-                            _add(item)
-                            if len(results) >= target:
-                                break
-                    except Exception:
-                        pass
-            yt_pool.shutdown(wait=False)
 
     final = results[:target]
     if final:
@@ -315,7 +288,6 @@ def _estimate_bpm_from_energies(energies: List[float], frame_hz: float = 25.0) -
             corr *= 1.08
         return corr
 
-    # Coarse step-2 pass then local +-1 refinement
     coarse_best = max(range(78, 164, 2), key=_score)
     best_bpm = max(range(max(76, coarse_best - 2), min(165, coarse_best + 3)), key=_score)
     return best_bpm
@@ -354,10 +326,8 @@ def _analyze_audio_file(audio_path: Path, key_seed: str, fallback_duration: Opti
     sr = 2000
     dur_sec = max(1.0, len(samples) / float(sr))
 
-    # 40ms frames (25 Hz) -> 80 samples per bucket for instant BPM estimation
     bucket_25hz = 80
     energies: List[float] = []
-    # Analyze first 32 seconds for BPM speed
     max_bpm_samples = min(len(samples), sr * 32)
     for i in range(0, max_bpm_samples, bucket_25hz):
         seg = samples[i : i + bucket_25hz]
@@ -367,7 +337,6 @@ def _analyze_audio_file(audio_path: Path, key_seed: str, fallback_duration: Opti
 
     bpm = _estimate_bpm_from_energies(energies, frame_hz=25.0)
 
-    # 240 high-resolution visual waveform bars for smooth horizontal track dragging
     target_bars = 240
     step = max(1, len(samples) // target_bars)
     bars_raw: List[float] = []
@@ -405,38 +374,21 @@ def _cache_cover(cover_url: str, cache_key: str) -> str:
     if cover_file.exists() and cover_file.stat().st_size > 512:
         return f"/api/music-mix/file/{cover_file.name}"
     try:
-        with httpx.Client(timeout=6.0, follow_redirects=True, headers=UA_HEADERS) as client:
-            resp = client.get(cover_url)
-            if resp.status_code == 200 and len(resp.content) > 512:
-                cover_file.write_bytes(resp.content)
-                return f"/api/music-mix/file/{cover_file.name}"
+        resp = _SHARED_HTTP.get(cover_url, timeout=6.0)
+        if resp.status_code == 200 and len(resp.content) > 512:
+            cover_file.write_bytes(resp.content)
+            return f"/api/music-mix/file/{cover_file.name}"
     except Exception:
         pass
     return cover_url
 
 
-def _fast_download_yt_audio(target_src: str, cache_key: str) -> Path:
-    """Download native audio directly via yt-dlp without slow MP3 re-encoding unless needed."""
-    for ext in (".m4a", ".mp3", ".webm", ".opus", ".ogg", ".wav"):
-        cand = MIX_CACHE_DIR / f"audio_{cache_key}{ext}"
-        if cand.exists() and cand.stat().st_size > 2048:
-            return cand
-
-    # 1) Try direct .mp3 / lmusic.kz link first
-    if "lmusic.kz" in target_src.lower() or re.search(r"\.(mp3|wav|m4a|ogg)(\?.*)?$", target_src, re.IGNORECASE):
-        parsed = _extract_direct_page_audio(target_src)
-        if parsed and parsed.get("audio_url"):
-            with httpx.Client(timeout=20.0, follow_redirects=True, headers=UA_HEADERS) as client:
-                resp = client.get(parsed["audio_url"])
-                resp.raise_for_status()
-                dest = MIX_CACHE_DIR / f"audio_{cache_key}.mp3"
-                dest.write_bytes(resp.content)
-                return dest
-
-    # 2) Fast yt-dlp bestaudio download WITHOUT FFmpegExtractAudio slow re-encode
+def _run_ytdlp_audio(expr: str, cache_key: str) -> Optional[Path]:
+    for p in MIX_CACHE_DIR.glob(f"dl_{cache_key}.*"):
+        p.unlink(missing_ok=True)
     out_tmpl = str(MIX_CACHE_DIR / f"dl_{cache_key}.%(ext)s")
     ydl_opts: Dict[str, Any] = {
-        "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+        "format": "bestaudio/best",
         "outtmpl": out_tmpl,
         "quiet": True,
         "no_warnings": True,
@@ -446,13 +398,16 @@ def _fast_download_yt_audio(target_src: str, cache_key: str) -> Path:
     }
     if FFMPEG_DIR:
         ydl_opts["ffmpeg_location"] = FFMPEG_DIR
+    if NODE_BIN:
+        ydl_opts["js_runtimes"] = {"node": {"path": NODE_BIN}}
+        ydl_opts["remote_components"] = ["ejs:github"]
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.extract_info(target_src, download=True)
+        ydl.extract_info(expr, download=True)
 
     downloaded = [p for p in MIX_CACHE_DIR.glob(f"dl_{cache_key}.*") if p.is_file() and p.stat().st_size > 2048]
     if not downloaded:
-        raise RuntimeError("Не удалось скачать аудиодорожку")
+        return None
 
     src = downloaded[0]
     ext = src.suffix.lower()
@@ -461,7 +416,6 @@ def _fast_download_yt_audio(target_src: str, cache_key: str) -> Path:
         src.replace(dest)
         return dest
 
-    # Convert exotic container (.mp4/.mkv/.ts) directly to audio
     dest = MIX_CACHE_DIR / f"audio_{cache_key}.mp3"
     res = subprocess.run(
         [FFMPEG_BIN, "-y", "-i", str(src), "-vn", "-acodec", "libmp3lame", "-q:a", "2", str(dest)],
@@ -469,20 +423,61 @@ def _fast_download_yt_audio(target_src: str, cache_key: str) -> Path:
         text=True,
     )
     src.unlink(missing_ok=True)
-    if res.returncode != 0 or not dest.exists():
-        raise RuntimeError(f"FFmpeg error: {res.stderr.strip()[:200]}")
-    return dest
+    if res.returncode == 0 and dest.exists():
+        return dest
+    return None
+
+
+def _fast_download_yt_audio(target_src: str, cache_key: str, title: str = "", artist: str = "") -> Path:
+    """Download full-length native audio via direct link, SoundCloud, or YouTube (with cross-source fallback)."""
+    for ext in (".m4a", ".mp3", ".webm", ".opus", ".ogg", ".wav"):
+        cand = MIX_CACHE_DIR / f"audio_{cache_key}{ext}"
+        if cand.exists() and cand.stat().st_size > 2048:
+            return cand
+
+    if "lmusic.kz" in target_src.lower() or re.search(r"\.(mp3|wav|m4a|ogg)(\?.*)?$", target_src, re.IGNORECASE):
+        parsed = _extract_direct_page_audio(target_src)
+        if parsed and parsed.get("audio_url"):
+            resp = _SHARED_HTTP.get(parsed["audio_url"], timeout=16.0)
+            resp.raise_for_status()
+            dest = MIX_CACHE_DIR / f"audio_{cache_key}.mp3"
+            dest.write_bytes(resp.content)
+            return dest
+
+    clean_raw = re.sub(r"[\(\[].*?[\)\]]", " ", f"{artist} {title}")
+    clean_q_clean = re.sub(r"[^a-zа-яё0-9\s]+", " ", clean_raw, flags=re.IGNORECASE)
+    clean_q_clean = re.sub(r"\s+", " ", clean_q_clean).strip()
+
+    attempts: List[str] = []
+    if target_src:
+        attempts.append(target_src)
+    if clean_q_clean and not target_src.startswith("scsearch") and "soundcloud.com" not in target_src.lower():
+        attempts.append(f"scsearch1:{clean_q_clean}")
+    if clean_q_clean and not target_src.startswith("ytsearch"):
+        attempts.append(f"ytsearch1:{clean_q_clean} audio")
+
+    last_err: Exception = RuntimeError("Не удалось скачать полный трек")
+    for expr in attempts:
+        try:
+            res_path = _run_ytdlp_audio(expr, cache_key)
+            if res_path is not None and res_path.exists():
+                return res_path
+        except Exception as exc:
+            last_err = exc
+
+    raise RuntimeError(str(last_err))
 
 
 @router.get("/search")
-async def api_mix_search(q: str = Query(..., min_length=1), limit: int = 16) -> Dict[str, Any]:
+async def api_mix_search(q: str = Query(..., min_length=1), limit: int = 14) -> Dict[str, Any]:
     tracks = search_mix_tracks(q, limit=limit)
     return {"ok": True, "tracks": tracks}
 
 
 @router.post("/prepare")
 async def api_mix_prepare(req: MixPrepareRequest) -> Dict[str, Any]:
-    seed = f"{'full' if req.fullMode else 'prev'}:{req.previewUrl or req.sourceUrl}:{req.artist}:{req.title}"
+    want_full = bool(req.fullMode)
+    seed = f"{'full' if want_full else 'prev'}:{req.sourceUrl or req.previewUrl}:{req.artist}:{req.title}"
     cache_key = _hash_key(seed)
     meta_file = MIX_CACHE_DIR / f"meta_{cache_key}.json"
 
@@ -496,9 +491,20 @@ async def api_mix_prepare(req: MixPrepareRequest) -> Dict[str, Any]:
             pass
 
     audio_file: Optional[Path] = None
+    is_full_loaded = False
 
-    # Fast path 1: direct native download of iTunes .m4a / Deezer .mp3 preview (ZERO ffmpeg transcoding!)
-    if not req.fullMode and req.previewUrl:
+    # Always prioritize FULL track (SoundCloud direct / YT android / direct MP3)
+    if want_full or not req.previewUrl:
+        target_src = req.sourceUrl.strip() or f"scsearch1:{req.artist} {req.title}"
+        try:
+            audio_file = _fast_download_yt_audio(target_src, cache_key, title=req.title, artist=req.artist)
+            is_full_loaded = True
+        except Exception as exc:
+            if not req.previewUrl:
+                raise HTTPException(status_code=502, detail=f"Не удалось загрузить аудио: {exc}")
+
+    # Fallback to 30s preview ONLY if explicit preview-only mode or full download unavailable
+    if audio_file is None and req.previewUrl:
         ext_guess = ".m4a" if ".m4a" in req.previewUrl.lower() else ".mp3"
         dest_preview = MIX_CACHE_DIR / f"audio_{cache_key}{ext_guess}"
         if dest_preview.exists() and dest_preview.stat().st_size > 2048:
@@ -514,27 +520,9 @@ async def api_mix_prepare(req: MixPrepareRequest) -> Dict[str, Any]:
                 except Exception:
                     pass
 
-    # Path 2: YouTube / SoundCloud / full track direct native bestaudio download
     if audio_file is None:
-        target_src = req.sourceUrl.strip() or f"ytsearch1:{req.artist} - {req.title} audio"
-        try:
-            audio_file = _fast_download_yt_audio(target_src, cache_key)
-        except Exception as exc:
-            if req.previewUrl:
-                ext_guess = ".m4a" if ".m4a" in req.previewUrl.lower() else ".mp3"
-                dest_fb = MIX_CACHE_DIR / f"audio_{cache_key}{ext_guess}"
-                try:
-                    with httpx.Client(timeout=8.0, follow_redirects=True, headers=UA_HEADERS) as client:
-                        resp = client.get(req.previewUrl)
-                        if resp.status_code == 200 and len(resp.content) > 2048:
-                            dest_fb.write_bytes(resp.content)
-                            audio_file = dest_fb
-                except Exception:
-                    pass
-            if audio_file is None:
-                raise HTTPException(status_code=502, detail=f"Не удалось загрузить аудио: {exc}")
+        raise HTTPException(status_code=502, detail="Не удалось загрузить аудиодорожку")
 
-    # Analyze waveform/BPM fast; keep direct HTTPS cover URL for instant rendering without blocking prepare
     analysis = _analyze_audio_file(audio_file, f"{req.artist}:{req.title}", req.durationSec)
     local_cover = req.coverUrl if req.coverUrl.startswith(("http://", "https://")) else _cache_cover(req.coverUrl, cache_key)
 
@@ -546,12 +534,12 @@ async def api_mix_prepare(req: MixPrepareRequest) -> Dict[str, Any]:
         "coverUrl": local_cover,
         "audioUrl": f"/api/music-mix/file/{audio_file.name}",
         "durationSec": analysis["durationSec"],
-        "displayDurationSec": req.durationSec or analysis["durationSec"],
+        "displayDurationSec": analysis["durationSec"] if is_full_loaded else (req.durationSec or analysis["durationSec"]),
         "bpm": analysis["bpm"],
         "camelotKey": analysis["camelotKey"],
         "peaks": analysis["peaks"],
-        "isFull": bool(req.fullMode or not req.previewUrl),
-        "canLoadFull": bool(not req.fullMode and (req.sourceUrl or req.title)),
+        "isFull": is_full_loaded,
+        "canLoadFull": bool(not is_full_loaded and (req.sourceUrl or req.title)),
         "previewUrl": req.previewUrl,
         "sourceUrl": req.sourceUrl,
     }
