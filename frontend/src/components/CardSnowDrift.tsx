@@ -38,17 +38,30 @@ export const CardSnowDrift: React.FC<CardSnowDriftProps> = React.memo(({ nodeId,
       bins[i] = Math.min(maxPileRef.current * 0.32, (1.5 + wave * 1.3) * Math.pow(edgeTaper, 0.55))
     }
 
+    const ctx = canvas.getContext('2d', { alpha: true })
+    if (!ctx) return
+
     let cssW = Math.max(80, wrap.clientWidth || 180)
-    const redraw = () => {
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      const dpr = Math.min(2, window.devicePixelRatio || 1)
-      const w = Math.max(80, wrap.clientWidth || cssW)
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1)
+    let cachedGrad: CanvasGradient | null = null
+    let lastGradTop = -1
+
+    const syncCanvasSize = (widthPx: number) => {
+      const w = Math.max(80, Math.round(widthPx))
       cssW = w
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(CANVAS_H * dpr)) {
-        canvas.width = Math.round(w * dpr)
-        canvas.height = Math.round(CANVAS_H * dpr)
+      const targetW = Math.round(w * dpr)
+      const targetH = Math.round(CANVAS_H * dpr)
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW
+        canvas.height = targetH
+        cachedGrad = null
       }
+    }
+
+    syncCanvasSize(cssW)
+
+    const redraw = () => {
+      const w = cssW
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, w, CANVAS_H)
 
@@ -80,20 +93,28 @@ export const CardSnowDrift: React.FC<CardSnowDriftProps> = React.memo(({ nodeId,
       ctx.lineTo(w, baseY)
       ctx.closePath()
 
-      const grad = ctx.createLinearGradient(0, Math.max(0, baseY - maxVal - 1), 0, baseY + 2)
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.92)')
-      grad.addColorStop(0.68, 'rgba(235, 242, 255, 0.78)')
-      grad.addColorStop(1, 'rgba(220, 232, 255, 0.0)')
-      ctx.fillStyle = grad
+      const gradTop = Math.max(0, Math.round(baseY - maxVal - 1))
+      if (!cachedGrad || Math.abs(gradTop - lastGradTop) > 2) {
+        lastGradTop = gradTop
+        const g = ctx.createLinearGradient(0, gradTop, 0, baseY + 2)
+        g.addColorStop(0, 'rgba(255, 255, 255, 0.92)')
+        g.addColorStop(0.68, 'rgba(235, 242, 255, 0.78)')
+        g.addColorStop(1, 'rgba(220, 232, 255, 0.0)')
+        cachedGrad = g
+      }
+      ctx.fillStyle = cachedGrad
       ctx.fill()
 
-      // Soft top specular frost rim
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)'
       ctx.lineWidth = 0.8
       ctx.stroke()
     }
 
-    const ro = new ResizeObserver(() => scheduleRedraw())
+    const ro = new ResizeObserver((entries) => {
+      const nextW = entries[0]?.contentRect?.width
+      if (nextW && nextW > 20) syncCanvasSize(nextW)
+      scheduleRedraw()
+    })
     ro.observe(wrap)
 
     let redrawRaf = 0

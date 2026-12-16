@@ -41,7 +41,7 @@ export interface SnowOverlayProps {
 
 // Lightweight 60fps falling snow pool + zero-GC scatter burst pool (card snowdrifts render inside each card DOM with 0ms lag!)
 const MAX_FLAKES = 58
-const MAX_SCATTER = 180
+const MAX_SCATTER = 72
 
 export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
   ({ enabled, intensity = 60, maxPile = 8, speed = 1.0, shakeToken = 0, throttled = false }) => {
@@ -85,7 +85,7 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
       let lastRectRefresh = 0
 
       const resize = () => {
-        const dpr = Math.min(2, window.devicePixelRatio || 1)
+        const dpr = Math.min(1.5, window.devicePixelRatio || 1)
         W = window.innerWidth
         H = window.innerHeight
         canvas.width = Math.round(W * dpr)
@@ -127,7 +127,9 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
       let lastHandledShake = shakeFlagRef.current
 
       const refreshRects = (now: number) => {
-        if (!rectsDirty && now - lastRectRefresh < 500) return
+        const elapsed = now - lastRectRefresh
+        if (elapsed < 180) return
+        if (!rectsDirty && elapsed < 950) return
         rectsDirty = false
         lastRectRefresh = now
         const next: CachedCardRect[] = []
@@ -161,35 +163,37 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
         }
       }
 
-      const mouse = { x: -9999, y: -9999, vx: 0, active: false }
+      const mouse = { x: -9999, y: -9999, prevX: -9999, vx: 0, active: false, pending: false }
       const onMouseMove = (e: MouseEvent) => {
-        const vx = mouse.active ? e.clientX - mouse.x : 0
-        mouse.vx = vx
+        mouse.vx = mouse.active ? e.clientX - mouse.x : 0
+        mouse.prevX = mouse.x
         mouse.x = e.clientX
         mouse.y = e.clientY
         mouse.active = true
+        mouse.pending = true
+      }
+      window.addEventListener('mousemove', onMouseMove, { passive: true })
 
-        // Brush/knock accumulated snow off any card when swiping cursor along its top edge!
+      const processMouseBrush = () => {
+        if (!mouse.pending || cachedRects.length === 0) return
+        mouse.pending = false
+        const mx = mouse.x
+        const my = mouse.y
+        const vx = mouse.vx
         const speedMag = Math.abs(vx)
-        if (cachedRects.length === 0) return
-        for (const cr of cachedRects) {
-          if (
-            e.clientX >= cr.left - 8 &&
-            e.clientX <= cr.right + 8 &&
-            e.clientY >= cr.top - 18 &&
-            e.clientY <= cr.top + 14
-          ) {
-            const normX = Math.max(0, Math.min(1, (e.clientX - cr.left) / cr.width))
+        for (let c = 0; c < cachedRects.length; c++) {
+          const cr = cachedRects[c]
+          if (mx >= cr.left - 8 && mx <= cr.right + 8 && my >= cr.top - 18 && my <= cr.top + 14) {
+            const normX = Math.max(0, Math.min(1, (mx - cr.left) / cr.width))
             const radiusNorm = Math.max(0.08, Math.min(0.28, 30 / cr.width))
             const strength = Math.min(1.6, 0.45 + speedMag * 0.05)
             const removed = cardSnowBus.brush(cr.nodeId, normX, radiusNorm, strength)
-            if (removed > 0.12) {
-              spawnScatter(e.clientX, cr.top, Math.min(10, Math.max(3, Math.round(removed * 1.8))), vx)
+            if (removed > 0.14) {
+              spawnScatter(mx, cr.top, Math.min(4, Math.max(2, Math.round(removed * 1.1))), vx)
             }
           }
         }
       }
-      window.addEventListener('mousemove', onMouseMove, { passive: true })
 
       const getActiveCount = () => {
         const pct = Math.max(10, Math.min(100, settingsRef.current.intensity))
@@ -246,6 +250,7 @@ export const SnowOverlay: React.FC<SnowOverlayProps> = React.memo(
         lastDraw = now
 
         refreshRects(now)
+        processMouseBrush()
 
         // Handle "Стряхнуть весь снег"
         if (shakeFlagRef.current !== lastHandledShake) {

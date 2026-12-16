@@ -512,6 +512,7 @@ function scheduleMixGraph(
 
 export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDelete }) => {
   const [queryA, setQueryA] = useState('')
+  const [platformA, setPlatformA] = useState<'ytmusic' | 'soundcloud'>('ytmusic')
   const [resultsA, setResultsA] = useState<MixSearchItem[]>([])
   const [searchingA, setSearchingA] = useState(false)
   const [loadingA, setLoadingA] = useState(false)
@@ -520,6 +521,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
   const [errorA, setErrorA] = useState('')
 
   const [queryB, setQueryB] = useState('')
+  const [platformB, setPlatformB] = useState<'ytmusic' | 'soundcloud'>('ytmusic')
   const [resultsB, setResultsB] = useState<MixSearchItem[]>([])
   const [searchingB, setSearchingB] = useState(false)
   const [loadingB, setLoadingB] = useState(false)
@@ -610,9 +612,10 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     return await ctx.decodeAudioData(arr)
   }
 
-  const runSearch = async (deck: 'A' | 'B') => {
+  const runSearch = async (deck: 'A' | 'B', overridePlatform?: 'ytmusic' | 'soundcloud') => {
     const q = (deck === 'A' ? queryA : queryB).trim()
     if (!q) return
+    const plat = overridePlatform || (deck === 'A' ? platformA : platformB)
     if (deck === 'A') {
       setSearchingA(true)
       setErrorA('')
@@ -622,7 +625,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     }
     try {
       const res = await apiRequest<{ ok: boolean; tracks: MixSearchItem[] }>(
-        `/api/music-mix/search?q=${encodeURIComponent(q)}&limit=12`,
+        `/api/music-mix/search?q=${encodeURIComponent(q)}&platform=${encodeURIComponent(plat)}&limit=14`,
       )
       const list = res.tracks || []
       if (deck === 'A') {
@@ -1074,7 +1077,6 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     return out
   }, [trackB, timing, settings.volume, placeholderBars])
 
-  const activeHeroTrack = trackB || trackA
   const canPlay = Boolean(bufARef.current || bufBRef.current)
 
   return (
@@ -1153,6 +1155,19 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
         </div>
 
         <div className="flex items-center gap-1">
+          <select
+            value={platformA}
+            onChange={(e) => {
+              const p = e.target.value as 'ytmusic' | 'soundcloud'
+              setPlatformA(p)
+              if (queryA.trim()) runSearch('A', p)
+            }}
+            title="Источник поиска (как в TikTok Studio)"
+            className="h-7 rounded-lg bg-[#111114] border border-white/10 px-1.5 font-mono-num text-[10px] text-zinc-300 focus:outline-none shrink-0"
+          >
+            <option value="ytmusic">YT</option>
+            <option value="soundcloud">SC</option>
+          </select>
           <div className="relative flex-1 min-w-0">
             <Search className="w-3 h-3 text-zinc-500 absolute left-2 top-2 pointer-events-none" />
             <input
@@ -1440,14 +1455,14 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
         </div>
       </div>
 
-      {/* BOTTOM TRACK (НИЖНЯЯ ДОРОЖКА): Spotify Info + Dedicated Search & Reset */}
+      {/* BOTTOM TRACK (НИЖНЯЯ ДОРОЖКА): Track B Info ONLY + Dedicated Search & Reset */}
       <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2 space-y-1.5 shrink-0">
-        {activeHeroTrack && (
+        {trackB && (
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.06]">
             <div className="flex items-center gap-2 min-w-0">
-              {activeHeroTrack.coverUrl ? (
+              {trackB.coverUrl ? (
                 <img
-                  src={resolveUrl(activeHeroTrack.coverUrl)}
+                  src={resolveUrl(trackB.coverUrl)}
                   alt=""
                   className="w-9 h-9 rounded-md object-cover shrink-0 border border-white/10"
                 />
@@ -1458,21 +1473,21 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
               )}
               <div className="min-w-0">
                 <div className="text-[11.5px] font-semibold text-zinc-100 truncate">
-                  {trackB ? trackB.title : trackA?.title}
+                  {trackB.title}
                 </div>
                 <div className="text-[10px] text-zinc-400 truncate">
-                  {trackB ? trackB.artist : trackA?.artist}
+                  {trackB.artist}
                 </div>
               </div>
             </div>
             <div className="text-right font-mono-num shrink-0 space-y-0.5">
-              <div className="text-[10px] text-zinc-300">{(trackB || trackA)?.bpm} bpm</div>
+              <div className="text-[10px] text-zinc-300">{trackB.bpm} bpm</div>
               <div className="flex items-center justify-end gap-1 text-[9.5px]">
                 <span className="px-1 py-0.2 rounded bg-amber-500/15 border border-amber-400/30 text-amber-300">
-                  {(trackB || trackA)?.camelotKey}
+                  {trackB.camelotKey}
                 </span>
                 <span className="text-zinc-500">
-                  {formatDuration((trackB || trackA)?.displayDurationSec || (trackB || trackA)?.durationSec)}
+                  {formatDuration(trackB.displayDurationSec || trackB.durationSec)}
                 </span>
               </div>
             </div>
@@ -1521,6 +1536,19 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
         </div>
 
         <div className="flex items-center gap-1">
+          <select
+            value={platformB}
+            onChange={(e) => {
+              const p = e.target.value as 'ytmusic' | 'soundcloud'
+              setPlatformB(p)
+              if (queryB.trim()) runSearch('B', p)
+            }}
+            title="Источник поиска (как в TikTok Studio)"
+            className="h-7 rounded-lg bg-[#111114] border border-white/10 px-1.5 font-mono-num text-[10px] text-zinc-300 focus:outline-none shrink-0"
+          >
+            <option value="ytmusic">YT</option>
+            <option value="soundcloud">SC</option>
+          </select>
           <div className="relative flex-1 min-w-0">
             <Search className="w-3 h-3 text-zinc-500 absolute left-2 top-2 pointer-events-none" />
             <input

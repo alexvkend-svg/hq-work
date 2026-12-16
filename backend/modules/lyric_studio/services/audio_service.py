@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import urllib.parse
 from pathlib import Path
@@ -165,7 +166,7 @@ def _fetch_catalog_tracks(query: str, limit: int = 50) -> List[SearchTrackItem]:
         )
 
     try:
-        with httpx.Client(timeout=8.0, follow_redirects=True, headers=UA_HEADERS) as client:
+        with httpx.Client(timeout=2.2, follow_redirects=True, headers=UA_HEADERS) as client:
             # 1) iTunes Search API (RU + US storefronts, limit=50)
             for country in ("RU", "US"):
                 if len(out) >= limit:
@@ -378,6 +379,12 @@ def download_track(
         }
         if FFMPEG_DIR:
             ydl_opts["ffmpeg_location"] = FFMPEG_DIR
+        node_bin = shutil.which("node") or (
+            r"C:\Program Files\nodejs\node.exe" if Path(r"C:\Program Files\nodejs\node.exe").exists() else ""
+        )
+        if node_bin:
+            ydl_opts["js_runtimes"] = {"node": {"path": node_bin}}
+            ydl_opts["remote_components"] = ["ejs:github"]
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True) or {}

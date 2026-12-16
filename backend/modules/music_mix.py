@@ -184,85 +184,51 @@ def _ytdlp_flat_search(expr: str, platform: str) -> List[Dict[str, Any]]:
     return out
 
 
-def search_mix_tracks(query: str, limit: int = 14) -> List[Dict[str, Any]]:
+def search_mix_tracks(query: str, platform: str = "ytmusic", limit: int = 14) -> List[Dict[str, Any]]:
+    """Reuse TikTok Studio track search (audio_service.search_tracks) for accurate YouTube / SoundCloud / URL hits."""
     q = (query or "").strip()
     if not q:
         return []
 
+    plat = platform if platform in ("ytmusic", "soundcloud", "url") else "ytmusic"
     target = max(6, min(25, int(limit or 14)))
-    cache_id = f"{q.lower()}:{target}"
+    cache_id = f"{plat}:{q.lower()}:{target}"
     now = time.time()
     cached = _SEARCH_CACHE.get(cache_id)
     if cached and (now - cached[0]) < _SEARCH_CACHE_TTL:
         return cached[1]
 
-    is_url = q.startswith("http://") or q.startswith("https://")
-    results: List[Dict[str, Any]] = []
+    raw_items = yt_search_tracks(q, platform=plat, limit=target)
+    candidates: List[Dict[str, Any]] = []
+    for item in raw_items:
+        candidates.append(
+            {
+                "id": f"{item.platform or plat}_{item.id}",
+                "title": item.title,
+                "artist": item.artist,
+                "coverUrl": item.thumbnail or "",
+                "previewUrl": "",
+                "sourceUrl": item.webpageUrl,
+                "durationSec": item.durationSec,
+                "source": item.platform or plat,
+            }
+        )
+
+    if not q.startswith(("http://", "https://")):
+        candidates.sort(key=lambda it: _relevance_score(q, it), reverse=True)
+
+    final: List[Dict[str, Any]] = []
     seen: set[str] = set()
+    for it in candidates:
+        key = _norm_dedup_key(str(it.get("artist") or ""), str(it.get("title") or ""))
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        final.append(it)
+        if len(final) >= target:
+            break
 
-    def _add(item: Dict[str, Any]) -> None:
-        key = _norm_dedup_key(str(item.get("artist") or ""), str(item.get("title") or ""))
-        if not key or key in seen:
-            return
-        seen.add(key)
-        results.append(item)
-
-    if is_url:
-        if "lmusic.kz" in q.lower() or re.search(r"\.(mp3|wav|m4a|ogg)(\?.*)?$", q, re.IGNORECASE):
-            parsed = _extract_direct_page_audio(q)
-            if parsed:
-                _add(
-                    {
-                        "id": f"url_{_hash_key(q)}",
-                        "title": parsed["title"],
-                        "artist": parsed["artist"],
-                        "coverUrl": parsed["thumbnail"],
-                        "previewUrl": "",
-                        "sourceUrl": q,
-                        "durationSec": None,
-                        "source": "url",
-                    }
-                )
-        if not results:
-            for item in _ytdlp_flat_search(q, "url"):
-                _add(item)
-    else:
-        alias_q = _resolve_alias_query(q)
-        pool = ThreadPoolExecutor(max_workers=4)
-        f_sc = pool.submit(_ytdlp_flat_search, f"scsearch8:{q}", "soundcloud")
-        f_ru = pool.submit(_search_itunes_mix, q, "RU", 12)
-        f_us = pool.submit(_search_itunes_mix, q, "US", 10)
-        f_al = pool.submit(_search_itunes_mix, alias_q, "RU", 10) if alias_q and alias_q != q.lower() else None
-
-        futs = [f_sc, f_ru, f_us] + ([f_al] if f_al is not None else [])
-        wait(futs, timeout=2.3)
-
-        candidates: List[Dict[str, Any]] = []
-        for fut in futs:
-            if fut.done():
-                try:
-                    candidates.extend(fut.result())
-                except Exception:
-                    pass
-        pool.shutdown(wait=False)
-
-        # Rank by actual query match & SoundCloud availability so unrelated iTunes noise doesn't bury real songs
-        candidates.sort(key=lambda item: _relevance_score(q, item), reverse=True)
-        strong_hits = [item for item in candidates if _relevance_score(q, item) >= 0.45]
-
-        # If SoundCloud + iTunes didn't yield strong matches (e.g. Russian transliteration like "трай тру френд фортуна"),
-        # query YouTube Music/Video which resolves Cyrillic phonetics accurately
-        if len(strong_hits) < 2:
-            yt_hits = _ytdlp_flat_search(f"ytsearch6:{q}", "youtube")
-            candidates = yt_hits + candidates
-            candidates.sort(key=lambda item: _relevance_score(q, item), reverse=True)
-
-        for item in candidates:
-            _add(item)
-            if len(results) >= target:
-                break
-
-    final = results[:target]
     if final:
         _SEARCH_CACHE[cache_id] = (now, final)
     return final
@@ -469,8 +435,12 @@ def _fast_download_yt_audio(target_src: str, cache_key: str, title: str = "", ar
 
 
 @router.get("/search")
-async def api_mix_search(q: str = Query(..., min_length=1), limit: int = 14) -> Dict[str, Any]:
-    tracks = search_mix_tracks(q, limit=limit)
+async def api_mix_search(
+    q: str = Query(..., min_length=1),
+    platform: str = Query("ytmusic"),
+    limit: int = 14,
+) -> Dict[str, Any]:
+    tracks = search_mix_tracks(q, platform=platform, limit=limit)
     return {"ok": True, "tracks": tracks}
 
 
