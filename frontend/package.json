@@ -2,7 +2,7 @@
   "name": "hq-work",
   "private": true,
   "version": "2.0.0",
-  "appVersion": "1.11",
+  "appVersion": "1.12",
   "description": "OBHOD Space — Commercial Obsidian Node Workspace by OBHOD STUDIO",
   "author": "OBHOD STUDIO",
   "main": "dist-electron/main.js",

@@ -297,32 +297,52 @@ function drawLiquidGlassRect(
   r: number,
   opts?: {
     fillTop?: string
+    fillMid?: string
     fillBottom?: string
     border?: string
+    borderWidth?: number
     topHighlight?: string
   },
 ): void {
   const grad = ctx.createLinearGradient(x, y, x, y + h)
   grad.addColorStop(0, opts?.fillTop ?? 'rgba(255, 255, 255, 0.11)')
-  grad.addColorStop(0.55, 'rgba(255, 255, 255, 0.045)')
+  if (opts?.fillMid) {
+    grad.addColorStop(0.55, opts.fillMid)
+  } else if (!opts?.fillTop && !opts?.fillBottom) {
+    grad.addColorStop(0.55, 'rgba(255, 255, 255, 0.045)')
+  }
   grad.addColorStop(1, opts?.fillBottom ?? 'rgba(255, 255, 255, 0.025)')
 
   roundedRectPath(ctx, x, y, w, h, r)
   ctx.fillStyle = grad
   ctx.fill()
 
-  ctx.lineWidth = 1.6
-  ctx.strokeStyle = opts?.border ?? 'rgba(255, 255, 255, 0.17)'
-  ctx.stroke()
-
+  // Clear outer drop shadow before drawing crisp inner sheen and hairline border
   ctx.save()
+  ctx.shadowColor = 'transparent'
+  ctx.shadowBlur = 0
+  ctx.shadowOffsetX = 0
+  ctx.shadowOffsetY = 0
+
   roundedRectPath(ctx, x + 1, y + 1, w - 2, h - 2, Math.max(2, r - 1))
   ctx.clip()
-  const topSheen = ctx.createLinearGradient(x, y, x, y + Math.min(48, h * 0.45))
-  topSheen.addColorStop(0, opts?.topHighlight ?? 'rgba(255, 255, 255, 0.18)')
+  const sheenH = Math.min(34, h * 0.42)
+  const topSheen = ctx.createLinearGradient(x, y, x, y + sheenH)
+  topSheen.addColorStop(0, opts?.topHighlight ?? 'rgba(255, 255, 255, 0.14)')
   topSheen.addColorStop(1, 'rgba(255, 255, 255, 0)')
   ctx.fillStyle = topSheen
-  ctx.fillRect(x, y, w, Math.min(48, h * 0.45))
+  ctx.fillRect(x, y, w, sheenH)
+  ctx.restore()
+
+  ctx.save()
+  ctx.shadowColor = 'transparent'
+  ctx.shadowBlur = 0
+  ctx.shadowOffsetX = 0
+  ctx.shadowOffsetY = 0
+  roundedRectPath(ctx, x + 0.6, y + 0.6, w - 1.2, h - 1.2, Math.max(2, r - 0.6))
+  ctx.lineWidth = opts?.borderWidth ?? 1.25
+  ctx.strokeStyle = opts?.border ?? 'rgba(255, 255, 255, 0.17)'
+  ctx.stroke()
   ctx.restore()
 }
 
@@ -707,14 +727,15 @@ function drawTopWatermarkPill(
   const centerY = y + pillH / 2
 
   ctx.save()
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
-  ctx.shadowBlur = 26
-  ctx.shadowOffsetY = 10
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.42)'
+  ctx.shadowBlur = 22
+  ctx.shadowOffsetY = 8
   drawLiquidGlassRect(ctx, pillX, y, pillW, pillH, pillH / 2, {
-    fillTop: 'rgba(22, 23, 30, 0.84)',
-    fillBottom: 'rgba(12, 13, 18, 0.78)',
-    border: 'rgba(255, 255, 255, 0.22)',
-    topHighlight: 'rgba(255, 255, 255, 0.16)',
+    fillTop: 'rgba(26, 28, 36, 0.88)',
+    fillBottom: 'rgba(14, 15, 21, 0.92)',
+    border: 'rgba(255, 255, 255, 0.16)',
+    borderWidth: 1.2,
+    topHighlight: 'rgba(255, 255, 255, 0.08)',
   })
   ctx.restore()
 
