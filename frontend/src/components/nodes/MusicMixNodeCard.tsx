@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Download,
   Loader2,
+  MoveHorizontal,
   Music2,
   Pause,
   Play,
@@ -61,6 +62,26 @@ interface MixSettings {
   bpmSync: boolean
 }
 
+interface MixTiming {
+  refBpm: number
+  rateB: number
+  durA: number
+  durB: number
+  effectiveDurB: number
+  transSec: number
+  leadSec: number
+  tailSec: number
+  totalTimelineSec: number
+  maxOffsetA: number
+  maxOffsetB: number
+  cueA: number
+  cueB: number
+  xStartPct: number
+  xEndPct: number
+  xMidPct: number
+  xSwapPct: number
+}
+
 interface MusicMixNodeCardProps {
   node: WorkspaceNode
   onDelete: (id: string) => void
@@ -73,27 +94,34 @@ const PRESET_MAP: Record<MixPreset, { volume: VolumeCurveMode; eq: EqCurveMode; 
   blend: { volume: 'crossfade', eq: 'smooth-eq', effect: 'low-pass' },
 }
 
-const VOLUME_LABELS: Record<VolumeCurveMode, string> = {
-  overlap: 'Overlap',
-  crossfade: 'Crossfade',
-  cut: 'Cut',
-}
+const VOLUME_OPTIONS: [VolumeCurveMode, string][] = [
+  ['overlap', 'Overlap'],
+  ['crossfade', 'Crossfade'],
+  ['cut', 'Cut'],
+]
 
-const EQ_LABELS: Record<EqCurveMode, string> = {
-  'end-bass-swap': 'End bass swap',
-  'mid-swap': 'Mid swap',
-  'smooth-eq': 'Smooth EQ',
-  flat: 'Flat',
-}
+const EQ_OPTIONS: [EqCurveMode, string][] = [
+  ['end-bass-swap', 'End bass swap'],
+  ['mid-swap', 'Mid swap'],
+  ['smooth-eq', 'Smooth EQ'],
+  ['flat', 'Flat'],
+]
 
-const EFFECT_LABELS: Record<EffectCurveMode, string> = {
-  'low-pass': 'Low pass...',
-  'high-pass': 'High pass',
-  'echo-wash': 'Echo wash',
-  none: 'None',
-}
+const EFFECT_OPTIONS: [EffectCurveMode, string][] = [
+  ['low-pass', 'Low pass...'],
+  ['high-pass', 'High pass'],
+  ['echo-wash', 'Echo wash'],
+  ['none', 'None'],
+]
 
+const VOLUME_LABELS = Object.fromEntries(VOLUME_OPTIONS) as Record<VolumeCurveMode, string>
+const EQ_LABELS = Object.fromEntries(EQ_OPTIONS) as Record<EqCurveMode, string>
+const EFFECT_LABELS = Object.fromEntries(EFFECT_OPTIONS) as Record<EffectCurveMode, string>
 const BAR_OPTIONS: (2 | 4 | 8 | 16)[] = [2, 4, 8, 16]
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v))
+}
 
 function resolveUrl(url: string): string {
   if (!url) return ''
@@ -102,11 +130,67 @@ function resolveUrl(url: string): string {
 }
 
 function formatDuration(sec?: number | null): string {
-  if (!sec || !Number.isFinite(sec) || sec <= 0) return '0:30'
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '0:00'
   const total = Math.round(sec)
   const m = Math.floor(total / 60)
   const s = total % 60
   return `${m}:${String(s).padStart(2, '0')}`
+}
+
+function computeMixTiming(
+  durA: number,
+  durB: number,
+  trackA: MixPreparedTrack | null,
+  trackB: MixPreparedTrack | null,
+  settings: MixSettings,
+  offsetA: number,
+  offsetB: number,
+): MixTiming {
+  const refBpm = trackA?.bpm || trackB?.bpm || 124
+  const rateB =
+    settings.bpmSync && trackA?.bpm && trackB?.bpm
+      ? clamp(trackA.bpm / trackB.bpm, 0.84, 1.18)
+      : 1.0
+  const effectiveDurB = durB > 0 ? durB / rateB : 0
+
+  const rawTrans = (settings.bars * 4 * 60) / Math.max(70, refBpm)
+  const capA = durA > 0 ? durA * 0.72 : 12
+  const capB = effectiveDurB > 0 ? effectiveDurB * 0.72 : 12
+  const transSec = clamp(rawTrans, 2.4, Math.min(capA, capB))
+
+  const leadSec = Math.min(3.5, transSec * 0.45)
+  const tailSec = Math.min(4.0, transSec * 0.5)
+  const totalTimelineSec = leadSec + transSec + tailSec
+
+  const maxOffsetA = Math.max(0, durA - (leadSec + transSec))
+  const maxOffsetB = Math.max(0, durB - (transSec + tailSec) * rateB)
+  const cueA = clamp(offsetA, 0, maxOffsetA)
+  const cueB = clamp(offsetB, 0, maxOffsetB)
+
+  const xStartPct = (leadSec / totalTimelineSec) * 100
+  const xEndPct = ((leadSec + transSec) / totalTimelineSec) * 100
+  const xMidPct = (xStartPct + xEndPct) * 0.5
+  const xSwapPct = xStartPct + (xEndPct - xStartPct) * 0.72
+
+  return {
+    refBpm,
+    rateB,
+    durA,
+    durB,
+    effectiveDurB,
+    transSec,
+    leadSec,
+    tailSec,
+    totalTimelineSec,
+    maxOffsetA,
+    maxOffsetB,
+    cueA,
+    cueB,
+    xStartPct,
+    xEndPct,
+    xMidPct,
+    xSwapPct,
+  }
 }
 
 function encodeWavFromAudioBuffer(buffer: AudioBuffer): Blob {
@@ -154,10 +238,11 @@ function scheduleMixGraph(
   trackA: MixPreparedTrack | null,
   trackB: MixPreparedTrack | null,
   settings: MixSettings,
+  offsetA: number,
+  offsetB: number,
   startAtOffsetSec: number,
   t0: number,
-): { totalTimelineSec: number; leadSec: number; transSec: number; stopSources: () => void } {
-  const refBpm = trackA?.bpm || trackB?.bpm || 124
+): { totalTimelineSec: number; stopSources: () => void } {
   const durA = bufA?.duration || 0
   const durB = bufB?.duration || 0
 
@@ -165,12 +250,11 @@ function scheduleMixGraph(
     const srcA = ctx.createBufferSource()
     srcA.buffer = bufA
     srcA.connect(dest)
-    const offset = Math.max(0, Math.min(durA - 0.1, startAtOffsetSec))
+    const offset = clamp(offsetA + startAtOffsetSec, 0, Math.max(0, durA - 0.1))
     srcA.start(t0, offset)
+    const rem = Math.max(0.1, durA - offset)
     return {
-      totalTimelineSec: durA,
-      leadSec: 0,
-      transSec: durA,
+      totalTimelineSec: Math.max(1, durA - clamp(offsetA, 0, Math.max(0, durA - 1))),
       stopSources: () => {
         try {
           srcA.stop()
@@ -179,18 +263,17 @@ function scheduleMixGraph(
         }
       },
     }
+    void rem
   }
 
   if (!bufA && bufB) {
     const srcB = ctx.createBufferSource()
     srcB.buffer = bufB
     srcB.connect(dest)
-    const offset = Math.max(0, Math.min(durB - 0.1, startAtOffsetSec))
+    const offset = clamp(offsetB + startAtOffsetSec, 0, Math.max(0, durB - 0.1))
     srcB.start(t0, offset)
     return {
-      totalTimelineSec: durB,
-      leadSec: 0,
-      transSec: durB,
+      totalTimelineSec: Math.max(1, durB - clamp(offsetB, 0, Math.max(0, durB - 1))),
       stopSources: () => {
         try {
           srcB.stop()
@@ -202,35 +285,24 @@ function scheduleMixGraph(
   }
 
   if (!bufA || !bufB) {
-    return { totalTimelineSec: 12, leadSec: 3, transSec: 6, stopSources: () => {} }
+    return { totalTimelineSec: 12, stopSources: () => {} }
   }
 
-  const rateB =
-    settings.bpmSync && trackA?.bpm && trackB?.bpm
-      ? Math.max(0.84, Math.min(1.18, trackA.bpm / trackB.bpm))
-      : 1.0
-  const effectiveDurB = durB / rateB
+  const timing = computeMixTiming(durA, durB, trackA, trackB, settings, offsetA, offsetB)
+  const { refBpm, rateB, transSec, leadSec, totalTimelineSec, cueA, cueB } = timing
 
-  const rawTrans = (settings.bars * 4 * 60) / Math.max(70, refBpm)
-  const transSec = Math.max(2.5, Math.min(rawTrans, durA * 0.65, effectiveDurB * 0.65))
-
-  // Choose strong section inside Track A so transition showcases a live drop/blend
-  const aShowcaseStart = Math.max(0, Math.min(durA - transSec - 2.5, durA * 0.25))
-  const leadSec = Math.min(3.5, Math.max(1.5, durA - transSec - aShowcaseStart))
-  const tailSec = Math.min(4.5, Math.max(2.0, effectiveDurB - transSec))
-  const totalTimelineSec = leadSec + transSec + tailSec
-
-  const playbackPos = Math.max(0, Math.min(totalTimelineSec - 0.15, startAtOffsetSec))
-  const aStartOffset = aShowcaseStart + playbackPos
+  const playbackPos = clamp(startAtOffsetSec, 0, Math.max(0, totalTimelineSec - 0.15))
+  const aStartOffset = cueA + playbackPos
   const transStartInCtx = t0 + (leadSec - playbackPos)
   const transEndInCtx = transStartInCtx + transSec
 
   const createdSources: AudioBufferSourceNode[] = []
 
   // --- DECK A ---
-  if (aStartOffset < aShowcaseStart + leadSec + transSec) {
+  if (aStartOffset < cueA + leadSec + transSec && aStartOffset < durA - 0.05) {
     const srcA = ctx.createBufferSource()
     srcA.buffer = bufA
+
     const eqA = ctx.createBiquadFilter()
     eqA.type = 'lowshelf'
     eqA.frequency.value = 220
@@ -249,7 +321,6 @@ function scheduleMixGraph(
     fxA.connect(gainA)
     gainA.connect(dest)
 
-    // Volume automation for A
     const tS = Math.max(t0, transStartInCtx)
     const tE = Math.max(tS + 0.05, transEndInCtx)
     if (playbackPos >= leadSec + transSec) {
@@ -275,14 +346,12 @@ function scheduleMixGraph(
           gainA.gain.setValueAtTime(0.0, t0)
         }
       } else {
-        // Crossfade
         const fracStart = playbackPos > leadSec ? Math.min(1, (playbackPos - leadSec) / transSec) : 0
         gainA.gain.setValueAtTime(Math.cos(fracStart * Math.PI * 0.5), t0)
         if (transStartInCtx > t0) gainA.gain.setValueAtTime(1.0, transStartInCtx)
         gainA.gain.linearRampToValueAtTime(0.0, tE)
       }
 
-      // EQ automation for A
       if (settings.eq === 'end-bass-swap') {
         const swap = transStartInCtx + transSec * 0.72
         if (t0 < swap) {
@@ -306,7 +375,6 @@ function scheduleMixGraph(
         eqA.gain.linearRampToValueAtTime(-22, tE)
       }
 
-      // Effects automation for A
       if (settings.effect === 'low-pass') {
         fxA.frequency.setValueAtTime(18500, tS)
         fxA.frequency.exponentialRampToValueAtTime(420, tE)
@@ -330,14 +398,14 @@ function scheduleMixGraph(
       }
     }
 
-    const playDurA = Math.max(0.05, aShowcaseStart + leadSec + transSec - aStartOffset)
+    const playDurA = Math.max(0.05, cueA + leadSec + transSec - aStartOffset)
     srcA.start(t0, aStartOffset, Math.min(durA - aStartOffset, playDurA))
     createdSources.push(srcA)
   }
 
   // --- DECK B ---
   const bContextStart = Math.max(t0, transStartInCtx)
-  const bOffsetRaw = playbackPos > leadSec ? (playbackPos - leadSec) * rateB : 0
+  const bOffsetRaw = cueB + (playbackPos > leadSec ? (playbackPos - leadSec) * rateB : 0)
   if (bOffsetRaw < durB - 0.1) {
     const srcB = ctx.createBufferSource()
     srcB.buffer = bufB
@@ -430,8 +498,6 @@ function scheduleMixGraph(
 
   return {
     totalTimelineSec,
-    leadSec,
-    transSec,
     stopSources: () => {
       for (const s of createdSources) {
         try {
@@ -445,12 +511,12 @@ function scheduleMixGraph(
 }
 
 export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDelete }) => {
-  // Deck A (Top) & Deck B (Bottom) search + prepared tracks
   const [queryA, setQueryA] = useState('')
   const [resultsA, setResultsA] = useState<MixSearchItem[]>([])
   const [searchingA, setSearchingA] = useState(false)
   const [loadingA, setLoadingA] = useState(false)
   const [trackA, setTrackA] = useState<MixPreparedTrack | null>(null)
+  const [offsetA, setOffsetA] = useState(0)
   const [errorA, setErrorA] = useState('')
 
   const [queryB, setQueryB] = useState('')
@@ -458,6 +524,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
   const [searchingB, setSearchingB] = useState(false)
   const [loadingB, setLoadingB] = useState(false)
   const [trackB, setTrackB] = useState<MixPreparedTrack | null>(null)
+  const [offsetB, setOffsetB] = useState(0)
   const [errorB, setErrorB] = useState('')
 
   const [settings, setSettings] = useState<MixSettings>({
@@ -466,6 +533,8 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     ...PRESET_MAP.rise,
     bpmSync: true,
   })
+  const [openMenu, setOpenMenu] = useState<'bars' | 'volume' | 'eq' | 'effect' | null>(null)
+  const [draggingDeck, setDraggingDeck] = useState<'A' | 'B' | null>(null)
 
   const [playing, setPlaying] = useState(false)
   const [playRatio, setPlayRatio] = useState(0)
@@ -492,6 +561,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
   const rafRef = useRef<number | null>(null)
   const fileARef = useRef<HTMLInputElement | null>(null)
   const fileBRef = useRef<HTMLInputElement | null>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
 
   const getAudioContext = (): AudioContext => {
     if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
@@ -525,6 +595,12 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
       }
     }
   }, [])
+
+  const timing = useMemo(() => {
+    const durA = bufARef.current?.duration || trackA?.durationSec || 0
+    const durB = bufBRef.current?.duration || trackB?.durationSec || 0
+    return computeMixTiming(durA, durB, trackA, trackB, settings, offsetA, offsetB)
+  }, [trackA, trackB, settings, offsetA, offsetB])
 
   const decodeAudioForDeck = async (audioUrl: string): Promise<AudioBuffer> => {
     const ctx = getAudioContext()
@@ -595,10 +671,12 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
       if (deck === 'A') {
         bufARef.current = decoded
         setTrackA(prepared)
+        setOffsetA(Math.max(0, Math.round((decoded.duration * 0.25) * 10) / 10))
         setResultsA([])
       } else {
         bufBRef.current = decoded
         setTrackB(prepared)
+        setOffsetB(0)
         setResultsB([])
       }
       sound.play('toggleOn')
@@ -633,10 +711,12 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
       if (deck === 'A') {
         bufARef.current = decoded
         setTrackA(prepared)
+        setOffsetA(Math.max(0, Math.round((decoded.duration * 0.25) * 10) / 10))
         setResultsA([])
       } else {
         bufBRef.current = decoded
         setTrackB(prepared)
+        setOffsetB(0)
         setResultsB([])
       }
       sound.play('toggleOn')
@@ -657,19 +737,21 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     if (deck === 'A') {
       bufARef.current = null
       setTrackA(null)
+      setOffsetA(0)
       setQueryA('')
       setResultsA([])
       setErrorA('')
     } else {
       bufBRef.current = null
       setTrackB(null)
+      setOffsetB(0)
       setQueryB('')
       setResultsB([])
       setErrorB('')
     }
   }
 
-  const playMix = (startRatio = playRatio) => {
+  const playMix = (startRatio = playRatio, overrideOffsetA = offsetA, overrideOffsetB = offsetB) => {
     const bufA = bufARef.current
     const bufB = bufBRef.current
     if (!bufA && !bufB) return
@@ -685,7 +767,6 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     masterGain.connect(ctx.destination)
     masterGainRef.current = masterGain
 
-    // First compute timeline length with offset=0
     const probe = scheduleMixGraph(
       ctx,
       comp,
@@ -694,15 +775,29 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
       trackA,
       trackB,
       settings,
+      overrideOffsetA,
+      overrideOffsetB,
       0,
       ctx.currentTime + 1000,
     )
     probe.stopSources()
 
-    const safeRatio = startRatio >= 0.98 ? 0 : Math.max(0, Math.min(0.97, startRatio))
+    const safeRatio = startRatio >= 0.98 ? 0 : clamp(startRatio, 0, 0.97)
     const startOffset = safeRatio * probe.totalTimelineSec
     const t0 = ctx.currentTime + 0.03
-    const active = scheduleMixGraph(ctx, comp, bufA, bufB, trackA, trackB, settings, startOffset, t0)
+    const active = scheduleMixGraph(
+      ctx,
+      comp,
+      bufA,
+      bufB,
+      trackA,
+      trackB,
+      settings,
+      overrideOffsetA,
+      overrideOffsetB,
+      startOffset,
+      t0,
+    )
 
     stopPlaybackRef.current = active.stopSources
     setPlaying(true)
@@ -739,10 +834,59 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     const gainNode = masterGainRef.current
     const ctx = audioCtxRef.current
     if (gainNode && ctx && ctx.state !== 'closed') {
-      const target = masterMuted ? 0 : Math.max(0, Math.min(1, masterVolume / 100))
+      const target = masterMuted ? 0 : clamp(masterVolume / 100, 0, 1)
       gainNode.gain.setTargetAtTime(target, ctx.currentTime, 0.02)
     }
   }, [masterVolume, masterMuted])
+
+  const startTrackDrag = (deck: 'A' | 'B', downEv: React.PointerEvent<HTMLDivElement>) => {
+    downEv.stopPropagation()
+    const hasTrack = deck === 'A' ? Boolean(trackA) : Boolean(trackB)
+    const stageEl = stageRef.current
+    if (!stageEl) return
+
+    const rect = stageEl.getBoundingClientRect()
+    const startX = downEv.clientX
+    const startCue = deck === 'A' ? timing.cueA : timing.cueB
+    const maxOff = deck === 'A' ? timing.maxOffsetA : timing.maxOffsetB
+    const secPerPx = timing.totalTimelineSec / Math.max(120, rect.width)
+    const rateScale = deck === 'B' ? timing.rateB : 1.0
+    let moved = false
+    let latestOff = startCue
+
+    if (hasTrack) setDraggingDeck(deck)
+
+    const onMove = (mv: PointerEvent) => {
+      const dx = mv.clientX - startX
+      if (Math.abs(dx) >= 3) moved = true
+      if (!hasTrack || !moved) return
+      // Dragging track RIGHT pulls earlier waveform bars under the window (offset decreases)
+      latestOff = clamp(startCue - dx * secPerPx * rateScale, 0, maxOff)
+      if (deck === 'A') setOffsetA(latestOff)
+      else setOffsetB(latestOff)
+    }
+
+    const onUp = (upEv: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      setDraggingDeck(null)
+
+      if (!moved) {
+        if (bufARef.current || bufBRef.current) {
+          const r = clamp((upEv.clientX - rect.left) / Math.max(1, rect.width), 0, 0.98)
+          playMix(r)
+        }
+      } else if (playing) {
+        if (deck === 'A') playMix(playRatio, latestOff, offsetB)
+        else playMix(playRatio, offsetA, latestOff)
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
 
   const exportMixedWav = async () => {
     const bufA = bufARef.current
@@ -762,6 +906,8 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
         trackA,
         trackB,
         settings,
+        offsetA,
+        offsetB,
         0,
         liveCtx.currentTime + 1000,
       )
@@ -774,7 +920,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
       comp.ratio.value = 3
       comp.connect(offline.destination)
 
-      scheduleMixGraph(offline, comp, bufA, bufB, trackA, trackB, settings, 0, 0)
+      scheduleMixGraph(offline, comp, bufA, bufB, trackA, trackB, settings, offsetA, offsetB, 0, 0)
       const rendered = await offline.startRendering()
       const blob = encodeWavFromAudioBuffer(rendered)
       const url = URL.createObjectURL(blob)
@@ -793,6 +939,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
 
   const applyPreset = (preset: MixPreset) => {
     sound.playClick()
+    setOpenMenu(null)
     setSettings((prev) => ({
       ...prev,
       preset,
@@ -800,95 +947,132 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     }))
   }
 
-  const cycleVolume = () => {
-    const order: VolumeCurveMode[] = ['overlap', 'crossfade', 'cut']
-    const next = order[(order.indexOf(settings.volume) + 1) % order.length]
-    sound.playClick()
-    setSettings((p) => ({ ...p, volume: next }))
-  }
-
-  const cycleEq = () => {
-    const order: EqCurveMode[] = ['end-bass-swap', 'mid-swap', 'smooth-eq', 'flat']
-    const next = order[(order.indexOf(settings.eq) + 1) % order.length]
-    sound.playClick()
-    setSettings((p) => ({ ...p, eq: next }))
-  }
-
-  const cycleEffect = () => {
-    const order: EffectCurveMode[] = ['low-pass', 'high-pass', 'echo-wash', 'none']
-    const next = order[(order.indexOf(settings.effect) + 1) % order.length]
-    sound.playClick()
-    setSettings((p) => ({ ...p, effect: next }))
-  }
-
-  const cycleBars = () => {
-    const next = BAR_OPTIONS[(BAR_OPTIONS.indexOf(settings.bars) + 1) % BAR_OPTIONS.length]
-    sound.playClick()
-    setSettings((p) => ({ ...p, bars: next }))
-  }
-
-  // Compute dynamic SVG automation curve paths matching the active transition controls (x: 0..100, y: 0..100)
+  // Dynamic Spotify-like SVG automation curves aligned to real transition boundaries
   const curvePaths = useMemo(() => {
-    // Overlap zone spans x = 22..82
-    const x0 = 22
-    const xMid = 52
-    const xSwap = 68
-    const x1 = 82
+    const x0 = Math.round(timing.xStartPct * 10) / 10
+    const x1 = Math.round(timing.xEndPct * 10) / 10
+    const xMid = Math.round(timing.xMidPct * 10) / 10
+    const xSwap = Math.round(timing.xSwapPct * 10) / 10
+    const w = x1 - x0
 
     // Volume (sky-blue)
-    let volA = `M 0 12 L ${xSwap} 12 C 74 12, 77 45, ${x1} 45 L 100 45`
-    let volB = `M 0 92 L ${x0} 92 C 28 92, 34 55, 42 55 L 100 55`
+    let volA = `M 0 10 L ${xSwap} 10 C ${xSwap + w * 0.14} 10, ${x1 - w * 0.12} 45, ${x1} 45 L 100 45`
+    let volB = `M 0 92 L ${x0} 92 C ${x0 + w * 0.14} 92, ${x0 + w * 0.28} 54, ${x0 + w * 0.4} 54 L 100 54`
     if (settings.volume === 'crossfade') {
-      volA = `M 0 12 L ${x0} 12 C 42 12, 62 45, ${x1} 45 L 100 45`
-      volB = `M 0 92 L ${x0} 92 C 42 92, 62 55, ${x1} 55 L 100 55`
+      volA = `M 0 10 L ${x0} 10 C ${x0 + w * 0.4} 10, ${x0 + w * 0.65} 45, ${x1} 45 L 100 45`
+      volB = `M 0 92 L ${x0} 92 C ${x0 + w * 0.4} 92, ${x0 + w * 0.65} 54, ${x1} 54 L 100 54`
     } else if (settings.volume === 'cut') {
-      volA = `M 0 12 L ${xMid - 1} 12 L ${xMid + 1} 45 L 100 45`
-      volB = `M 0 92 L ${xMid - 1} 92 L ${xMid + 1} 55 L 100 55`
+      volA = `M 0 10 L ${xMid - 1} 10 L ${xMid + 1} 45 L 100 45`
+      volB = `M 0 92 L ${xMid - 1} 92 L ${xMid + 1} 54 L 100 54`
     }
 
     // EQ (amber-gold)
-    let eqA = `M 0 16 L ${xSwap} 16 C 72 16, 74 42, ${xSwap + 10} 42 L 100 42`
-    let eqB = `M 0 88 L ${xSwap} 88 C 72 88, 74 58, ${xSwap + 10} 58 L 100 58`
+    let eqA = `M 0 15 L ${xSwap - 1} 15 C ${xSwap + 2} 15, ${xSwap + 3} 41, ${Math.min(98, xSwap + 8)} 41 L 100 41`
+    let eqB = `M 0 87 L ${xSwap - 1} 87 C ${xSwap + 2} 87, ${xSwap + 3} 59, ${Math.min(98, xSwap + 8)} 59 L 100 59`
     if (settings.eq === 'mid-swap') {
-      eqA = `M 0 16 L ${xMid - 4} 16 L ${xMid + 4} 42 L 100 42`
-      eqB = `M 0 88 L ${xMid - 4} 88 L ${xMid + 4} 58 L 100 58`
+      eqA = `M 0 15 L ${xMid - 3} 15 L ${xMid + 3} 41 L 100 41`
+      eqB = `M 0 87 L ${xMid - 3} 87 L ${xMid + 3} 59 L 100 59`
     } else if (settings.eq === 'smooth-eq') {
-      eqA = `M 0 16 L ${x0} 16 C 45 16, 60 42, ${x1} 42 L 100 42`
-      eqB = `M 0 88 L ${x0} 88 C 45 88, 60 58, ${x1} 58 L 100 58`
+      eqA = `M 0 15 L ${x0} 15 C ${x0 + w * 0.42} 15, ${x0 + w * 0.62} 41, ${x1} 41 L 100 41`
+      eqB = `M 0 87 L ${x0} 87 C ${x0 + w * 0.42} 87, ${x0 + w * 0.62} 59, ${x1} 59 L 100 59`
     } else if (settings.eq === 'flat') {
       eqA = ''
       eqB = ''
     }
 
     // Effects (orchid-purple)
-    let fxCurve = `M ${x0} 90 C 46 90, 48 22, ${x1} 22`
+    let fxCurve = `M ${x0} 89 C ${xMid} 89, ${xMid} 20, ${x1} 20`
     if (settings.effect === 'high-pass') {
-      fxCurve = `M ${x0} 18 C 48 18, 52 84, ${x1} 84`
+      fxCurve = `M ${x0} 17 C ${xMid} 17, ${xMid} 84, ${x1} 84`
     } else if (settings.effect === 'echo-wash') {
-      fxCurve = `M ${x0} 88 Q 52 24, ${x1} 88`
+      fxCurve = `M ${x0} 88 Q ${xMid} 22, ${x1} 88`
     } else if (settings.effect === 'none') {
       fxCurve = ''
     }
 
     return { volA, volB, eqA, eqB, fxCurve }
-  }, [settings.volume, settings.eq, settings.effect])
+  }, [timing, settings.volume, settings.eq, settings.effect])
 
-  const placeholderPeaks = useMemo(
-    () => Array.from({ length: 64 }, (_, i) => 0.16 + 0.14 * Math.abs(Math.sin(i * 0.45))),
+  // Render 84 sliced high-resolution bars per lane so dragging slides actual waveform peaks 1:1
+  const BAR_COUNT = 84
+  const placeholderBars = useMemo(
+    () => Array.from({ length: BAR_COUNT }, (_, i) => 0.16 + 0.18 * Math.abs(Math.sin(i * 0.42))),
     [],
   )
-  const peaksA = useMemo(() => {
-    const src = trackA?.peaks?.length ? trackA.peaks : placeholderPeaks
-    const out: number[] = []
-    for (let i = 0; i < 64; i++) out.push(src[Math.floor((i / 64) * src.length)] ?? 0.2)
+
+  const laneBarsA = useMemo(() => {
+    const durA = timing.durA
+    const src = trackA?.peaks
+    if (!trackA || !src?.length || durA <= 0) {
+      return placeholderBars.map((val, idx) => ({
+        val,
+        alpha: idx / BAR_COUNT > timing.xEndPct / 100 ? 0.12 : 0.24,
+      }))
+    }
+    const out: { val: number; alpha: number }[] = []
+    for (let i = 0; i < BAR_COUNT; i++) {
+      const tRatio = (i + 0.5) / BAR_COUNT
+      const tSec = tRatio * timing.totalTimelineSec
+      const audioSec = timing.cueA + tSec
+      if (audioSec < 0 || audioSec > durA) {
+        out.push({ val: 0.12, alpha: 0.1 })
+        continue
+      }
+      const peakIdx = clamp(Math.floor((audioSec / durA) * src.length), 0, src.length - 1)
+      const val = src[peakIdx] ?? 0.25
+      // Fade opacity following active Volume envelope just like Spotify Mix
+      const xPct = tRatio * 100
+      let env = 1
+      if (xPct >= timing.xEndPct) {
+        env = 0.22
+      } else if (settings.volume === 'overlap' && xPct > timing.xSwapPct) {
+        env = 1 - 0.78 * ((xPct - timing.xSwapPct) / Math.max(1, timing.xEndPct - timing.xSwapPct))
+      } else if (settings.volume === 'crossfade' && xPct > timing.xStartPct) {
+        env = 1 - 0.78 * ((xPct - timing.xStartPct) / Math.max(1, timing.xEndPct - timing.xStartPct))
+      } else if (settings.volume === 'cut' && xPct > timing.xMidPct) {
+        env = 0.22
+      }
+      out.push({ val, alpha: 0.16 + 0.76 * clamp(env, 0, 1) })
+    }
     return out
-  }, [trackA?.peaks, placeholderPeaks])
-  const peaksB = useMemo(() => {
-    const src = trackB?.peaks?.length ? trackB.peaks : placeholderPeaks
-    const out: number[] = []
-    for (let i = 0; i < 64; i++) out.push(src[Math.floor((i / 64) * src.length)] ?? 0.2)
+  }, [trackA, timing, settings.volume, placeholderBars])
+
+  const laneBarsB = useMemo(() => {
+    const durB = timing.durB
+    const src = trackB?.peaks
+    if (!trackB || !src?.length || durB <= 0) {
+      return placeholderBars.map((val, idx) => ({
+        val,
+        alpha: idx / BAR_COUNT < timing.xStartPct / 100 ? 0.12 : 0.24,
+      }))
+    }
+    const out: { val: number; alpha: number }[] = []
+    for (let i = 0; i < BAR_COUNT; i++) {
+      const tRatio = (i + 0.5) / BAR_COUNT
+      const tSec = tRatio * timing.totalTimelineSec
+      const audioSec = timing.cueB + (tSec - timing.leadSec) * timing.rateB
+      if (audioSec < 0 || audioSec > durB) {
+        out.push({ val: 0.12, alpha: 0.1 })
+        continue
+      }
+      const peakIdx = clamp(Math.floor((audioSec / durB) * src.length), 0, src.length - 1)
+      const val = src[peakIdx] ?? 0.25
+      const xPct = tRatio * 100
+      let env = 1
+      if (xPct < timing.xStartPct) {
+        env = 0.18
+      } else if (settings.volume === 'overlap' && xPct < timing.xStartPct + (timing.xEndPct - timing.xStartPct) * 0.35) {
+        const span = Math.max(1, (timing.xEndPct - timing.xStartPct) * 0.35)
+        env = 0.18 + 0.82 * ((xPct - timing.xStartPct) / span)
+      } else if (settings.volume === 'crossfade' && xPct < timing.xEndPct) {
+        env = 0.18 + 0.82 * ((xPct - timing.xStartPct) / Math.max(1, timing.xEndPct - timing.xStartPct))
+      } else if (settings.volume === 'cut' && xPct < timing.xMidPct) {
+        env = 0.18
+      }
+      out.push({ val, alpha: 0.15 + 0.76 * clamp(env, 0, 1) })
+    }
     return out
-  }, [trackB?.peaks, placeholderPeaks])
+  }, [trackB, timing, settings.volume, placeholderBars])
 
   const activeHeroTrack = trackB || trackA
   const canPlay = Boolean(bufARef.current || bufBRef.current)
@@ -898,8 +1082,10 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
       className="flex flex-col gap-2 text-xs h-full min-h-0 overflow-y-auto nowheel pr-0.5"
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
+      onClick={() => {
+        if (openMenu) setOpenMenu(null)
+      }}
     >
-      {/* Hidden local file pickers */}
       <input
         ref={fileARef}
         type="file"
@@ -1068,132 +1254,196 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
         )}
       </div>
 
-      {/* SPOTIFY MIX WAVEFORM STAGE */}
-      <div
-        onClick={(e) => {
-          if (!canPlay) return
-          const rect = e.currentTarget.getBoundingClientRect()
-          const r = Math.max(0, Math.min(0.98, (e.clientX - rect.left) / rect.width))
-          playMix(r)
-        }}
-        className="relative rounded-xl bg-[#09090B] border border-white/[0.10] px-2.5 pt-2.5 pb-4 overflow-hidden select-none cursor-pointer shrink-0"
-        style={{ minHeight: 158 }}
-      >
-        {/* Subtle vertical beat grid lines */}
-        <div className="absolute inset-0 pointer-events-none grid grid-cols-8">
-          {Array.from({ length: 8 }).map((_, idx) => (
-            <div key={idx} className="border-r border-white/[0.04] last:border-r-0 h-full" />
-          ))}
-        </div>
-
-        {/* Dynamic Automation Curves SVG overlay */}
-        <svg
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          className="absolute inset-0 w-full h-full pointer-events-none"
+      {/* SPOTIFY MIX WAVEFORM STAGE (Interactive Horizontal Track Dragging!) */}
+      <div className="relative shrink-0">
+        <div
+          ref={stageRef}
+          className="relative rounded-xl bg-[#09090B] border border-white/[0.10] pt-2 pb-4 overflow-hidden select-none"
+          style={{ minHeight: 168 }}
         >
-          {curvePaths.volA && (
-            <path d={curvePaths.volA} fill="none" stroke="#38BDF8" strokeWidth="1.2" strokeOpacity="0.85" vectorEffect="non-scaling-stroke" />
-          )}
-          {curvePaths.volB && (
-            <path d={curvePaths.volB} fill="none" stroke="#38BDF8" strokeWidth="1.2" strokeOpacity="0.85" vectorEffect="non-scaling-stroke" />
-          )}
-          {curvePaths.eqA && (
-            <path d={curvePaths.eqA} fill="none" stroke="#FBBF24" strokeWidth="1.15" strokeOpacity="0.82" vectorEffect="non-scaling-stroke" />
-          )}
-          {curvePaths.eqB && (
-            <path d={curvePaths.eqB} fill="none" stroke="#FBBF24" strokeWidth="1.15" strokeOpacity="0.82" vectorEffect="non-scaling-stroke" />
-          )}
-          {curvePaths.fxCurve && (
-            <path d={curvePaths.fxCurve} fill="none" stroke="#C084FC" strokeWidth="1.25" strokeOpacity="0.85" vectorEffect="non-scaling-stroke" />
-          )}
-        </svg>
+          {/* Beat grid lines aligned across both lanes */}
+          <div className="absolute inset-0 pointer-events-none grid grid-cols-8">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div key={idx} className="border-r border-white/[0.045] last:border-r-0 h-full" />
+            ))}
+          </div>
 
-        {/* Top Waveform (Track A) */}
-        <div className="relative h-14 flex items-center gap-[1.5px] pr-12">
-          {peaksA.map((val, idx) => {
-            const active = trackA ? idx / 64 <= playRatio || !playing : false
-            return (
-              <div
-                key={idx}
-                className="flex-1 rounded-full transition-colors"
-                style={{
-                  height: `${Math.round(Math.max(12, val * 100))}%`,
-                  backgroundColor: trackA
-                    ? active
-                      ? 'rgba(244, 244, 245, 0.92)'
-                      : 'rgba(161, 161, 170, 0.34)'
-                    : 'rgba(82, 82, 91, 0.25)',
-                }}
-              />
-            )
-          })}
-        </div>
-
-        {/* Playhead Vertical Line */}
-        {(playing || playRatio > 0) && (
+          {/* Highlighted Transition Window Band */}
           <div
-            className="absolute top-0 bottom-0 w-[1.5px] bg-white/90 shadow-[0_0_8px_rgba(255,255,255,0.65)] pointer-events-none"
-            style={{ left: `${Math.round(playRatio * 1000) / 10}%` }}
+            className="absolute top-0 bottom-0 bg-white/[0.025] border-x border-white/[0.07] pointer-events-none"
+            style={{
+              left: `${timing.xStartPct}%`,
+              width: `${Math.max(5, timing.xEndPct - timing.xStartPct)}%`,
+            }}
           />
-        )}
 
-        {/* Center Play / Pause Circle */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            if (!canPlay) return
-            sound.playClick()
-            if (playing) stopMix()
-            else playMix(playRatio)
-          }}
-          disabled={!canPlay}
-          title={playing ? 'Пауза' : 'Прослушать микс'}
-          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 w-8 h-8 rounded-full bg-zinc-100 hover:bg-white text-zinc-950 shadow-lg flex items-center justify-center disabled:opacity-35 transition-transform active:scale-95"
-        >
-          {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
-        </button>
+          {/* Dynamic Automation Curves SVG overlay */}
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="absolute inset-0 w-full h-full pointer-events-none z-[2]"
+          >
+            {curvePaths.volA && (
+              <path d={curvePaths.volA} fill="none" stroke="#38BDF8" strokeWidth="1.25" strokeOpacity="0.9" vectorEffect="non-scaling-stroke" />
+            )}
+            {curvePaths.volB && (
+              <path d={curvePaths.volB} fill="none" stroke="#38BDF8" strokeWidth="1.25" strokeOpacity="0.9" vectorEffect="non-scaling-stroke" />
+            )}
+            {curvePaths.eqA && (
+              <path d={curvePaths.eqA} fill="none" stroke="#FBBF24" strokeWidth="1.15" strokeOpacity="0.86" vectorEffect="non-scaling-stroke" />
+            )}
+            {curvePaths.eqB && (
+              <path d={curvePaths.eqB} fill="none" stroke="#FBBF24" strokeWidth="1.15" strokeOpacity="0.86" vectorEffect="non-scaling-stroke" />
+            )}
+            {curvePaths.fxCurve && (
+              <path d={curvePaths.fxCurve} fill="none" stroke="#C084FC" strokeWidth="1.25" strokeOpacity="0.88" vectorEffect="non-scaling-stroke" />
+            )}
+          </svg>
 
-        {/* Bottom Waveform (Track B staggered into transition) */}
-        <div className="relative h-14 flex items-center gap-[1.5px] pl-12 mt-2">
-          {peaksB.map((val, idx) => {
-            const active = trackB ? idx / 64 <= playRatio || !playing : false
-            return (
+          {/* Top Draggable Waveform Lane (Track A) */}
+          <div
+            onPointerDown={(e) => startTrackDrag('A', e)}
+            title={trackA ? 'Потяните влево/вправо, чтобы сдвинуть верхнюю дорожку' : undefined}
+            className={`relative h-[62px] px-1 flex items-center gap-[1px] z-[1] group ${
+              trackA ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+            }`}
+          >
+            {laneBarsA.map((bar, idx) => {
+              const pastPlayhead = playing && idx / BAR_COUNT > playRatio
+              const alpha = pastPlayhead ? bar.alpha * 0.55 : bar.alpha
+              return (
+                <div
+                  key={idx}
+                  className="flex-1 rounded-full"
+                  style={{
+                    height: `${Math.round(clamp(bar.val * 100, 10, 96))}%`,
+                    backgroundColor: trackA
+                      ? `rgba(235, 235, 240, ${alpha.toFixed(2)})`
+                      : `rgba(82, 82, 91, ${bar.alpha.toFixed(2)})`,
+                  }}
+                />
+              )
+            })}
+            {trackA && (
               <div
-                key={idx}
-                className="flex-1 rounded-full transition-colors"
-                style={{
-                  height: `${Math.round(Math.max(12, val * 100))}%`,
-                  backgroundColor: trackB
-                    ? active
-                      ? 'rgba(228, 228, 231, 0.90)'
-                      : 'rgba(161, 161, 170, 0.30)'
-                    : 'rgba(82, 82, 91, 0.25)',
-                }}
-              />
-            )
-          })}
+                className={`pointer-events-none absolute top-1 left-2 px-1.5 py-0.5 rounded bg-black/70 border border-white/10 font-mono-num text-[9px] text-zinc-300 inline-flex items-center gap-1 transition-opacity ${
+                  draggingDeck === 'A' ? 'opacity-100' : 'opacity-0 group-hover:opacity-90'
+                }`}
+              >
+                <MoveHorizontal className="w-2.5 h-2.5 text-sky-400" />
+                <span>A {formatDuration(timing.cueA)}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Playhead Vertical Line */}
+          {(playing || playRatio > 0) && (
+            <div
+              className="absolute top-0 bottom-0 w-[1.5px] bg-white/95 shadow-[0_0_8px_rgba(255,255,255,0.65)] pointer-events-none z-[4]"
+              style={{ left: `${Math.round(playRatio * 1000) / 10}%` }}
+            />
+          )}
+
+          {/* Centered Play / Pause Circle (Spotify Mix style) */}
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (!canPlay) return
+              sound.playClick()
+              if (playing) stopMix()
+              else playMix(playRatio)
+            }}
+            disabled={!canPlay}
+            title={playing ? 'Пауза' : 'Прослушать микс'}
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[5] w-8 h-8 rounded-full bg-[#18181B]/95 hover:bg-zinc-800 border border-white/20 text-white shadow-[0_6px_20px_rgba(0,0,0,0.7)] flex items-center justify-center disabled:opacity-35 transition-transform active:scale-95"
+          >
+            {playing ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current ml-0.5" />}
+          </button>
+
+          {/* Bottom Draggable Waveform Lane (Track B) */}
+          <div
+            onPointerDown={(e) => startTrackDrag('B', e)}
+            title={trackB ? 'Потяните влево/вправо, чтобы сдвинуть нижнюю дорожку' : undefined}
+            className={`relative h-[62px] px-1 mt-1.5 flex items-center gap-[1px] z-[1] group ${
+              trackB ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+            }`}
+          >
+            {laneBarsB.map((bar, idx) => {
+              const pastPlayhead = playing && idx / BAR_COUNT > playRatio
+              const alpha = pastPlayhead ? bar.alpha * 0.55 : bar.alpha
+              return (
+                <div
+                  key={idx}
+                  className="flex-1 rounded-full"
+                  style={{
+                    height: `${Math.round(clamp(bar.val * 100, 10, 96))}%`,
+                    backgroundColor: trackB
+                      ? `rgba(228, 228, 232, ${alpha.toFixed(2)})`
+                      : `rgba(82, 82, 91, ${bar.alpha.toFixed(2)})`,
+                  }}
+                />
+              )
+            })}
+            {trackB && (
+              <div
+                className={`pointer-events-none absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/70 border border-white/10 font-mono-num text-[9px] text-zinc-300 inline-flex items-center gap-1 transition-opacity ${
+                  draggingDeck === 'B' ? 'opacity-100' : 'opacity-0 group-hover:opacity-90'
+                }`}
+              >
+                <MoveHorizontal className="w-2.5 h-2.5 text-amber-400" />
+                <span>B {formatDuration(timing.cueB)}</span>
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Centered Bars Selector Pill */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            cycleBars()
-          }}
-          className="absolute left-1/2 bottom-1.5 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-[#18181B]/95 hover:bg-zinc-800 border border-white/15 font-mono-num text-[10px] text-zinc-200 inline-flex items-center gap-1 shadow"
-        >
-          <span>{settings.bars} bars</span>
-          <ChevronDown className="w-2.5 h-2.5 opacity-70" />
-        </button>
+        {/* Centered Bars Selector Pill (Spotify overlap at bottom of waveform stage) */}
+        <div className="relative flex justify-center -mt-3 z-20">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              sound.playClick()
+              setOpenMenu((m) => (m === 'bars' ? null : 'bars'))
+            }}
+            className="px-3 py-0.5 rounded-full bg-[#18181B] hover:bg-zinc-800 border border-white/15 font-mono-num text-[10.5px] text-zinc-100 inline-flex items-center gap-1 shadow-lg"
+          >
+            <span>{settings.bars} bars</span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+
+          {openMenu === 'bars' && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-6 left-1/2 -translate-x-1/2 z-30 w-28 rounded-xl bg-[#111114] border border-white/[0.14] shadow-2xl p-1 space-y-0.5"
+            >
+              {BAR_OPTIONS.map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => {
+                    sound.playClick()
+                    setSettings((p) => ({ ...p, bars: b }))
+                    setOpenMenu(null)
+                  }}
+                  className={`w-full text-left px-2.5 py-1 rounded-lg font-mono-num text-[10.5px] ${
+                    settings.bars === b ? 'bg-zinc-100 text-zinc-950 font-semibold' : 'text-zinc-300 hover:bg-white/[0.07]'
+                  }`}
+                >
+                  {b} bars
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* BOTTOM TRACK (НИЖНЯЯ ДОРОЖКА): Spotify Info + Dedicated Search & Reset */}
       <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2 space-y-1.5 shrink-0">
         {activeHeroTrack && (
-          <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/[0.06]">
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.06]">
             <div className="flex items-center gap-2 min-w-0">
               {activeHeroTrack.coverUrl ? (
                 <img
@@ -1216,9 +1466,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
               </div>
             </div>
             <div className="text-right font-mono-num shrink-0 space-y-0.5">
-              <div className="text-[10px] text-zinc-300">
-                {(trackB || trackA)?.bpm} bpm
-              </div>
+              <div className="text-[10px] text-zinc-300">{(trackB || trackA)?.bpm} bpm</div>
               <div className="flex items-center justify-end gap-1 text-[9.5px]">
                 <span className="px-1 py-0.2 rounded bg-amber-500/15 border border-amber-400/30 text-amber-300">
                   {(trackB || trackA)?.camelotKey}
@@ -1345,43 +1593,130 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
         )}
       </div>
 
-      {/* 3-COLUMN MIX AUTOMATION CONTROLS (Volume / EQ / Effects) */}
-      <div className="rounded-xl bg-[#09090B] border border-white/[0.10] p-2 grid grid-cols-3 gap-1.5 text-center shrink-0">
-        <button
-          type="button"
-          onClick={cycleVolume}
-          className="rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
-        >
-          <div className="text-[9.5px] font-medium text-sky-400">Volume</div>
-          <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
-            <span className="truncate">{VOLUME_LABELS[settings.volume]}</span>
-            <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
-          </div>
-        </button>
+      {/* 3-COLUMN MIX AUTOMATION CONTROLS (Volume / EQ / Effects Popovers) */}
+      <div className="relative rounded-xl bg-[#09090B] border border-white/[0.10] p-2 grid grid-cols-3 gap-1.5 text-center shrink-0">
+        <div className="relative">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              sound.playClick()
+              setOpenMenu((m) => (m === 'volume' ? null : 'volume'))
+            }}
+            className="w-full rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
+          >
+            <div className="text-[9.5px] font-medium text-sky-400">Volume</div>
+            <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
+              <span className="truncate">{VOLUME_LABELS[settings.volume]}</span>
+              <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
+            </div>
+          </button>
+          {openMenu === 'volume' && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute bottom-full mb-1.5 left-0 z-30 w-32 rounded-xl bg-[#111114] border border-white/[0.14] shadow-2xl p-1 space-y-0.5 text-left"
+            >
+              {VOLUME_OPTIONS.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    sound.playClick()
+                    setSettings((p) => ({ ...p, volume: id }))
+                    setOpenMenu(null)
+                  }}
+                  className={`w-full text-left px-2.5 py-1 rounded-lg text-[10.5px] ${
+                    settings.volume === id ? 'bg-zinc-100 text-zinc-950 font-semibold' : 'text-zinc-300 hover:bg-white/[0.07]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-        <button
-          type="button"
-          onClick={cycleEq}
-          className="rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors border-x border-white/[0.06]"
-        >
-          <div className="text-[9.5px] font-medium text-amber-400">EQ</div>
-          <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
-            <span className="truncate">{EQ_LABELS[settings.eq]}</span>
-            <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
-          </div>
-        </button>
+        <div className="relative border-x border-white/[0.06]">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              sound.playClick()
+              setOpenMenu((m) => (m === 'eq' ? null : 'eq'))
+            }}
+            className="w-full rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
+          >
+            <div className="text-[9.5px] font-medium text-amber-400">EQ</div>
+            <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
+              <span className="truncate">{EQ_LABELS[settings.eq]}</span>
+              <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
+            </div>
+          </button>
+          {openMenu === 'eq' && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute bottom-full mb-1.5 left-1/2 -translate-x-1/2 z-30 w-36 rounded-xl bg-[#111114] border border-white/[0.14] shadow-2xl p-1 space-y-0.5 text-left"
+            >
+              {EQ_OPTIONS.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    sound.playClick()
+                    setSettings((p) => ({ ...p, eq: id }))
+                    setOpenMenu(null)
+                  }}
+                  className={`w-full text-left px-2.5 py-1 rounded-lg text-[10.5px] ${
+                    settings.eq === id ? 'bg-zinc-100 text-zinc-950 font-semibold' : 'text-zinc-300 hover:bg-white/[0.07]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-        <button
-          type="button"
-          onClick={cycleEffect}
-          className="rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
-        >
-          <div className="text-[9.5px] font-medium text-purple-400">Effects</div>
-          <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
-            <span className="truncate">{EFFECT_LABELS[settings.effect]}</span>
-            <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
-          </div>
-        </button>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              sound.playClick()
+              setOpenMenu((m) => (m === 'effect' ? null : 'effect'))
+            }}
+            className="w-full rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
+          >
+            <div className="text-[9.5px] font-medium text-purple-400">Effects</div>
+            <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
+              <span className="truncate">{EFFECT_LABELS[settings.effect]}</span>
+              <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
+            </div>
+          </button>
+          {openMenu === 'effect' && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute bottom-full mb-1.5 right-0 z-30 w-32 rounded-xl bg-[#111114] border border-white/[0.14] shadow-2xl p-1 space-y-0.5 text-left"
+            >
+              {EFFECT_OPTIONS.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    sound.playClick()
+                    setSettings((p) => ({ ...p, effect: id }))
+                    setOpenMenu(null)
+                  }}
+                  className={`w-full text-left px-2.5 py-1 rounded-lg text-[10.5px] ${
+                    settings.effect === id ? 'bg-zinc-100 text-zinc-950 font-semibold' : 'text-zinc-300 hover:bg-white/[0.07]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* BOTTOM PRESET PILLS (Auto, Fade, Rise, Blend) */}

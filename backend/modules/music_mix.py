@@ -284,8 +284,8 @@ def _analyze_audio_file(audio_path: Path, key_seed: str, fallback_duration: Opti
 
     bpm = _estimate_bpm_from_energies(energies, frame_hz=40.0)
 
-    # 128 visual waveform bars (RMS + local peak blend for crisp Spotify-like silhouette)
-    target_bars = 128
+    # 240 high-resolution visual waveform bars for smooth horizontal track dragging
+    target_bars = 240
     step = max(1, len(samples) // target_bars)
     bars_raw: List[float] = []
     for b in range(target_bars):
