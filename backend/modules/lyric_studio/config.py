@@ -51,6 +51,27 @@ def resolve_ffmpeg_bin() -> str:
 FFMPEG_BIN = resolve_ffmpeg_bin()
 FFMPEG_DIR = str(Path(FFMPEG_BIN).parent) if Path(FFMPEG_BIN).exists() else ""
 
+if Path(FFMPEG_BIN).exists():
+    _bin_path = Path(FFMPEG_BIN)
+    if _bin_path.name.lower() != "ffmpeg.exe":
+        _alias_dir = STORAGE_DIR / "bin"
+        _alias_dir.mkdir(parents=True, exist_ok=True)
+        _alias_exe = _alias_dir / "ffmpeg.exe"
+        try:
+            if not _alias_exe.exists() or _alias_exe.stat().st_size != _bin_path.stat().st_size:
+                if _alias_exe.exists():
+                    _alias_exe.unlink(missing_ok=True)
+                try:
+                    os.link(str(_bin_path), str(_alias_exe))
+                except OSError:
+                    shutil.copy2(str(_bin_path), str(_alias_exe))
+            FFMPEG_BIN = str(_alias_exe)
+            FFMPEG_DIR = str(_alias_dir)
+        except Exception:
+            pass
+    if FFMPEG_DIR and FFMPEG_DIR not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = FFMPEG_DIR + os.pathsep + os.environ.get("PATH", "")
+
 AI_PROVIDER = os.getenv("AI_PROVIDER", "local").strip().lower()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()

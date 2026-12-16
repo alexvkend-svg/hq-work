@@ -622,7 +622,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({ node, onDele
     }
     try {
       const res = await apiRequest<{ ok: boolean; tracks: MixSearchItem[] }>(
-        `/api/music-mix/search?q=${encodeURIComponent(q)}&limit=18`,
+        `/api/music-mix/search?q=${encodeURIComponent(q)}&limit=12`,
       )
       const list = res.tracks || []
       if (deck === 'A') {
