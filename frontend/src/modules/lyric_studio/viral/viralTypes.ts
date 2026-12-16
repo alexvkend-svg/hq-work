@@ -6,9 +6,10 @@ export interface TelegramPushConfig {
   enabled: boolean
   sender: string
   message: string
-  timeLabel: string
   triggerSec: number
   durationSec: number
+  scalePct?: number // 75..110, default 92
+  avatarUrl?: string // optional custom uploaded circular avatar data URL
 }
 
 export interface MonthSlotConfig {
@@ -26,7 +27,7 @@ export interface MonthTrackConfig {
   topTitle: string
   introDurationSec: number
   clipDurationSec: number
-  clockTime: string
+  cardScale: number // 0.65..1.10, default 0.82
   months: MonthSlotConfig[]
 }
 
@@ -39,9 +40,8 @@ export interface ShazamPovConfig {
   explicit: boolean
   audioStartSec: number
   totalDurationSec: number
-  revealTimeSec: number // Total listening+searching time before Shazam Match Sheet + Clean Audio drops (default 4.0s)
-  searchingStartSec: number // Time when "Слушаю музыку" -> "Поиск..." (default 3.0s)
-  yandexSwitchSec: number // Time when Shazam Match Sheet morphs into Yandex Music Player (default 6.8s)
+  revealTimeSec: number
+  searchingStartSec: number
   listeningText: string
   searchingText: string
   searchingSubText: string
@@ -49,10 +49,8 @@ export interface ShazamPovConfig {
   showSubLabel: boolean
   shazamGenreYear: string
   shazamCtaText: string
-  vibeSubtitle: string
-  vibeMood: string
   mufflePreset: MufflePreset
-  clockTime: string
+  cardScale: number // 0.65..1.10, default 0.88
 }
 
 export interface DndModeConfig {
@@ -66,17 +64,14 @@ export interface DndModeConfig {
   totalDurationSec: number
   dndTitle: string
   dndSubLabel: string
-  airplaneMode: boolean
-  vibeSubtitle: string
-  vibeMood: string
-  clockTime: string
-  dndTriggerSec: number // Focus pill activates (default 0.8s)
-  rampStartSec: number // Brightness down + Volume up start (default 1.8s)
-  rampEndSec: number // Brightness down + Volume up end (default 5.2s)
-  ccDismissSec: number // iOS 18 Control Center glides away revealing Yandex Music (default 5.8s)
-  startVolumePct: number // default 20%
-  targetVolumePct: number // default 100%
-  targetDimPct: number // default 40%
+  dndTriggerSec: number
+  rampStartSec: number
+  rampEndSec: number
+  ccDismissSec: number
+  startVolumePct: number
+  targetVolumePct: number
+  targetDimPct: number
+  cardScale: number // 0.65..1.10, default 0.88
 }
 
 export const DEFAULT_MONTH_NAMES = [
@@ -96,17 +91,25 @@ export const DEFAULT_MONTH_NAMES = [
 
 export const DEFAULT_TELEGRAM_PUSH: TelegramPushConfig = {
   enabled: false,
-  sender: 'OBHOD SPACE',
-  message: '⚡ Собрано в OBHOD SPACE',
-  timeLabel: 'сейчас',
+  sender: 'OBHOD PAY',
+  message: 'ChatGPT, Claude и Steam без границ → @obhodpay',
   triggerSec: 4.5,
   durationSec: 3.8,
+  scalePct: 92,
+  avatarUrl: '',
 }
 
+export const TELEGRAM_SENDER_PRESETS = [
+  'OBHOD PAY',
+  'Всё о OBHOD PAY 📊',
+  'OBHOD • Доступ',
+] as const
+
 export const TELEGRAM_PUSH_PRESETS = [
-  '⚡ Собрано в OBHOD SPACE',
-  '✅ Новый дроп уже доступен',
-  '🔥 Переходи в наш Telegram',
+  'ChatGPT, Claude и Steam без границ → @obhodpay',
+  'Пополнил Steam без переплат за 2 минуты ⚡',
+  'Подписки, нейросети и Steam — всё в @obhodpay',
+  'Зачислено: +45.00 USDT за просмотры в TikTok',
 ] as const
 
 export function buildDefaultMonthConfig(): MonthTrackConfig {
@@ -115,7 +118,7 @@ export function buildDefaultMonthConfig(): MonthTrackConfig {
     topTitle: 'Какая ты песня "CUPSIZE" по месяцу рождения?',
     introDurationSec: 2.4,
     clipDurationSec: 2.6,
-    clockTime: '20:56',
+    cardScale: 0.82,
     months: DEFAULT_MONTH_NAMES.map((month, idx) => ({
       month,
       trackId: '',
@@ -144,13 +147,10 @@ export const DEFAULT_SHAZAM_CONFIG: ShazamPovConfig = {
   showSubLabel: true,
   searchingStartSec: 3.0,
   revealTimeSec: 4.0,
-  yandexSwitchSec: 6.8,
   shazamGenreYear: '73 · Hip-Hop/Rap · 2026',
-  shazamCtaText: 'Слушать целиком',
-  vibeSubtitle: 'Моя волна',
-  vibeMood: 'Энергичное',
+  shazamCtaText: 'Shazam',
   mufflePreset: 'car',
-  clockTime: '20:54',
+  cardScale: 0.88,
 }
 
 export const DEFAULT_DND_CONFIG: DndModeConfig = {
@@ -164,10 +164,6 @@ export const DEFAULT_DND_CONFIG: DndModeConfig = {
   totalDurationSec: 16.0,
   dndTitle: 'Не беспокоить',
   dndSubLabel: 'Вкл.',
-  airplaneMode: true,
-  vibeSubtitle: 'Моя волна',
-  vibeMood: 'Энергичное',
-  clockTime: '20:58',
   dndTriggerSec: 0.8,
   rampStartSec: 1.8,
   rampEndSec: 5.2,
@@ -175,6 +171,7 @@ export const DEFAULT_DND_CONFIG: DndModeConfig = {
   startVolumePct: 20,
   targetVolumePct: 100,
   targetDimPct: 40,
+  cardScale: 0.88,
 }
 
 export function getViralTotalDuration(

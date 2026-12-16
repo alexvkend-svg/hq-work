@@ -3,6 +3,7 @@ import { Player } from '@remotion/player';
 import { Download, Film, Loader2, Monitor, Smartphone } from 'lucide-react';
 import { AspectRatio, Scenario } from '../types/scenario';
 import { LyricDashboard } from '../remotion/LyricDashboard';
+import { VideoPreviewFrame } from './VideoPreviewFrame';
 import { RenderStatus } from '../api';
 
 interface PreviewPlayerProps {
@@ -102,31 +103,25 @@ export const PreviewPlayer: React.FC<PreviewPlayerProps> = ({
         </div>
       )}
 
-      {/* Remotion Live Player */}
-      <div className="flex-1 flex items-center justify-center min-h-[380px] rounded-2xl bg-[#09090B] border border-white/10 p-3 overflow-hidden">
-        <div
-          style={{
-            width: isVertical ? 'min(100%, 360px)' : '100%',
-            aspectRatio: isVertical ? '9 / 16' : '16 / 9',
-            maxHeight: '100%',
-            borderRadius: 20,
-            overflow: 'hidden',
-            boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
-          }}
-        >
-          <Player
-            component={LyricDashboard}
-            inputProps={scenario}
-            durationInFrames={durationInFrames}
-            fps={fps}
-            compositionWidth={isVertical ? 1080 : 1920}
-            compositionHeight={isVertical ? 1920 : 1080}
-            style={{ width: '100%', height: '100%' }}
-            controls
-            loop
-          />
-        </div>
-      </div>
+      {/* Remotion Live Player (locked aspect ratio via VideoPreviewFrame) */}
+      <VideoPreviewFrame
+        aspectRatio={isVertical ? '9:16' : '16:9'}
+        logicalWidth={isVertical ? 1080 : 1920}
+        logicalHeight={isVertical ? 1920 : 1080}
+        borderRadius={20}
+      >
+        <Player
+          component={LyricDashboard}
+          inputProps={scenario}
+          durationInFrames={durationInFrames}
+          fps={fps}
+          compositionWidth={isVertical ? 1080 : 1920}
+          compositionHeight={isVertical ? 1920 : 1080}
+          style={{ width: '100%', height: '100%' }}
+          controls
+          loop
+        />
+      </VideoPreviewFrame>
     </div>
   );
 };

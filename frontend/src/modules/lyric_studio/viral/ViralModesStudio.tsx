@@ -14,6 +14,7 @@ import {
   Wand2,
 } from 'lucide-react'
 import { api, RenderStatus, SearchTrackItem, TrackLoadedResponse } from '../api'
+import { VideoPreviewFrame } from '../components/VideoPreviewFrame'
 import { apiRequest } from '../../../services/api'
 import { sound } from '../../../services/sound'
 import { IosPhoneStage } from './IosPhoneStage'
@@ -51,61 +52,6 @@ function parseMmSs(raw: string): number {
     return Math.max(0, (Number(m) || 0) * 60 + (Number(s) || 0))
   }
   return Math.max(0, Number(clean) || 0)
-}
-
-/** Uniformly scaled 9:16 iPhone preview wrapper — NEVER squishes horizontally or vertically! */
-const ScaledPhoneViewport: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const boxRef = useRef<HTMLDivElement | null>(null)
-  const [scale, setScale] = useState(0.75)
-
-  useEffect(() => {
-    const el = boxRef.current
-    if (!el) return
-    const update = () => {
-      const w = Math.max(120, el.clientWidth - 8)
-      const h = Math.max(200, el.clientHeight - 8)
-      const next = Math.min(w / 360, h / 640, 1.05)
-      setScale(Number(Math.max(0.35, next).toFixed(4)))
-    }
-    update()
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  const dispW = Math.round(360 * scale)
-  const dispH = Math.round(640 * scale)
-
-  return (
-    <div
-      ref={boxRef}
-      className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden rounded-2xl bg-[#07080B] border border-white/[0.08] p-1"
-    >
-      <div
-        data-testid="viral-phone-preview-frame"
-        style={{
-          width: dispW,
-          height: dispH,
-          position: 'relative',
-          borderRadius: 14,
-          overflow: 'hidden',
-          boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.12)',
-          flexShrink: 0,
-        }}
-      >
-        <div
-          style={{
-            width: 360,
-            height: 640,
-            transformOrigin: 'top left',
-            transform: `scale(${scale})`,
-          }}
-        >
-          {children}
-        </div>
-      </div>
-    </div>
-  )
 }
 
 interface ViralModesStudioProps {
@@ -264,10 +210,17 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
           gain.gain.setTargetAtTime(gVal, now, 0.03)
         } else {
           lp.frequency.setTargetAtTime(20000, now, 0.02)
-          gain.gain.setTargetAtTime(1.0, now, 0.02)
+          const intro = Math.max(0, monthConfig.introDurationSec || 0)
+          const clip = Math.max(1.2, monthConfig.clipDurationSec || 2.6)
+          const elapsed = Math.max(0, t - intro)
+          const idx = Math.floor(elapsed / clip)
+          const localT = elapsed - idx * clip
+          const fadeIn = localT < 0.35 ? Math.max(0.05, localT / 0.35) : 1
+          const fadeOut = clip - localT < 0.35 ? Math.max(0.05, (clip - localT) / 0.35) : 1
+          gain.gain.setTargetAtTime(Math.min(fadeIn, fadeOut), now, 0.03)
         }
       },
-      [mode, shazamConfig, dndConfig],
+      [mode, shazamConfig, dndConfig, monthConfig.introDurationSec, monthConfig.clipDurationSec],
     )
 
     const syncLiveAudioAt = useCallback(
@@ -573,7 +526,7 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
           body: JSON.stringify({
             mode,
             fps: 60,
-            crf: 17,
+            crf: 16,
             preset: 'slow',
             config: configPayload,
             telegramPush,
@@ -780,13 +733,16 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                     className="accent-zinc-100"
                   />
                 </label>
-                <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-500">
-                  <span>Часы iOS</span>
+                <label className="flex flex-col gap-0.5 text-[9.5px] text-zinc-400">
+                  <span>Масштаб плашки: <b className="text-zinc-100">{Math.round((monthConfig.cardScale ?? 0.82) * 100)}%</b></span>
                   <input
-                    type="text"
-                    value={monthConfig.clockTime}
-                    onChange={(e) => setMonthConfig((p) => ({ ...p, clockTime: e.target.value }))}
-                    className="select-text rounded-lg bg-[#141418] border border-white/10 px-2 py-1 font-mono-num text-[11px] text-zinc-200"
+                    type="range"
+                    min={65}
+                    max={110}
+                    step={1}
+                    value={Math.round((monthConfig.cardScale ?? 0.82) * 100)}
+                    onChange={(e) => setMonthConfig((p) => ({ ...p, cardScale: Number(e.target.value) / 100 }))}
+                    className="accent-zinc-100"
                   />
                 </label>
               </div>
@@ -881,17 +837,31 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
             <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2.5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-mono-num text-[10px] uppercase tracking-wider text-sky-300/90">
-                  🔍 Shazam POV → Match Sheet → Яндекс Музыка
+                  🔍 Shazam POV · Активный плеер
                 </span>
-                <label className="inline-flex items-center gap-1.5 text-[10px] text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={shazamConfig.explicit}
-                    onChange={(e) => setShazamConfig((p) => ({ ...p, explicit: e.target.checked }))}
-                    className="accent-sky-400"
-                  />
-                  <span>Бейдж [E]</span>
-                </label>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-[9.5px] text-zinc-400">
+                    <span>Плашка: <b className="text-zinc-100">{Math.round((shazamConfig.cardScale ?? 0.88) * 100)}%</b></span>
+                    <input
+                      type="range"
+                      min={65}
+                      max={110}
+                      step={1}
+                      value={Math.round((shazamConfig.cardScale ?? 0.88) * 100)}
+                      onChange={(e) => setShazamConfig((p) => ({ ...p, cardScale: Number(e.target.value) / 100 }))}
+                      className="w-16 accent-sky-400"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[10px] text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shazamConfig.explicit}
+                      onChange={(e) => setShazamConfig((p) => ({ ...p, explicit: e.target.checked }))}
+                      className="accent-sky-400"
+                    />
+                    <span>[E]</span>
+                  </label>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
@@ -1027,15 +997,29 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
                 <span className="font-mono-num text-[10px] uppercase tracking-wider text-indigo-300/90">
                   🌙 Не беспокоить · Apple Minimalist
                 </span>
-                <label className="inline-flex items-center gap-1 cursor-pointer text-[10px] text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={dndConfig.explicit}
-                    onChange={(e) => setDndConfig((p) => ({ ...p, explicit: e.target.checked }))}
-                    className="accent-indigo-400"
-                  />
-                  <span>[E]</span>
-                </label>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-[9.5px] text-zinc-400">
+                    <span>Плашка: <b className="text-zinc-100">{Math.round((dndConfig.cardScale ?? 0.88) * 100)}%</b></span>
+                    <input
+                      type="range"
+                      min={65}
+                      max={110}
+                      step={1}
+                      value={Math.round((dndConfig.cardScale ?? 0.88) * 100)}
+                      onChange={(e) => setDndConfig((p) => ({ ...p, cardScale: Number(e.target.value) / 100 }))}
+                      className="w-16 accent-indigo-400"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer text-[10px] text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={dndConfig.explicit}
+                      onChange={(e) => setDndConfig((p) => ({ ...p, explicit: e.target.checked }))}
+                      className="accent-indigo-400"
+                    />
+                    <span>[E]</span>
+                  </label>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
@@ -1167,7 +1151,14 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
 
         {/* RIGHT LIVE 60FPS TRUE 9:16 PREVIEW + MP4 EXPORT COLUMN */}
         <div className="w-[330px] lg:w-[372px] shrink-0 flex flex-col gap-2 min-h-0">
-          <ScaledPhoneViewport>
+          <VideoPreviewFrame
+            logicalWidth={360}
+            logicalHeight={640}
+            aspectRatio="9:16"
+            scaleTransformChildren
+            borderRadius={14}
+            testId="viral-phone-preview-frame"
+          >
             <IosPhoneStage
               mode={mode}
               monthConfig={monthConfig}
@@ -1176,7 +1167,7 @@ export const ViralModesStudio: React.FC<ViralModesStudioProps> = React.memo(
               telegramPush={telegramPush}
               timeSec={timeSec}
             />
-          </ScaledPhoneViewport>
+          </VideoPreviewFrame>
 
           {/* Interactive Scrubber + 1-Click 1080x1920 60fps MP4 Export */}
           <div className="w-full rounded-xl bg-[#09090B] border border-white/[0.08] p-2 space-y-1.5 shrink-0">

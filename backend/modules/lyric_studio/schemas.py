@@ -94,11 +94,12 @@ class BackgroundMedia(BaseModel):
 
 class TelegramPushConfig(BaseModel):
     enabled: bool = False
-    sender: str = "OBHOD SPACE"
-    message: str = "⚡ Собрано в OBHOD SPACE"
-    timeLabel: str = "сейчас"
+    sender: str = "OBHOD PAY"
+    message: str = "ChatGPT, Claude и Steam без границ → @obhodpay"
     triggerSec: float = 4.5
     durationSec: float = 3.8
+    scalePct: float = 92.0
+    avatarUrl: str = ""
 
 
 class Scenario(BaseModel):
@@ -128,7 +129,7 @@ class MonthSlotConfig(BaseModel):
 class ViralRenderRequest(BaseModel):
     mode: Literal["month", "shazam", "dnd"]
     fps: int = 60
-    crf: int = 17
+    crf: int = 16
     preset: str = "slow"
     config: Dict[str, Any] = Field(default_factory=dict)
     telegramPush: Optional[TelegramPushConfig] = None

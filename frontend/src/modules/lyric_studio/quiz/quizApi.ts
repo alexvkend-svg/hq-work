@@ -52,7 +52,11 @@ function normalizeTitleKey(text: string): string {
 
 function upgradeItunesArtwork(url: string): string {
   if (!url) return ''
-  return url.replace(/\/\d+x\d+bb\./, '/600x600bb.')
+  let out = url.replace(/\/\d+x\d+bb([^/]*)\./i, '/1000x1000bb$1.')
+  if (/sndcdn\.com/i.test(out)) {
+    out = out.replace(/-(?:large|t200x200|t300x300)\.(jpg|jpeg|png|webp)/i, '-t500x500.$1')
+  }
+  return out
 }
 
 async function fetchWithTimeout(

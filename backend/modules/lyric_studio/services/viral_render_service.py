@@ -153,7 +153,19 @@ def _resolve_local_media_path(url: str) -> Optional[Path]:
     return None
 
 
+def _upgrade_cover_url(url: str) -> str:
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if "mzstatic.com" in u.lower() or re.search(r"/\d+x\d+bb", u, re.I):
+        u = re.sub(r"/\d+x\d+bb([^/]*)\.", r"/1000x1000bb\1.", u, flags=re.I)
+    if "sndcdn.com" in u.lower():
+        u = re.sub(r"-(?:large|t200x200|t300x300)\.(jpg|jpeg|png|webp)", r"-t500x500.\1", u, flags=re.I)
+    return u
+
+
 def _resolve_cover_data_uri(cover_url: str, track_id: str = "") -> str:
+    cover_url = _upgrade_cover_url(cover_url)
     if not cover_url and track_id:
         for ext in ("jpg", "jpeg", "png", "webp"):
             p = CACHE_DIR / track_id / f"cover.{ext}"
@@ -243,7 +255,7 @@ def _build_scene_html(req: ViralRenderRequest, job_id: str) -> Tuple[str, float]
             ),
             "introDurationSec": intro_dur,
             "clipDurationSec": clip_dur,
-            "clockTime": str(cfg.get("clockTime") or "20:56"),
+            "cardScale": max(0.65, min(1.10, float(cfg.get("cardScale", 0.82)))),
             "months": prepared_months,
             "totalDurationSec": total_dur,
         }
@@ -252,7 +264,6 @@ def _build_scene_html(req: ViralRenderRequest, job_id: str) -> Tuple[str, float]
         total_dur = max(6.0, float(cfg.get("totalDurationSec", 16.0)))
         reveal_sec = max(1.8, float(cfg.get("revealTimeSec", 4.0)))
         search_sec = max(1.0, min(reveal_sec - 0.5, float(cfg.get("searchingStartSec", 3.0))))
-        yandex_sec = max(reveal_sec + 1.2, float(cfg.get("yandexSwitchSec", 6.8)))
         scene_data = {
             "mode": "shazam",
             "title": str(cfg.get("title") or "крещендо"),
@@ -263,17 +274,14 @@ def _build_scene_html(req: ViralRenderRequest, job_id: str) -> Tuple[str, float]
             "audioStartSec": float(cfg.get("audioStartSec") or 25.0),
             "searchingStartSec": search_sec,
             "revealTimeSec": reveal_sec,
-            "yandexSwitchSec": yandex_sec,
             "listeningHtml": _render_text_with_apple_emojis_html(str(cfg.get("listeningText") or "Слушаю музыку")),
             "searchingHtml": _render_text_with_apple_emojis_html(str(cfg.get("searchingText") or "Поиск...")),
             "searchingSubHtml": _render_text_with_apple_emojis_html(str(cfg.get("searchingSubText") or "Подождите")),
             "subLabelHtml": _render_text_with_apple_emojis_html(str(cfg.get("subLabel") or "Убедитесь, что устройство слышит песню")),
             "showSubLabel": bool(cfg.get("showSubLabel", True)),
             "shazamGenreYear": str(cfg.get("shazamGenreYear") or "73 · Hip-Hop/Rap · 2026"),
-            "shazamCtaText": str(cfg.get("shazamCtaText") or "Слушать целиком"),
-            "vibeSubtitle": str(cfg.get("vibeSubtitle") or "Моя волна"),
-            "vibeMood": str(cfg.get("vibeMood") or "Энергичное"),
-            "clockTime": str(cfg.get("clockTime") or "20:54"),
+            "shazamCtaText": str(cfg.get("shazamCtaText") or "Shazam"),
+            "cardScale": max(0.65, min(1.10, float(cfg.get("cardScale", 0.88)))),
             "totalDurationSec": total_dur,
         }
     else:
@@ -289,25 +297,27 @@ def _build_scene_html(req: ViralRenderRequest, job_id: str) -> Tuple[str, float]
             "audioStartSec": float(cfg.get("audioStartSec") or 20.0),
             "dndTitleHtml": _render_text_with_apple_emojis_html(str(cfg.get("dndTitle") or "Не беспокоить")),
             "dndSubHtml": _render_text_with_apple_emojis_html(str(cfg.get("dndSubLabel") or "Вкл.")),
-            "airplaneMode": bool(cfg.get("airplaneMode", True)),
-            "vibeSubtitle": str(cfg.get("vibeSubtitle") or "Моя волна"),
-            "vibeMood": str(cfg.get("vibeMood") or "Энергичное"),
-            "clockTime": str(cfg.get("clockTime") or cfg.get("statusTime") or "20:58"),
             "dndTriggerSec": float(cfg.get("dndTriggerSec", 0.8)),
             "rampStartSec": float(cfg.get("rampStartSec", 1.8)),
             "rampEndSec": float(cfg.get("rampEndSec", 5.2)),
             "ccDismissSec": float(cfg.get("ccDismissSec", 5.8)),
             "startVolumePct": float(cfg.get("startVolumePct", 20.0)),
             "targetVolumePct": float(cfg.get("targetVolumePct", 100.0)),
-            "targetDimPct": min(48.0, max(10.0, float(cfg.get("targetDimPct", 40.0)))),
+            "targetDimPct": min(42.0, max(10.0, float(cfg.get("targetDimPct", 40.0)))),
+            "cardScale": max(0.65, min(1.10, float(cfg.get("cardScale", 0.88)))),
             "totalDurationSec": total_dur,
         }
 
+    default_avatar_uri = _file_to_data_uri(IOS_ASSETS_DIR / "icons" / "obhodpay-avatar.png")
+    custom_av = str(tp.get("avatarUrl") or "").strip()
+    avatar_uri = custom_av if custom_av.startswith("data:") else default_avatar_uri
+
     tg_data = {
         "enabled": bool(tp.get("enabled")),
-        "senderHtml": _render_text_with_apple_emojis_html(str(tp.get("sender") or "OBHOD SPACE")),
-        "messageHtml": _render_text_with_apple_emojis_html(str(tp.get("message") or "⚡ Собрано в OBHOD SPACE")),
-        "timeLabel": str(tp.get("timeLabel") or "сейчас"),
+        "senderHtml": _render_text_with_apple_emojis_html(str(tp.get("sender") or "OBHOD PAY")),
+        "messageHtml": _render_text_with_apple_emojis_html(str(tp.get("message") or "ChatGPT, Claude и Steam без границ → @obhodpay")),
+        "scalePct": max(75.0, min(110.0, float(tp.get("scalePct") or 92.0))),
+        "avatarUri": avatar_uri,
         "triggerSec": float(tp.get("triggerSec") or 4.5),
         "durationSec": float(tp.get("durationSec") or 3.8),
     }
@@ -380,11 +390,11 @@ def _prepare_audio_track(req: ViralRenderRequest, total_dur: float, job_id: str)
         )
         return out_audio if r.returncode == 0 and out_audio.exists() else _make_silence(total_dur)
 
-    # Mode 1: Month Roulette — Intro ambience/silence + 12 month clips with smooth 0.08s anti-click crossfades
+    # Mode 1: Month Roulette — Intro ambience/silence + 12 month clips with smooth 0.40s musical crossfades
     months = cfg.get("months") or []
     intro = max(0.0, float(cfg.get("introDurationSec", 2.4)))
     clip = max(1.2, float(cfg.get("clipDurationSec", 2.6)))
-    xf = 0.08
+    xf = min(0.40, clip * 0.28)
     seg_paths: List[Path] = []
 
     if intro > 0.05:
@@ -400,20 +410,27 @@ def _prepare_audio_track(req: ViralRenderRequest, total_dur: float, job_id: str)
         if intro_p.exists():
             seg_paths.append(intro_p)
 
+    month_count = min(12, len(months))
     for idx, m in enumerate(months[:12]):
         seg_p = TEMP_DIR / f"viral_seg_{job_id}_{idx:02d}.wav"
         src = _resolve_audio_file(str(m.get("audioUrl") or ""), str(m.get("trackId") or ""))
         st = max(0.0, float(m.get("startSec") or 0.0))
-        seg_len = clip + (xf if idx < len(months) - 1 else 0.0)
+        seg_len = clip + (xf if idx < month_count - 1 else 0.0)
+        af_filters: List[str] = []
+        if idx == 0 and intro <= 0.05:
+            af_filters.append("afade=t=in:st=0:d=0.35")
+        if idx == month_count - 1:
+            fade_st = max(0.0, seg_len - 0.45)
+            af_filters.append(f"afade=t=out:st={fade_st:.3f}:d=0.45")
         if src:
-            r = subprocess.run(
-                [
-                    FFMPEG_BIN, "-y", "-hide_banner", "-loglevel", "error",
-                    "-ss", f"{st:.3f}", "-i", str(src), "-t", f"{seg_len:.3f}",
-                    "-ar", "44100", "-ac", "2", str(seg_p),
-                ],
-                capture_output=True,
-            )
+            cmd_seg = [
+                FFMPEG_BIN, "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{st:.3f}", "-i", str(src), "-t", f"{seg_len:.3f}",
+            ]
+            if af_filters:
+                cmd_seg.extend(["-af", ",".join(af_filters)])
+            cmd_seg.extend(["-ar", "44100", "-ac", "2", str(seg_p)])
+            r = subprocess.run(cmd_seg, capture_output=True)
             if r.returncode != 0 or not seg_p.exists():
                 src = None
         if not src:
@@ -458,7 +475,7 @@ def _prepare_audio_track(req: ViralRenderRequest, total_dur: float, job_id: str)
 
 async def _render_viral_async(job_id: str, req: ViralRenderRequest) -> None:
     fps = 60
-    crf = max(14, min(28, int(req.crf or 17)))
+    crf = max(14, min(28, int(req.crf or 16)))
     preset = req.preset if req.preset in ("ultrafast", "veryfast", "fast", "medium", "slow") else "slow"
     out_filename = f"ios_{req.mode}_{job_id}.mp4"
     out_path = RENDERS_DIR / out_filename
@@ -491,6 +508,7 @@ async def _render_viral_async(job_id: str, req: ViralRenderRequest) -> None:
             "-vf", "setsar=1",
             "-c:v", "libx264",
             "-pix_fmt", "yuv420p",
+            "-profile:v", "high",
             "-crf", str(crf),
             "-preset", preset,
             "-r", str(fps),

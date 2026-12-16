@@ -451,21 +451,10 @@ export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({
         {/* DESIGN & PROMO TAB */}
         {tab === 'design' && (
           <div className="space-y-4">
-            {/* Theme & Status Bar */}
+            {/* Theme & Watermark */}
             <div className="rounded-xl bg-slate-950/70 border border-white/10 p-3 space-y-2.5">
-              <div className="text-xs font-semibold text-white">Стиль, статус-бар и типографика</div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="flex flex-col gap-1 text-[11px] text-slate-400">
-                  <span>Время в статус-баре</span>
-                  <input
-                    type="text"
-                    value={scenario.theme.statusTime}
-                    onChange={(e) =>
-                      onChange({ ...scenario, theme: { ...scenario.theme, statusTime: e.target.value } })
-                    }
-                    className="rounded-lg bg-slate-900 border border-white/10 px-2.5 py-1.5 text-xs text-white"
-                  />
-                </label>
+              <div className="text-xs font-semibold text-white">Стиль и типографика</div>
+              <div className="grid grid-cols-1 gap-2.5">
                 <label className="flex flex-col gap-1 text-[11px] text-slate-400">
                   <span>Вотермарк</span>
                   <input
@@ -477,6 +466,8 @@ export const ScenarioEditor: React.FC<ScenarioEditorProps> = ({
                     className="rounded-lg bg-slate-900 border border-white/10 px-2.5 py-1.5 text-xs text-white"
                   />
                 </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1 text-[11px] text-slate-400">
                   <span>Главный неон</span>
                   <input

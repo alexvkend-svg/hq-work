@@ -37,14 +37,19 @@ import { TelegramPushConfig } from '../viral/viralTypes'
 const FONT_STACK = "'SF Pro Display', 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Inter', system-ui, sans-serif"
 const MONO_STACK = "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace"
 
-let _tgIconImg: HTMLImageElement | null = null
-function getTelegramIconImage(): HTMLImageElement | null {
-  if (_tgIconImg) return _tgIconImg.complete && _tgIconImg.naturalWidth > 0 ? _tgIconImg : null
+let _obhodAvatarImg: HTMLImageElement | null = null
+let _obhodAvatarSrc = ''
+function getNotificationAvatarImage(customUrl?: string): HTMLImageElement | null {
+  const target = customUrl || 'http://127.0.0.1:8765/ios-assets/icons/obhodpay-avatar.png'
+  if (_obhodAvatarImg && _obhodAvatarSrc === target) {
+    return _obhodAvatarImg.complete && _obhodAvatarImg.naturalWidth > 0 ? _obhodAvatarImg : null
+  }
   if (typeof Image === 'undefined') return null
   const img = new Image()
   img.crossOrigin = 'anonymous'
-  img.src = IOS_ICONS.telegram
-  _tgIconImg = img
+  img.src = target
+  _obhodAvatarImg = img
+  _obhodAvatarSrc = target
   return null
 }
 
@@ -58,71 +63,94 @@ function drawCanvasTelegramPush(
   const tOut = tIn + Math.max(1, push.durationSec)
   if (timeSec < tIn || timeSec > tOut + 0.38) return
 
-  let translateYPct = 0
+  let translateYPx = 0
   let opacity = 1
-  if (timeSec < tIn + 0.45) {
+  if (timeSec < tIn + 0.48) {
     const dt = timeSec - tIn
-    const sp = appleSpring(dt, 290, 22)
-    opacity = clamp01(dt / 0.14)
-    translateYPct = (1 - sp) * -135
+    const sp = appleSpring(dt, 260, 22)
+    opacity = clamp01(dt / 0.16)
+    translateYPx = (1 - sp) * -280
   } else if (timeSec > tOut) {
-    const p = easeAppleSheet((timeSec - tOut) / 0.35)
-    opacity = Math.max(0, 1 - p)
-    translateYPct = p * -135
+    const p = easeAppleSheet((timeSec - tOut) / 0.36)
+    opacity = Math.max(0, 1 - p * 1.15)
+    translateYPx = p * -280
   }
 
   const s = 3 // 1080x1920 = 3x logical 360x640
-  const x = 12 * s
-  const w = QUIZ_WIDTH - 24 * s
-  const h = 72 * s
-  const y = 52 * s + (translateYPct / 100) * (h + 60 * s)
-  const r = 22 * s
+  const userScale = Math.max(0.75, Math.min(1.1, (push.scalePct ?? 92) / 100))
+  const eff = s * userScale
+  const senderText = push.sender || 'OBHOD PAY'
+  const msgText = push.message || 'ChatGPT, Claude и Steam без границ → @obhodpay'
 
   ctx.save()
   ctx.globalAlpha = opacity
+  ctx.font = `700 ${13.5 * eff}px ${IOS_FONT_TEXT}`
+  const w1 = ctx.measureText(senderText).width
+  ctx.font = `400 ${12.5 * eff}px ${IOS_FONT_TEXT}`
+  const w2 = ctx.measureText(msgText).width
+
+  const avSize = Math.round(36 * eff)
+  const gap = 11 * eff
+  const padX = 14 * eff
+  const padY = 9 * eff
+  const maxW = Math.round(QUIZ_WIDTH * 0.84)
+  const w = Math.min(maxW, Math.max(Math.round(210 * eff), Math.ceil(padX * 2 + avSize + gap + Math.max(w1, w2))))
+  const h = Math.round(avSize + padY * 2)
+  const x = Math.round((QUIZ_WIDTH - w) / 2)
+  const y = 28 * s + translateYPx
+  const r = 28 * eff
+
   ctx.beginPath()
   ctx.roundRect(x, y, w, h, r)
-  ctx.fillStyle = 'rgba(36, 36, 38, 0.88)'
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
-  ctx.shadowBlur = 40
-  ctx.shadowOffsetY = 18
+  ctx.fillStyle = 'rgba(38, 38, 42, 0.78)'
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.48)'
+  ctx.shadowBlur = 36 * userScale
+  ctx.shadowOffsetY = 16 * userScale
   ctx.fill()
   ctx.shadowBlur = 0
   ctx.shadowOffsetY = 0
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)'
+  ctx.lineWidth = Math.max(1.5, 1 * s)
+  ctx.stroke()
+
+  // Circular OBHOD PAY Avatar
+  const ix = x + padX
+  const iy = y + (h - avSize) / 2
+  const avImg = getNotificationAvatarImage(push.avatarUrl)
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(ix + avSize / 2, iy + avSize / 2, avSize / 2, 0, Math.PI * 2)
+  ctx.clip()
+  if (avImg) {
+    ctx.drawImage(avImg, ix, iy, avSize, avSize)
+  } else {
+    ctx.fillStyle = '#09090B'
+    ctx.fillRect(ix, iy, avSize, avSize)
+    ctx.strokeStyle = '#FFFFFF'
+    ctx.lineWidth = Math.max(2, 2.5 * eff)
+    ctx.beginPath()
+    ctx.arc(ix + avSize / 2, iy + avSize / 2, avSize * 0.24, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  ctx.restore()
+
+  ctx.beginPath()
+  ctx.arc(ix + avSize / 2, iy + avSize / 2, avSize / 2, 0, Math.PI * 2)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
   ctx.lineWidth = 1.5
   ctx.stroke()
 
-  // Telegram squircle icon
-  const ix = x + 14 * s
-  const iy = y + (h - 38 * s) / 2
-  const iw = 38 * s
-  const tgImg = getTelegramIconImage()
-  if (tgImg) {
-    ctx.drawImage(tgImg, ix, iy, iw, iw)
-  } else {
-    ctx.beginPath()
-    ctx.roundRect(ix, iy, iw, iw, 9 * s)
-    ctx.fillStyle = '#2AABEE'
-    ctx.fill()
-  }
-
-  const tx = ix + iw + 11 * s
+  const tx = ix + avSize + gap
+  const textMaxW = Math.max(80, x + w - padX - tx)
   ctx.textAlign = 'left'
   ctx.textBaseline = 'top'
-  ctx.font = `600 ${14 * s}px ${IOS_FONT_TEXT}`
+  ctx.font = `700 ${13.5 * eff}px ${IOS_FONT_TEXT}`
   ctx.fillStyle = '#FFFFFF'
-  ctx.fillText(push.sender || 'OBHOD SPACE', tx, y + 15 * s, w - 120 * s)
+  ctx.fillText(senderText, tx, iy + 2 * eff, textMaxW)
 
-  ctx.textAlign = 'right'
-  ctx.font = `400 ${12 * s}px ${IOS_FONT_TEXT}`
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)'
-  ctx.fillText(push.timeLabel || 'сейчас', x + w - 14 * s, y + 16 * s)
-
-  ctx.textAlign = 'left'
-  ctx.font = `400 ${13.5 * s}px ${IOS_FONT_TEXT}`
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)'
-  ctx.fillText(push.message || '⚡ Собрано в OBHOD SPACE', tx, y + 36 * s, w - 78 * s)
+  ctx.font = `400 ${12.5 * eff}px ${IOS_FONT_TEXT}`
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)'
+  ctx.fillText(msgText, tx, iy + 20 * eff, textMaxW)
   ctx.restore()
 }
 
@@ -1460,6 +1488,8 @@ export function renderQuizFrame(
   }
 
   ctx.save()
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
   ctx.clearRect(0, 0, QUIZ_WIDTH, QUIZ_HEIGHT)
 
   // 1. Rich Animated Cover-Synced Background (orbiting 3-color glow orbs + drifting grid + vignette)

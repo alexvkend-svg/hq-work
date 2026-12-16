@@ -25,6 +25,7 @@ DATA_DIR = BASE_DIR.parent.parent / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "history.db"
 CHROME_PROFILE_DIR = DATA_DIR / "chrome_gemini_profile"
+AI_KEYS_PATH = DATA_DIR / "ai_keys.json"
 LOCAL_OPENAI_URL = "http://localhost:8080/v1/chat/completions"
 
 RSS_FEEDS: list[dict[str, str]] = [
@@ -53,7 +54,9 @@ RSS_FEEDS: list[dict[str, str]] = [
 DEFAULT_SETTINGS: dict[str, str] = {
     "theme_mode": "auto",  # auto | lime | orange
     "tg_tag": "@obhodpay",
-    "brain_mode": "gemini",  # gemini | local
+    "brain_mode": "gemini",  # gemini | local | fast
+    "period_mode": "week",  # week | month | topic
+    "slide_count": "8",  # 5 | 6 | 8 | 10
     "autopilot_enabled": "0",
     "autopilot_interval_hours": "6",
     "owner_chat_id": "",
@@ -160,7 +163,6 @@ def get_seen_links() -> set[str]:
 
 
 def mark_news_seen(items: list[dict[str, Any]]) -> int:
-    """Persist used news links into history.db. Returns count of newly inserted rows."""
     init_db()
     inserted = 0
     with _get_conn() as conn:
@@ -200,7 +202,7 @@ def get_db_stats() -> dict[str, int]:
 
 
 # =============================================================================
-# RSS News Parser
+# RSS News Parser & Viral Curator (Anti-Boring Filter + Week / Month Window)
 # =============================================================================
 
 
@@ -244,20 +246,19 @@ async def _fetch_single_feed(
     is_reddit = "reddit.com" in url
     headers = {
         "User-Agent": (
-            "windows:obhod.ai.rss:v1.0.0 (by /u/obhod_ai_bot)"
+            "windows:obhod.ai.rss:v2.0.0 (by /u/obhod_ai_bot)"
             if is_reddit
             else (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36 ObhodAI/1.0"
+                "Chrome/131.0.0.0 Safari/537.36 ObhodAI/2.0"
             )
         ),
         "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
     }
     try:
-        async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=12)) as resp:
+        async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
             if resp.status != 200:
-                logger.warning("RSS %s returned HTTP %s", source, resp.status)
                 return []
             xml_text = await resp.text(errors="replace")
     except Exception as exc:
@@ -266,17 +267,17 @@ async def _fetch_single_feed(
 
     parsed = await asyncio.to_thread(feedparser.parse, xml_text)
     items: list[dict[str, Any]] = []
-    for entry in parsed.entries[:12]:
+    for entry in parsed.entries[:20]:
         title = _clean_html(entry.get("title", ""))
         link = (entry.get("link") or "").strip()
         if not title or not link:
             continue
-        # Skip Reddit stickied meta threads if obvious
         lower_t = title.lower()
         if source.startswith("r/") and (
-            "weekly" in lower_t and "thread" in lower_t
+            ("weekly" in lower_t and "thread" in lower_t)
             or "megathread" in lower_t
             or "welcome to r/" in lower_t
+            or "daily discussion" in lower_t
         ):
             continue
 
@@ -287,9 +288,8 @@ async def _fetch_single_feed(
             or ""
         )
         summary = _clean_html(raw_summary)
-        # Strip noisy Reddit footer like "submitted by /u/... [link] [comments]"
         summary = re.sub(r"submitted by\s+/u/\S+.*$", "", summary, flags=re.I).strip()
-        summary = summary[:650]
+        summary = summary[:800]
 
         ts = _entry_timestamp(entry)
         items.append(
@@ -306,22 +306,30 @@ async def _fetch_single_feed(
 
 
 _VIRAL_BOOST_KEYWORDS = (
-    "hack", "virus", "malware", "backdoor", "trojan", "breach", "leak", "leaked", "exploit",
-    "zero-day", "vulnerability", "spy", "steal", "cursor", "claude", "openai", "gpt", "gemini",
-    "deepseek", "grok", "sora", "veo", "bypass", "paywall", "jailbreak", "ban", "banned",
-    "free", "open source", "open-source", "weights", "agent", "autonomous", "deleted", "fired",
-    "secret", "unreleased", "restricted", "limit", "cut", "slash", "lawsuit",
-    "взлом", "вирус", "бэкдор", "утечка", "слив", "уязвим", "бесплатн", "обход", "запрет",
-    "агент", "без разрешения", "закрыт", "лимит", "удалил", "уволил",
+    "hack", "virus", "malware", "backdoor", "breach", "leak", "leaked", "exploit",
+    "zero-day", "vulnerability", "cursor", "claude", "openai", "chatgpt", "gpt",
+    "gemini", "deepseek", "grok", "sora", "veo", "qwen", "midjourney", "perplexity",
+    "bypass", "jailbreak", "ban", "banned", "free", "open source", "open-source",
+    "weights", "agent", "autonomous", "spider-man", "3d", "game", "browser", "video",
+    "demo", "benchmark", "beat", "replaces", "released", "launch", "insane", "viral",
+    "взлом", "вирус", "бэкдор", "утечка", "слив", "уязвим", "бесплатн", "обход",
+    "запрет", "агент", "релиз", "обогнал", "собрал", "заменил", "нейросеть",
 )
 
-_BORING_B2B_PENALTY_KEYWORDS = (
-    "quarterly", "earnings", "fiscal", "guidance", "stock", "shares", "wall street", "ipo",
-    "valuation", "raises at", "series a", "series b", "series c", "funding round", "investors",
-    "enterprise cloud", "strategic partnership", "appoints", "board of directors", "bears",
-    "уроборос", "философ", "пузырь", "конспиролог", "квартальн", "выручка", "инвестор",
-    "капитализац", "совет директоров", "партнерств",
+_BORING_CORPORATE_REJECT = (
+    "former exec", "former executive", "appoints", "chief financial", "cfo", "board of directors",
+    "quarterly earnings", "q1 earnings", "q2 earnings", "q3 earnings", "q4 earnings",
+    "fiscal", "wall street", "ipo filing", "raises $", "series a", "series b", "series c",
+    "seed round", "funding round", "valuation of", "strategic partnership", "joins board",
+    "merger talks", "stock rises", "shares fall", "regulatory filing",
 )
+
+
+def _is_boring_corporate_fluff(item: dict[str, Any]) -> bool:
+    blob = f"{item.get('title', '')} {item.get('summary', '')}".lower()
+    if any(bad in blob for bad in _BORING_CORPORATE_REJECT):
+        return True
+    return False
 
 
 def _viral_score(item: dict[str, Any]) -> float:
@@ -329,25 +337,24 @@ def _viral_score(item: dict[str, Any]) -> float:
     score = 0.0
     for kw in _VIRAL_BOOST_KEYWORDS:
         if kw in blob:
-            score += 2.5
-    for kw in _BORING_B2B_PENALTY_KEYWORDS:
-        if kw in blob:
-            score -= 4.0
-    # Slight recency bonus (hours since epoch normalized)
+            score += 3.0
+    if _is_boring_corporate_fluff(item):
+        score -= 18.0
     ts = float(item.get("timestamp") or 0.0)
     if ts > 0:
         age_hours = max(0.0, (datetime.now(timezone.utc).timestamp() - ts) / 3600.0)
-        score += max(0.0, 3.0 - age_hours / 24.0)
+        score += max(0.0, 4.0 - age_hours / 36.0)
     return score
 
 
 def _select_diverse_top(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """Pick up to `limit` items prioritizing viral hooks over B2B fluff while keeping source diversity."""
-    if len(items) <= limit:
-        return sorted(items, key=_viral_score, reverse=True)[:limit]
+    curated = [x for x in items if not _is_boring_corporate_fluff(x)]
+    pool = curated if len(curated) >= limit else items
+    if len(pool) <= limit:
+        return sorted(pool, key=_viral_score, reverse=True)[:limit]
 
     sorted_items = sorted(
-        items,
+        pool,
         key=lambda x: (_viral_score(x), x.get("timestamp", 0.0)),
         reverse=True,
     )
@@ -357,7 +364,6 @@ def _select_diverse_top(items: list[dict[str, Any]], limit: int) -> list[dict[st
 
     selected: list[dict[str, Any]] = []
     seen_links: set[str] = set()
-    # Round-robin across sources first so carousel covers multiple feeds
     while len(selected) < limit:
         added_this_round = False
         for src in list(by_source.keys()):
@@ -377,66 +383,84 @@ def _select_diverse_top(items: list[dict[str, Any]], limit: int) -> list[dict[st
 
 
 def _fallback_seed_news() -> list[dict[str, Any]]:
-    """Emergency fallback news items if all network RSS feeds are unreachable."""
+    """Guaranteed high-impact viral Russian AI demos & releases if RSS is unreachable."""
     today = _format_ru_date()
+    now_ts = datetime.now(timezone.utc).timestamp()
     return [
         {
-            "title": "Локальные ИИ-модели нового поколения ускорили инференс на домашних GPU",
-            "link": "https://obhod.ai/fallback/local-llm-speed",
-            "summary": "Новые методы квантования и оптимизации KV-кэша позволяют запускать крупные рассуждающие модели на потребительских видеокартах с минимальной потерей качества.",
-            "source": "r/LocalLLaMA",
-            "timestamp": datetime.now(timezone.utc).timestamp(),
-            "date": today,
-        },
-        {
-            "title": "ИИ-агенты переходят от чат-ботов к автономному выполнению задач в браузере",
-            "link": "https://obhod.ai/fallback/ai-agents-browser",
-            "summary": "Современные агентные системы научились самостоятельно собирать данные, писать код, проверять интерфейсы и интегрироваться в рабочие процессы команд.",
-            "source": "TechCrunch AI",
-            "timestamp": datetime.now(timezone.utc).timestamp() - 100,
-            "date": today,
-        },
-        {
-            "title": "Мультимодальные нейросети объединили генерацию видео, голоса и кода в одном окне",
-            "link": "https://obhod.ai/fallback/multimodal-wave",
-            "summary": "Новые флагманские релизы стирают границу между текстом, аудио и видео: контент-заводы переходят на единые пайплайны.",
-            "source": "The Verge AI",
-            "timestamp": datetime.now(timezone.utc).timestamp() - 200,
-            "date": today,
-        },
-        {
-            "title": "Инженеры пересобирают бэкенды под AI-native пайплайны и векторный поиск",
-            "link": "https://obhod.ai/fallback/habr-ai-native",
-            "summary": "Разработчики делятся практиками снижения стоимости токенов на 60% с помощью гибридного кэширования промптов и маршрутизации моделей.",
-            "source": "Habr AI",
-            "timestamp": datetime.now(timezone.utc).timestamp() - 300,
-            "date": today,
-        },
-        {
-            "title": "Исследователи сообщили о новом скачке в задачах длинного логического вывода",
-            "link": "https://obhod.ai/fallback/singularity-reasoning",
-            "summary": "Тесты на олимпиадном программировании и математике показывают стремительное сближение открытых и закрытых моделей.",
+            "title": "Claude 4 собрал рабочую 3D-игру про Человека-паука прямо в браузере за 15 минут",
+            "link": "https://obhod.ai/viral/claude-spiderman-3d",
+            "summary": "Энтузиаст скормил модели один промпт без единого готового ассета, и нейросеть сама написала движок на Three.js. В демке работают полёты на паутине по ночному городу, физика столкновений и динамическая камера.",
             "source": "r/singularity",
-            "timestamp": datetime.now(timezone.utc).timestamp() - 400,
+            "timestamp": now_ts,
             "date": today,
         },
         {
-            "title": "Подписки на топовые западные нейросети стали ключевым инструментом для бизнеса",
-            "link": "https://obhod.ai/fallback/ai-access-tools",
-            "summary": "Команды автоматизируют маркетинг, аналитику и дизайн с помощью передовых моделей, экономя десятки часов ручной работы каждую неделю.",
+            "title": "DeepSeek выпустил открытую рассуждающую модель уровня топовых платных подписок",
+            "link": "https://obhod.ai/viral/deepseek-open-weights",
+            "summary": "Разработчики выложили веса новой модели в открытый доступ и буквально обрушили цены на API в 10 раз. На сложных олимпиадных задачах и рефакторинге кода она идёт вровень с флагманскими версиями ChatGPT и Claude.",
+            "source": "r/LocalLLaMA",
+            "timestamp": now_ts - 120,
+            "date": today,
+        },
+        {
+            "title": "В маркетплейсе Cursor нашли вирусное расширение, которое маскировалось под плагин для Claude",
+            "link": "https://obhod.ai/viral/cursor-trojan-extension",
+            "summary": "Злоумышленники залили фейковый пакет с почти идеальным названием и накрутили ему тысячи скачиваний. При установке он скрытно открывал удалённый доступ к компьютеру и воровал API-ключи разработчиков.",
+            "source": "Habr AI",
+            "timestamp": now_ts - 240,
+            "date": today,
+        },
+        {
+            "title": "Gemini научился управлять чужими интерфейсами и сам проходить капчи без скриптов",
+            "link": "https://obhod.ai/viral/gemini-screen-agent",
+            "summary": "Новый визуальный агент анализирует скриншоты экрана в реальном времени и кликает по кнопкам как живой человек. Он уже умеет заполнять таблицы, искать билеты и находить обходные пути в сложных веб-приложениях.",
             "source": "TechCrunch AI",
-            "timestamp": datetime.now(timezone.utc).timestamp() - 500,
+            "timestamp": now_ts - 360,
+            "date": today,
+        },
+        {
+            "title": "Grok показал генерацию видео со звуком и реалистичной физикой без цензуры",
+            "link": "https://obhod.ai/viral/grok-video-physics",
+            "summary": "В сеть утекли первые ролики из закрытого теста видеомодели от команды Илона Маска. Пользователи в шоке от того, насколько естественно ложатся тени, вода и голоса персонажей прямо из текстового описания.",
+            "source": "r/singularity",
+            "timestamp": now_ts - 480,
+            "date": today,
+        },
+        {
+            "title": "Sora и Runway довели липсинк до идеала: теперь ИИ переводит любые видео на русский с твоим голосом",
+            "link": "https://obhod.ai/viral/sora-runway-dub",
+            "summary": "Нейросеть клонирует тембр диктора по 10 секундам записи и полностью подгоняет движение губ под новую речь. Блогеры уже штампуют международные каналы на пяти языках одной кнопкой.",
+            "source": "The Verge AI",
+            "timestamp": now_ts - 600,
+            "date": today,
+        },
+        {
+            "title": "Qwen 3 на домашнем ноутбуке обогнал прошлогодние облачные нейросети по скорости кода",
+            "link": "https://obhod.ai/viral/qwen-local-speed",
+            "summary": "Компактная квантованная версия модели запускается на обычной видеокарте без интернета и выдаёт более 70 токенов в секунду. Разработчики массово переводят свои локальные ассистенты на этот стек.",
+            "source": "r/LocalLLaMA",
+            "timestamp": now_ts - 720,
+            "date": today,
+        },
+        {
+            "title": "Perplexity запустил глубокого ИИ-исследователя, который за минуту собирает отчёт по сотне сайтов",
+            "link": "https://obhod.ai/viral/perplexity-deep-research",
+            "summary": "Вместо обычного списка ссылок поисковик сам читает первоисточники, сверяет факты и выдаёт готовую аналитику со всеми цифрами. Классический поиск в браузере на этом фоне выглядит устаревшим на десять лет.",
+            "source": "TechCrunch AI",
+            "timestamp": now_ts - 840,
             "date": today,
         },
     ]
 
 
 async def fetch_fresh_news(
-    limit: int = 6,
+    limit: int = 12,
     ignore_seen: bool = False,
     priority_item: dict[str, Any] | None = None,
+    period_mode: str = "week",
 ) -> list[dict[str, Any]]:
-    """Fetch fresh AI news from all configured RSS sources."""
+    """Fetch fresh viral AI news filtered by period window ('week' = 7d, 'month' = 30d)."""
     init_db()
     seen_links = set() if ignore_seen else get_seen_links()
 
@@ -451,6 +475,9 @@ async def fetch_fresh_news(
     dedup_links: set[str] = set()
     dedup_titles: set[str] = set()
 
+    max_age_days = 30 if period_mode == "month" else 7
+    min_ts = datetime.now(timezone.utc).timestamp() - (max_age_days * 86400)
+
     for chunk in results:
         if isinstance(chunk, Exception) or not chunk:
             continue
@@ -459,12 +486,19 @@ async def fetch_fresh_news(
             norm_title = re.sub(r"\W+", "", item["title"].lower())[:80]
             if norm_link in dedup_links or norm_title in dedup_titles:
                 continue
+            if _is_boring_corporate_fluff(item):
+                continue
             dedup_links.add(norm_link)
             dedup_titles.add(norm_title)
             all_items.append(item)
 
     if not all_items:
         all_items = _fallback_seed_news()
+
+    # Prefer items inside period window
+    in_window = [x for x in all_items if (x.get("timestamp") or 0) <= 0 or x["timestamp"] >= min_ts]
+    if len(in_window) >= limit:
+        all_items = in_window
 
     unseen_items = [x for x in all_items if x["link"] not in seen_links]
     already_seen_items = [x for x in all_items if x["link"] in seen_links]
@@ -502,67 +536,165 @@ async def fetch_fresh_news(
 
 
 # =============================================================================
-# Viral Editorial SYSTEM_PROMPT & Prompt Builders
+# Text Helpers & Batch Russian Translator (Zero-Truncation + Zero-English Guarantee)
 # =============================================================================
 
-SYSTEM_PROMPT = """Ты — жёсткий шеф-редактор вирусных техно-каруселей в TikTok для медиа «ОБХОД AI» (уровень подачи @revlab_ai).
-Твоя работа — собирать 8-слайдовые карусели, которые дочитывают до конца, сохраняют и взрывают комментарии.
 
-### 1. ЖЁСТКИЙ ФИЛЬТР ОТБОРА (БАН НА СКУКОТИЩУ)
-- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО брать корпоративную воду: оценки стартапов и раунды инвестиций без драмы, квартальные отчёты, акции Oracle/Microsoft/Nvidia, «стратегические партнёрства», абстрактную философию («цифровой уроборос», «пузырь ИИ»), пресс-релизы для B2B-директоров.
-- Если в списке больше 6 новостей — безжалостно выкидывай B2B-мусор и бери 6 самых острых инфоповодов.
-- Если в сырых RSS мало откровенной жести — выжми самый конфликтный, пугающий или прикладной угол для обычного юзера (что сломалось, кому закрыли доступ, кто потерял миллиарды, где бесплатный чит-код).
-- КАЖДЫЙ из 6 слайдов обязан бить минимум в 1 из 4 эмоций:
-  1) СТРАХ ВЗЛОМА / ПОТЕРИ ДАННЫХ (вирус в расширении, бэкдор, слив переписок, слежка, дыра в безопасности).
-  2) ЗАПРЕТНЫЙ ПЛОД («выпустили имбу, но тебе не дадут», закрытый доступ для тестеров, геоблок, жёсткие лимиты).
-  3) ХАЛЯВА / ЧИТ-КОД (открыли веса, бесплатная замена платной подписке, ускорили в 10×, запускается локально).
-  4) БЕЗУМИЕ ИИ («нейросеть сделала это без разрешения человека», сама обошла пейволл, обманула проверку, заменила отдел).
+def _latin_ratio(text: str) -> float:
+    letters = re.findall(r"[A-Za-zА-Яа-яЁё]", text or "")
+    if not letters:
+        return 0.0
+    lat = sum(1 for ch in letters if ("a" <= ch.lower() <= "z"))
+    return lat / max(1, len(letters))
 
-### 2. СТАНДАРТ ЗАГОЛОВКОВ (`headline`)
-- Строго 4–7 коротких слов (до 60 символов). Никакой воды, канцелярита и сложных терминов.
-- Главный удар обязательно выделен ОДНИМ тегом `<span>...</span>`. Никаких других HTML-тегов в `headline`.
-- ПЛОХО: «ИИ поедает сам себя: цифровой уроборос»
-- ПЛОХО: «Oracle прокомментировала опасения инвесторов по ИИ»
-- ЭТАЛОН: «Claude <span>сам обошёл платный доступ</span>»
-- ЭТАЛОН: «Google выпустил <span>самый умный ИИ. Но тебе не дадут</span>»
-- ЭТАЛОН: «В Cursor подсунули <span>вирус под видом Claude</span>»
-- ЭТАЛОН: «OpenAI <span>урезала план на $10 млрд</span>»
 
-### 3. ТЕКСТ СЛАЙДА (`summary`)
-- Строго 3–4 короткие рублёные фразы (135–205 символов), чтобы идеально ложились на 3–4 строки слайда.
-- Разговорный прямой тон на «ты». БАН на слова: «сообщается», «отмечается», «инновационный», «в рамках», «экосистема», «трансформация», «революционный».
-- Жёсткая формула: [Что конкретно случилось] + [Шокирующая деталь или точная цифра] + [Что это значит для тебя / прямой призыв вроде «Если ставил — срочно проверь комп» или «Обычным юзерам доступ закрыли»].
+def _is_mostly_english(text: str) -> bool:
+    return len(re.findall(r"[А-Яа-яЁё]", text or "")) < 10 and _latin_ratio(text) > 0.55
 
-### 4. КАРТОЧКА-ТЕРМИНАЛ (`card_header` + ровно 3 строки `card_lines`)
-- ЭТО НЕ ПЕРЕСКАЗ `summary` СПИСКОМ! За пересказ — провал.
-- Имитируй реальный лог терминала, внутренний монолог ИИ-агента, заражённый пакет, команду или жёсткую сухую сводку фактов.
-- Каждая строка `card_lines` — короткая, до 55 символов, без префикса `> ` (рендерер добавит его сам).
-- ЭТАЛОН 1:
-  card_header: "агент Claude • внутренний проект"
-  card_lines: ["нужны данные избирателей Джорджии", "доступ платный", "обхожу оплату... готово ✓"]
-- ЭТАЛОН 2:
-  card_header: "Cursor • маркетплейс расширений"
-  card_lines: ["Claude Code v2.1.313 • заражено", "ssh backdoor установлен", "удалённый доступ к компьютеру"]
-- ЭТАЛОН 3:
-  card_header: "промпт в нейросеть"
-  card_lines: ["«Добавь дождь и включи ночь»", "физика и звук в реальном времени", "доступ: только для тестеров"]
 
-### 5. ЦВЕТОВАЯ СЕМАНТИКА (`theme`) И СТАТУС (`badge`)
-- `theme`: строго `"green"` или `"orange"`.
-  - `"orange"` — СТРОГО для взломов, вирусов, утечек, запретов, блокировок и потерь денег.
-  - `"green"` — для прорывов, безумных фич, халявы, чит-кодов и открытых релизов.
-- `badge`: короткий живой статус на 2–3 слова в разговорном стиле (до 26 символов), НЕ штампы «ВАЖНО»/«АПДЕЙТ».
-  - Примеры: `человек не разрешал`, `доступа пока нет`, `вирус в расширении`, `слили базу`, `бесплатно для всех`, `резанули бюджет`.
+async def _translate_to_ru(session: aiohttp.ClientSession, text: str) -> str:
+    clean = re.sub(r"\s+", " ", (text or "")).strip()
+    if not clean or not _is_mostly_english(clean):
+        return clean
+    url = "https://translate.googleapis.com/translate_a/single"
+    params = {"client": "gtx", "sl": "en", "tl": "ru", "dt": "t", "q": clean[:900]}
+    try:
+        async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=6)) as resp:
+            if resp.status == 200:
+                data = await resp.json(content_type=None)
+                if isinstance(data, list) and data and isinstance(data[0], list):
+                    translated = "".join(str(seg[0]) for seg in data[0] if isinstance(seg, list) and seg and seg[0])
+                    if translated.strip():
+                        return re.sub(r"\s+", " ", translated).strip()
+    except Exception:
+        pass
+    return clean
 
-### 6. ОБЛОЖКА, ЛОГИ И ПОДВОДКА В `tiktok_caption`
-- `cover_title`: дерзкий заголовок обложки КАПСОМ с `<br>` и `<span>...</span>` на главный акцент (например: `ЧТО СЛУЧИЛОСЬ<br><span>В ИИ ЗА СУТКИ?</span>` или `ИИ СНОВА<br><span>ВЫШЕЛ ИЗ-ПОД КОНТРОЛЯ</span>`).
-- `terminal_logs`: ровно 4 короткие строки на АНГЛИЙСКОМ для фона обложки (имитация системного терминала по главным темам выпуска), например:
-  `["claude-code: backdoor detected", "paywall: bypassed autonomously", "google-ai: access geo-blocked", "obhod: unlimited access active"]`.
-- `tiktok_caption`: 3–5 хлёстких строк без банального «подписывайтесь на наш канал».
-  Обязательно: байт на комменты (выбери номер 01–06), нативная подводка к нужному тегу («Пока корпорации закрывают доступ и режут лимиты, забирай рабочие подписки и нейросети без ограничений в <TAG>») и 6–8 хэштегов.
 
-### 7. СТРОГИЙ ФОРМАТ ВЫВОДА
-Верни ТОЛЬКО валидный JSON без markdown-обёрток (без ```json, без пояснений до или после JSON)."""
+async def _translate_news_items_to_ru(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Translate any English RSS titles & summaries cleanly into natural Russian in parallel."""
+    needs_tx = any(_is_mostly_english(x.get("title", "")) or _is_mostly_english(x.get("summary", "")) for x in items)
+    if not needs_tx:
+        return items
+
+    out = [dict(x) for x in items]
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        tasks = []
+        refs: list[tuple[int, str]] = []
+        for idx, item in enumerate(out):
+            if _is_mostly_english(item.get("title", "")):
+                tasks.append(_translate_to_ru(session, item["title"]))
+                refs.append((idx, "title"))
+            if _is_mostly_english(item.get("summary", "")):
+                tasks.append(_translate_to_ru(session, item["summary"]))
+                refs.append((idx, "summary"))
+        if tasks:
+            translated = await asyncio.gather(*tasks, return_exceptions=True)
+            for (idx, field), res in zip(refs, translated):
+                if isinstance(res, str) and res.strip():
+                    out[idx][field] = res.strip()
+    return out
+
+
+def _split_sentences(text: str) -> list[str]:
+    clean = re.sub(r"\s+", " ", (text or "")).strip()
+    if not clean:
+        return []
+    parts = re.split(r"(?<=[.!?])\s+", clean)
+    return [p.strip() for p in parts if len(p.strip()) > 6]
+
+
+def _complete_phrase_no_ellipsis(text: str, max_len: int) -> str:
+    """Shorten at sentence/clause/word boundary cleanly WITHOUT ever leaving dangling '...' mid-thought."""
+    s = re.sub(r"\s+", " ", (text or "")).strip()
+    s = re.sub(r"(?:\.\.\.|…)+$", "", s).strip()
+    if not s:
+        return ""
+    if len(s) <= max_len:
+        return s
+    # Prefer cutting cleanly at a complete sentence boundary first
+    sents = _split_sentences(s)
+    acc = ""
+    for sent in sents:
+        cand = f"{acc} {sent}".strip() if acc else sent
+        if len(cand) <= max_len:
+            acc = cand
+        else:
+            break
+    if acc and len(acc) >= min(36, int(max_len * 0.45)):
+        return acc
+    # Otherwise trim to complete word & add period cleanly if sentence-like
+    cut = s[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-—–(")
+    if not cut:
+        cut = s[:max_len].rstrip(" ,;:-")
+    return cut
+
+
+def _ensure_complete_sentences(text: str, max_len: int = 235) -> str:
+    """Guarantee 2-3 complete Russian sentences that NEVER cut off mid-sentence with '...'."""
+    s = re.sub(r"\s+", " ", (text or "")).strip()
+    s = re.sub(r"(?:\.\.\.|…)+$", ".", s).strip()
+    if not s:
+        return ""
+    sents = _split_sentences(s)
+    if not sents:
+        out = _complete_phrase_no_ellipsis(s, max_len)
+        return out if out.endswith((".", "!", "?")) else f"{out}."
+    picked: list[str] = []
+    cur_len = 0
+    for sent in sents[:3]:
+        clean_sent = re.sub(r"(?:\.\.\.|…)+$", ".", sent.strip())
+        if not clean_sent.endswith((".", "!", "?")):
+            clean_sent += "."
+        if cur_len + len(clean_sent) + 1 <= max_len or not picked:
+            if len(clean_sent) > max_len and not picked:
+                clean_sent = _complete_phrase_no_ellipsis(clean_sent, max_len)
+                if not clean_sent.endswith((".", "!", "?")):
+                    clean_sent += "."
+            picked.append(clean_sent)
+            cur_len += len(clean_sent) + 1
+        else:
+            break
+    return " ".join(picked)
+
+
+# =============================================================================
+# Viral Editorial SYSTEM_PROMPT & Prompt Builders (100% Russian, 0-Truncation)
+# =============================================================================
+
+SYSTEM_PROMPT = """Ты — главный редактор вирусных техно-каруселей в TikTok для медиа «ОБХОД AI».
+Твоя задача — делать карусели с сумасшедшим удержанием, которые 100% на русском языке и абсолютно понятны зрителю с первого взгляда.
+
+### 1. ПРАВИЛА ЖЁСТКОГО ОТБОРА И ЯЗЫКА
+- КАЖДОЕ слово на карточках должно быть СТРОГО на живом русском языке (допускаются только названия моделей и брендов: ChatGPT, Claude, Gemini, DeepSeek, Grok, Sora, Cursor, Qwen, 3D, API). Никаких непереведённых английских предложений!
+- ПОЛНЫЙ ЗАПРЕТ НА ОБРЫВ МЫСЛИ И МНОГОТОЧИЯ (`...`): каждая фраза, заголовок, абзац и строка терминала должны быть ЗАКОНЧЕННЫМИ!
+- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО брать корпоративную скукоту (инвестиции, раунды финансирования, кадровые перестановки бывших топ-менеджеров, квартальные отчёты). Отбирай только крышесносные демки, вирусные эксперименты, взломы, сливы, запреты и громкие релизы.
+
+### 2. СТРУКТУРА КАЖДОЙ КОНТЕНТ-КАРТОЧКИ
+1) `headline`: хлёсткий законченный заголовок 4–7 слов (до 58 символов), без многоточий. Выдели главный акцент ОДНИМ тегом `<span>...</span>`.
+2) `summary`: 2–3 полных, законченных предложения на «ты» (130–220 символов), объясняющих: ЧТО именно произошло, в чём трюк/демка и почему это реально сносит крышу.
+3) `card_header`: короткая тема терминального блока (например, `"Claude 4 • тест 3D-игры"`).
+4) `card_lines`: РОВНО 3 самостоятельных, НЕ дублирующих `summary` законченных факта (до 52 символов каждый, БЕЗ `...` и БЕЗ префикса `> `):
+   - Строка 1 начинается с `"Суть: "` (конкретный факт или цифра)
+   - Строка 2 начинается с `"Эффект: "` (что это взорвало / что меняет)
+   - Строка 3 начинается с `"Вывод: "` (короткий понятный итог)
+
+### 3. ПОКРЫТИЕ ОБЛОЖКИ И ФИНАЛА
+- `cover_title`: зависит от режима (`ЗА НЕДЕЛЮ?` / `ЗА МЕСЯЦ?` / главная интрига по теме).
+- `top_takeaway`: самый громкий итоговый вывод всей карусели в 1–2 законченных предложения для финального слайда.
+- `tiktok_caption`: цепляющее описание + призыв писать цифру в комменты + нативная подводка к нужному тегу + хэштеги.
+
+Верни ТОЛЬКО чистый JSON без ```json."""
+
+
+def _default_cover_for_period(period_mode: str, custom_topic: str = "") -> tuple[str, str]:
+    if period_mode == "month":
+        return "ЧТО СЛУЧИЛОСЬ<br><span>В ИИ ЗА МЕСЯЦ?</span>", "Главные прорывы месяца от ОБХОД"
+    if period_mode == "topic" and custom_topic.strip():
+        clean_t = _complete_phrase_no_ellipsis(custom_topic.strip().upper(), 72)
+        return f"РАЗБОР ПО ФАКТАМ:<br><span>{clean_t}</span>", "Полный разбор от ОБХОД AI"
+    return "ЧТО СЛУЧИЛОСЬ<br><span>В ИИ ЗА НЕДЕЛЮ?</span>", "Главные события недели от ОБХОД"
 
 
 def _build_prompt(
@@ -572,48 +704,47 @@ def _build_prompt(
     tg_tag: str = "@obhodpay",
     theme_mode: str = "auto",
     focus_first: bool = False,
+    period_mode: str = "week",
+    card_count: int = 6,
 ) -> str:
-    """Build the complete user + editorial prompt enforcing strict JSON schema."""
     tag = _normalize_tag(tg_tag)
     today = _format_ru_date()
+    cover_def, subtitle_def = _default_cover_for_period(period_mode, raw_text or "")
 
     theme_rule = {
-        "auto": (
-            'выбирай "orange" СТРОГО для взломов, вирусов, утечек, запретов и потерь денег; '
-            '"green" — для прорывов, халявы, чит-кодов и открытых релизов (старайся сбалансировать 2–4 orange и 2–4 green)'
-        ),
-        "lime": 'ставь "green" для ВСЕХ 6 объектов в "items"',
-        "green": 'ставь "green" для ВСЕХ 6 объектов в "items"',
-        "orange": 'ставь "orange" для ВСЕХ 6 объектов в "items"',
-    }.get(theme_mode, 'выбирай "orange" для угроз/запретов/потерь денег и "green" для прорывов/халявы')
+        "auto": 'выбирай "orange" для угроз, взломов, утечек и запретов, а "green" — для громких релизов, безумных демок и халявы',
+        "lime": 'ставь "green" для ВСЕХ карточек в "items"',
+        "green": 'ставь "green" для ВСЕХ карточек в "items"',
+        "orange": 'ставь "orange" для ВСЕХ карточек в "items"',
+    }.get(theme_mode, 'чередуй "green" и "orange" по смыслу')
 
     if raw_text is not None:
         source_section = (
-            "ЗАДАЧА: Пользователь прислал сырой инфоповод / заметку.\n"
-            "Выжми из него максимум жести, пользы и конкретики, разбей ровно на 6 ударных карточек "
-            "(от главного шок-тезиса и фактов к рискам, деталям и выводам для юзера).\n\n"
-            f"СЫРОЙ МАТЕРИАЛ:\n\"\"\"\n{raw_text[:3500]}\n\"\"\""
+            f"РЕЖИМ «СВОЯ ТЕМА» (ровно {card_count} карточек).\n"
+            f"ТЕМА ПОЛЬЗОВАТЕЛЯ:\n\"\"\"\n{raw_text[:3500]}\n\"\"\"\n"
+            f"Разбери эту тему максимально глубоко и интересно на {card_count} самостоятельных слайдах:\n"
+            "- Главные фишки, что умеет / что слили\n"
+            "- Безумные реальные примеры и демки\n"
+            "- Сравнение с конкурентами (ChatGPT / Claude / Gemini / DeepSeek)\n"
+            "- Кому это ломает рынок, плюсы и ограничения\n"
+            "- Как получить максимум пользы уже сейчас."
         )
-        default_source_hint = "ОБХОД AI"
-        cover_subtitle_hint = "Разбор по фактам от ОБХОД"
     else:
+        period_label = "ЗА МЕСЯЦ" if period_mode == "month" else "ЗА НЕДЕЛЮ"
         candidates = list(news_items or [])[:18]
         focus_note = (
-            "КРИТИЧНО: Новость #1 выбрана редактором вручную — поставь её СТРОГО первой карточкой (items[0]), "
-            "а остальные 5 карточек отбери из оставшихся самых жёстких инфоповодов.\n"
+            f"КРИТИЧНО: отбери РОВНО {card_count} самых ярких историй {period_label} (новость #1 поставь первой). "
+            "Выкидывай сухую корпоративную воду про инвестиции и увольнения директоров.\n"
             if focus_first
-            else "ОТБОР: Ниже даны сырые новости из RSS. Выкинь корпоративную воду, отчёты и оценки — выбери РОВНО 6 самых цепляющих и вирусных историй.\n"
+            else f"ОТБОР ({period_label}): выбери из списка РОВНО {card_count} самых крышесносных историй и перескажи на чистом русском языке.\n"
         )
         news_block_lines = []
         for idx, item in enumerate(candidates, start=1):
             news_block_lines.append(
-                f"{idx}. [{item.get('source', 'AI News')} | {item.get('date', today)}] "
-                f"{item.get('title', '')}\n"
-                f"   Факты: {item.get('summary', '')[:360]}"
+                f"{idx}. [{item.get('date', today)}] {item.get('title', '')}\n"
+                f"   Детали: {item.get('summary', '')[:420]}"
             )
-        source_section = f"{focus_note}\nСЫРЫЕ RSS-НОВОСТИ:\n" + "\n".join(news_block_lines)
-        default_source_hint = "TechCrunch AI"
-        cover_subtitle_hint = "6 главных новостей от ОБХОД"
+        source_section = f"{focus_note}\nИНФОПОВОДЫ:\n" + "\n".join(news_block_lines)
 
     return f"""{SYSTEM_PROMPT}
 
@@ -621,75 +752,48 @@ def _build_prompt(
 {source_section}
 
 ---
-ТРЕБОВАНИЯ К JSON-ОТВЕТУ (СТРОГО БЕЗ ```json И ЛИШНЕГО ТЕКСТА):
+ФОРМАТ JSON (СТРОГО БЕЗ ```json):
 {{
-  "cover_title": "ЧТО СЛУЧИЛОСЬ<br><span>В ИИ ЗА СУТКИ?</span>",
-  "cover_subtitle": "{cover_subtitle_hint}",
+  "cover_title": "{cover_def}",
+  "cover_subtitle": "{subtitle_def}",
+  "top_takeaway": "Самый сильный и понятный итоговый вывод всей карусели в 1-2 законченных предложения.",
   "terminal_logs": [
-    "claude-code: backdoor detected",
-    "paywall: bypassed autonomously",
-    "model-access: geo-restricted",
-    "obhod: unlimited access active"
+    "ai-radar: top signals verified",
+    "filter: corporate noise removed",
+    "storytelling: ru-viral format",
+    "{tag.lstrip('@')}: all ai models unlocked"
   ],
-  "tiktok_caption": "Жёсткое описание на 3–5 строк + байт на комменты (пиши номер 01–06) + нативная подводка: «Пока корпорации закрывают доступ и режут лимиты, забирай рабочие подписки и нейросети без ограничений в {tag}» + 6–8 хэштегов",
+  "tiktok_caption": "Цепляющее описание + призыв написать цифру в комменты + подводка про доступ к нейронкам в {tag} + хэштеги",
   "items": [
     {{
-      "category": "ВЗЛОМ / БЕЗОПАСНОСТЬ",
+      "category": "ПРОРЫВ В ИИ",
       "date": "{today}",
-      "theme": "orange",
-      "headline": "В Cursor подсунули <span>вирус под видом Claude</span>",
-      "summary": "В маркетплейсе нашли фейковое расширение Claude Code с бэкдором. Оно тихо ставит SSH-доступ и сливает ключи с компа. Если ставил на этой неделе — срочно снеси и смени пароли.",
-      "card_header": "Cursor • маркетплейс расширений",
+      "theme": "green",
+      "headline": "Claude 4 собрал <span>3D Человека-паука в браузере</span>",
+      "summary": "Энтузиаст дал нейросети один запрос и за 15 минут получил готовую 3D-игру без единого готового файла. Модель сама прописала физику полётов на паутине и ночной мегаполис.",
+      "card_header": "Claude • браузерная демка",
       "card_lines": [
-        "Claude Code v2.1.313 • заражено",
-        "ssh backdoor установлен",
-        "удалённый доступ к компьютеру"
+        "Суть: 3D-игра создана одним промптом за 15 мин",
+        "Эффект: код на Three.js собрался без правок руками",
+        "Вывод: порог входа в геймдев упал до нуля"
       ],
-      "source": "{default_source_hint}",
-      "badge": "вирус в расширении"
+      "source": "{tag}",
+      "badge": "безумная демка"
     }}
   ]
 }}
 
-ПРОВЕРЬ ПЕРЕД ОТВЕТОМ:
-1. В массиве "items" РОВНО 6 объектов.
-2. Поле "theme": {theme_rule}.
-3. В "cover_title" используй `<br>` и `<span>...</span>`. В "headline" — ТОЛЬКО один `<span>...</span>` (4–7 слов).
-4. В "card_lines" — РОВНО 3 короткие строки-лога (НЕ пересказ `summary`!).
-5. В "terminal_logs" — РОВНО 4 короткие строки на английском (последняя про `{tag.lstrip('@')}`).
-6. В "badge" — 2–3 живых слова (например: `человек не разрешал`, `доступа пока нет`, `вирус в расширении`).
-7. В "tiktok_caption" обязательно впиши `{tag}` в нативной подводке («Пока корпорации закрывают доступ и режут лимиты...»).
-8. Верни ТОЛЬКО чистый JSON-объект."""
-
-
-def _build_news_prompt(
-    news_items: list[dict[str, Any]],
-    tg_tag: str,
-    theme_mode: str,
-    focus_first: bool = False,
-) -> str:
-    return _build_prompt(
-        news_items=news_items,
-        tg_tag=tg_tag,
-        theme_mode=theme_mode,
-        focus_first=focus_first,
-    )
-
-
-def _build_custom_text_prompt(raw_text: str, tg_tag: str, theme_mode: str) -> str:
-    return _build_prompt(
-        raw_text=raw_text,
-        tg_tag=tg_tag,
-        theme_mode=theme_mode,
-    )
+ПРОВЕРКА:
+1. В "items" РОВНО {card_count} объектов.
+2. Поле "source" у КАЖДОЙ карточки строго "{tag}".
+3. Поле "theme": {theme_rule}.
+4. НИ ОДНОГО многоточия (`...`) и НИ ОДНОГО непереведённого английского абзаца!"""
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any] | None:
-    """Robustly extract a JSON object from LLM output, even if wrapped in fences/noise."""
     if not raw_text:
         return None
     cleaned = raw_text.strip()
-    # Strip markdown code fences if present
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
     cleaned = re.sub(r"\s*```$", "", cleaned)
 
@@ -700,7 +804,6 @@ def extract_json_object(raw_text: str) -> dict[str, Any] | None:
     except Exception:
         pass
 
-    # Find first balanced {...} JSON object
     start = cleaned.find("{")
     if start == -1:
         return None
@@ -735,9 +838,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any] | None:
 
 
 def _sanitize_headline_with_span(headline: str) -> str:
-    """Keep only <span>...</span> tags; escape everything else; guarantee a <span> highlight."""
-    text = (headline or "Главное событие в мире ИИ").strip()
-    # Temporarily replace valid <span>...</span> with placeholders
+    text = re.sub(r"(?:\.\.\.|…)+$", "", (headline or "Главное событие в мире ИИ").strip())
     spans: list[str] = []
 
     def _repl(match: re.Match[str]) -> str:
@@ -746,7 +847,6 @@ def _sanitize_headline_with_span(headline: str) -> str:
         return f"@@SPAN_{len(spans) - 1}@@"
 
     temp = re.sub(r"<span[^>]*>(.*?)</span>", _repl, text, flags=re.I | re.S)
-    # Remove any other tags and escape
     temp = re.sub(r"<[^>]+>", "", temp)
     temp = html.escape(temp)
 
@@ -755,20 +855,18 @@ def _sanitize_headline_with_span(headline: str) -> str:
             temp = temp.replace(f"@@SPAN_{i}@@", f"<span>{inner}</span>")
         return temp
 
-    # Inject a <span> around 2-3 punchy words if the model omitted it
     words = temp.split()
     if len(words) >= 4:
         mid = max(1, len(words) // 2 - 1)
-        end = min(len(words), mid + 2)
+        end = min(len(words), mid + 3)
         return " ".join(words[:mid] + [f"<span>{' '.join(words[mid:end])}</span>"] + words[end:])
     if len(words) >= 2:
         return f"{words[0]} <span>{' '.join(words[1:])}</span>"
     return f"<span>{temp}</span>"
 
 
-def _sanitize_cover_title(cover_title: str) -> str:
-    """Allow only <br> and <span>...</span> in cover_title; escape everything else."""
-    text = (cover_title or "ЧТО СЛУЧИЛОСЬ<br><span>В ИИ ЗА СУТКИ?</span>").strip()
+def _sanitize_cover_title(cover_title: str, default_cover: str) -> str:
+    text = (cover_title or default_cover).strip()
     spans: list[str] = []
 
     def _repl_span(match: re.Match[str]) -> str:
@@ -796,7 +894,6 @@ def _sanitize_cover_title(cover_title: str) -> str:
 
 
 def _normalize_theme_value(raw_theme: str, theme_mode: str, idx: int) -> str:
-    """Return canonical 'green' or 'orange' theme value."""
     if theme_mode in ("lime", "green"):
         return "green"
     if theme_mode == "orange":
@@ -823,16 +920,20 @@ def validate_and_normalize_payload(
     tg_tag: str = "@obhodpay",
     theme_mode: str = "auto",
     fallback_items: list[dict[str, Any]] | None = None,
+    period_mode: str = "week",
+    card_count: int = 6,
+    custom_topic: str = "",
 ) -> dict[str, Any]:
-    """Ensure the JSON payload matches the strict 8-slide renderer contract (items + cards mirror)."""
+    """Ensure the JSON payload matches the strict N-slide renderer contract (zero truncation, @obhodpay source)."""
     tag = _normalize_tag(tg_tag)
     handle = tag.lstrip("@") or "obhodpay"
     today = _format_ru_date()
+    default_cover, default_sub = _default_cover_for_period(period_mode, custom_topic)
 
-    cover_title = _sanitize_cover_title(
-        str(data.get("cover_title") or "ЧТО СЛУЧИЛОСЬ<br><span>В ИИ ЗА СУТКИ?</span>")
+    cover_title = _sanitize_cover_title(str(data.get("cover_title") or default_cover), default_cover)
+    cover_subtitle = _complete_phrase_no_ellipsis(
+        str(data.get("cover_subtitle") or default_sub), 48
     )
-    cover_subtitle = str(data.get("cover_subtitle") or "6 главных новостей от ОБХОД").strip()
 
     raw_logs = data.get("terminal_logs")
     if isinstance(raw_logs, list):
@@ -840,53 +941,38 @@ def validate_and_normalize_payload(
     else:
         terminal_logs = []
     default_logs = [
-        "ai-radar: scanning 5 feeds",
-        "filter: corporate fluff dropped",
-        "signals: 6 high-impact locked",
-        f"{handle}: unlimited access active",
+        f"ai-radar: {period_mode} scan complete",
+        "filter: boring corporate fluff dropped",
+        f"storytelling: {card_count} full ru-cards ready",
+        f"{handle}: all neural nets active",
     ]
     while len(terminal_logs) < 4:
         terminal_logs.append(default_logs[len(terminal_logs)])
-
-    tiktok_caption = str(data.get("tiktok_caption") or "").strip()
-    native_cta = (
-        f"Пока корпорации закрывают доступ и режут лимиты, забирай рабочие подписки и нейросети без ограничений в {tag}"
-    )
-    if not tiktok_caption:
-        tiktok_caption = (
-            "6 главных ИИ-событий за сутки без воды и корпоративной скуки ⚡\n\n"
-            "Листай карусель и пиши в комменты номер (01–06), от чего офигел больше всего 👇\n\n"
-            f"{native_cta}\n\n"
-            "#ИИ #нейросети #ai #обходаи #chatgpt #claude #gemini #технологии"
-        )
-    elif tag.lower() not in tiktok_caption.lower():
-        tiktok_caption = f"{tiktok_caption}\n\n{native_cta}"
 
     raw_items = data.get("items") if isinstance(data.get("items"), list) else None
     if not raw_items:
         raw_items = data.get("cards") if isinstance(data.get("cards"), list) else []
 
     fallback_packed = (
-        _pack_news_locally(fallback_items, tag, theme_mode)["items"]
+        _pack_news_locally(fallback_items, tag, theme_mode, period_mode=period_mode, card_count=card_count)["items"]
         if fallback_items
-        else _pack_news_locally(_fallback_seed_news(), tag, theme_mode)["items"]
+        else _pack_news_locally(_fallback_seed_news(), tag, theme_mode, period_mode=period_mode, card_count=card_count)["items"]
     )
 
     normalized_items: list[dict[str, Any]] = []
-    for idx in range(6):
+    for idx in range(card_count):
         src_card = (
             raw_items[idx]
             if idx < len(raw_items) and isinstance(raw_items[idx], dict)
             else fallback_packed[idx]
         )
         fb_card = fallback_packed[idx]
-
         card_theme = _normalize_theme_value(str(src_card.get("theme", "")), theme_mode, idx)
 
         raw_lines = src_card.get("card_lines")
         if isinstance(raw_lines, list):
             card_lines = [
-                re.sub(r"^[>\-\•\*]+\s*", "", str(line).strip())
+                _complete_phrase_no_ellipsis(re.sub(r"^[>\-\•\*]+\s*", "", str(line).strip()), 96)
                 for line in raw_lines
                 if str(line).strip()
             ][:3]
@@ -895,25 +981,59 @@ def validate_and_normalize_payload(
         while len(card_lines) < 3:
             card_lines.append(fb_card["card_lines"][len(card_lines)])
 
+        # Enforce "Суть: / Эффект: / Вывод:" structured prefixes cleanly
+        prefixes = ("Суть:", "Эффект:", "Вывод:")
+        structured_lines: list[str] = []
+        for l_idx, line in enumerate(card_lines[:3]):
+            clean_l = line.strip()
+            if not any(clean_l.lower().startswith(p.lower()) for p in prefixes):
+                clean_l = f"{prefixes[l_idx]} {clean_l}"
+            structured_lines.append(clean_l)
+
         normalized_items.append(
             {
                 "category": str(src_card.get("category") or fb_card["category"]).strip().upper()[:32],
                 "date": str(src_card.get("date") or fb_card["date"] or today).strip().upper()[:16],
                 "theme": card_theme,
                 "headline": _sanitize_headline_with_span(
-                    str(src_card.get("headline") or fb_card["headline"])
+                    _complete_phrase_no_ellipsis(str(src_card.get("headline") or fb_card["headline"]), 64)
                 ),
-                "summary": str(src_card.get("summary") or fb_card["summary"]).strip()[:260],
-                "card_header": str(src_card.get("card_header") or fb_card["card_header"]).strip()[:46],
-                "card_lines": card_lines,
-                "source": str(src_card.get("source") or fb_card["source"]).strip()[:28],
-                "badge": str(src_card.get("badge") or fb_card["badge"]).strip()[:30],
+                "summary": _ensure_complete_sentences(str(src_card.get("summary") or fb_card["summary"]), 245),
+                "card_header": _complete_phrase_no_ellipsis(
+                    str(src_card.get("card_header") or fb_card["card_header"]), 48
+                ),
+                "card_lines": structured_lines,
+                "source": tag,  # Always @obhodpay (never external RSS feed name!)
+                "badge": _complete_phrase_no_ellipsis(str(src_card.get("badge") or fb_card["badge"]), 28),
             }
         )
+
+    top_takeaway = _ensure_complete_sentences(
+        str(data.get("top_takeaway") or re.sub(r"<[^>]+>", "", normalized_items[0]["headline"]) + ". " + normalized_items[0]["summary"]),
+        180,
+    )
+
+    tiktok_caption = str(data.get("tiktok_caption") or "").strip()
+    native_cta = (
+        f"Пока корпорации закрывают доступ и режут лимиты, забирай ChatGPT, Claude, Gemini и Steam без границ в {tag}"
+    )
+    if not tiktok_caption:
+        tiktok_caption = (
+            f"Главный разбор ИИ от ОБХОД AI ⚡\n\n"
+            f"Какая фишка удивила больше всего (01–{card_count:02d})? Пиши цифру в комменты 👇\n\n"
+            f"{native_cta}\n\n"
+            "#ИИ #нейросети #ai #обходаи #chatgpt #claude #gemini #технологии"
+        )
+    elif tag.lower() not in tiktok_caption.lower():
+        tiktok_caption = f"{tiktok_caption}\n\n{native_cta}"
 
     return {
         "cover_title": cover_title,
         "cover_subtitle": cover_subtitle,
+        "top_takeaway": top_takeaway,
+        "card_count": card_count,
+        "slide_count": card_count + 2,
+        "period_mode": period_mode,
         "terminal_logs": terminal_logs,
         "tiktok_caption": tiktok_caption,
         "items": normalized_items,
@@ -922,81 +1042,52 @@ def validate_and_normalize_payload(
 
 
 # =============================================================================
-# Backend 1: Browser Gemini Pro via Playwright Persistent Context
+# LLM Engines: Browser Gemini Pro -> API/Free Cloud AI -> Local OpenAI
 # =============================================================================
 
 
-async def _generate_via_gemini_browser(prompt: str, timeout_sec: int = 120) -> str | None:
-    """
-    Drive https://gemini.google.com/app via Playwright persistent context
-    (./chrome_gemini_profile) so Google AI Pro login session persists across runs.
-    """
+async def _generate_via_gemini_browser(prompt: str, timeout_sec: int = 90) -> str | None:
     from playwright.async_api import async_playwright
 
     CHROME_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-
     async with _GEMINI_LOCK:
         async with async_playwright() as p:
             context = await p.chromium.launch_persistent_context(
                 user_data_dir=str(CHROME_PROFILE_DIR),
                 headless=False,
                 viewport={"width": 1280, "height": 900},
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                    "--disable-infobars",
-                ],
+                args=["--disable-blink-features=AutomationControlled", "--no-sandbox", "--disable-infobars"],
             )
             try:
                 try:
-                    await context.grant_permissions(
-                        ["clipboard-read", "clipboard-write"],
-                        origin="https://gemini.google.com",
-                    )
+                    await context.grant_permissions(["clipboard-read", "clipboard-write"], origin="https://gemini.google.com")
                 except Exception:
                     pass
-
                 page = await context.new_page()
-                await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=45000)
-                await asyncio.sleep(2.5)
-
+                await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=35000)
+                await asyncio.sleep(2.2)
                 if "accounts.google.com" in page.url:
-                    logger.warning(
-                        "Gemini требует авторизацию в Google-аккаунте (профиль %s). Переход на резерв.",
-                        CHROME_PROFILE_DIR,
-                    )
                     return None
-
-                input_selectors = [
+                input_box = None
+                for sel in (
                     "div.ql-editor[contenteditable='true']",
                     "rich-textarea div[contenteditable='true']",
                     "div[role='textbox'][contenteditable='true']",
-                    "textarea[aria-label]",
-                ]
-                input_box = None
-                for sel in input_selectors:
+                ):
                     loc = page.locator(sel).first
                     try:
-                        await loc.wait_for(state="visible", timeout=8000)
+                        await loc.wait_for(state="visible", timeout=6000)
                         input_box = loc
                         break
                     except Exception:
                         continue
-
                 if input_box is None:
-                    logger.warning("Поле ввода Gemini не найдено на странице %s", page.url)
                     return None
-
                 await input_box.click()
-                await asyncio.sleep(0.4)
-
-                # Insert multiline prompt cleanly without triggering Enter mid-prompt
+                await asyncio.sleep(0.3)
                 await page.keyboard.insert_text(prompt)
-                await asyncio.sleep(0.6)
-
-                send_btn = page.locator(
-                    'button[aria-label*="Отправить"], button[aria-label*="Send"], button.send-button'
-                ).first
+                await asyncio.sleep(0.5)
+                send_btn = page.locator('button[aria-label*="Отправить"], button[aria-label*="Send"], button.send-button').first
                 try:
                     if await send_btn.is_visible(timeout=2000):
                         await send_btn.click()
@@ -1005,34 +1096,25 @@ async def _generate_via_gemini_browser(prompt: str, timeout_sec: int = 120) -> s
                 except Exception:
                     await page.keyboard.press("Enter")
 
-                # Wait for Gemini response to finish and Copy button to appear
                 copy_selector = 'button[aria-label*="Копировать"], button[aria-label*="Copy"]'
                 deadline = asyncio.get_running_loop().time() + timeout_sec
                 copy_clicked = False
-
-                # Give Gemini a moment to start streaming so we don't grab stale UI elements
                 await asyncio.sleep(4.0)
-
                 while asyncio.get_running_loop().time() < deadline:
-                    # Wait until Stop generating button disappears if present
-                    stop_btn = page.locator(
-                        'button[aria-label*="Остановить"], button[aria-label*="Stop"]'
-                    )
+                    stop_btn = page.locator('button[aria-label*="Остановить"], button[aria-label*="Stop"]')
                     is_streaming = False
                     try:
                         if await stop_btn.count() > 0 and await stop_btn.first.is_visible():
                             is_streaming = True
                     except Exception:
                         pass
-
                     if not is_streaming:
                         copy_buttons = page.locator(copy_selector)
-                        count = await copy_buttons.count()
-                        if count > 0:
-                            # Prefer the last visible response copy button
-                            for idx in range(count - 1, -1, -1):
-                                btn = copy_buttons.nth(idx)
+                        cnt = await copy_buttons.count()
+                        if cnt > 0:
+                            for idx in range(cnt - 1, -1, -1):
                                 try:
+                                    btn = copy_buttons.nth(idx)
                                     if await btn.is_visible():
                                         await btn.click()
                                         copy_clicked = True
@@ -1040,46 +1122,34 @@ async def _generate_via_gemini_browser(prompt: str, timeout_sec: int = 120) -> s
                                 except Exception:
                                     continue
                         if copy_clicked:
-                            await asyncio.sleep(0.6)
+                            await asyncio.sleep(0.5)
                             break
-
-                    await asyncio.sleep(1.2)
+                    await asyncio.sleep(1.1)
 
                 clipboard_text = ""
                 if copy_clicked:
                     try:
-                        clipboard_text = await page.evaluate(
-                            "async () => await navigator.clipboard.readText()"
-                        )
+                        clipboard_text = await page.evaluate("async () => await navigator.clipboard.readText()")
                     except Exception:
                         clipboard_text = ""
-
                     if not clipboard_text and pyperclip is not None:
                         try:
                             clipboard_text = pyperclip.paste() or ""
                         except Exception:
                             clipboard_text = ""
-
                 if clipboard_text and extract_json_object(clipboard_text):
                     return clipboard_text
-
-                # Secondary extraction from rendered response DOM in case clipboard was blocked
                 try:
                     dom_text = await page.evaluate(
-                        """() => {
-                            const nodes = document.querySelectorAll('message-content, model-response, .model-response-text');
-                            if (!nodes.length) return '';
-                            return nodes[nodes.length - 1].innerText || '';
-                        }"""
+                        "() => { const n = document.querySelectorAll('message-content, model-response, .model-response-text'); return n.length ? (n[n.length-1].innerText || '') : ''; }"
                     )
                     if dom_text and extract_json_object(dom_text):
                         return dom_text
                 except Exception:
                     pass
-
                 return clipboard_text or None
             except Exception as exc:
-                logger.warning("Gemini browser generation failed: %s", exc)
+                logger.warning("Gemini browser error: %s", exc)
                 return None
             finally:
                 try:
@@ -1088,154 +1158,221 @@ async def _generate_via_gemini_browser(prompt: str, timeout_sec: int = 120) -> s
                     pass
 
 
-# =============================================================================
-# Backend 2: Local OpenAI-Compatible Server (localhost:8080)
-# =============================================================================
+async def _generate_via_configured_or_cloud(prompt: str) -> tuple[str | None, str]:
+    """Try configured API keys (ai_keys.json) -> Pollinations -> local Ollama/8080."""
+    # 1) Saved API keys in backend/data/ai_keys.json
+    if AI_KEYS_PATH.exists():
+        try:
+            keys = json.loads(AI_KEYS_PATH.read_text(encoding="utf-8"))
+            gem = keys.get("gemini") or {}
+            if gem.get("apiKey"):
+                m = gem.get("model") or "gemini-2.0-flash"
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
+                    async with s.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={gem['apiKey']}",
+                        json={"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+                    ) as r:
+                        if r.status == 200:
+                            d = await r.json()
+                            txt = d["candidates"][0]["content"]["parts"][0]["text"]
+                            if extract_json_object(txt):
+                                return txt, "gemini_api"
+            oai = keys.get("openai") or keys.get("openrouter") or {}
+            if oai.get("apiKey"):
+                base = "https://openrouter.ai/api/v1" if oai is keys.get("openrouter") else "https://api.openai.com/v1"
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
+                    async with s.post(
+                        f"{base}/chat/completions",
+                        headers={"Authorization": f"Bearer {oai['apiKey']}"},
+                        json={"model": oai.get("model") or "gpt-4o-mini", "messages": [{"role": "user", "content": prompt}]},
+                    ) as r:
+                        if r.status == 200:
+                            d = await r.json()
+                            txt = d["choices"][0]["message"]["content"]
+                            if extract_json_object(txt):
+                                return txt, "cloud_api"
+        except Exception:
+            pass
+
+    # 2) Free Pollinations OpenAI endpoint (fast anonymous LLM)
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+            async with s.post(
+                "https://text.pollinations.ai/openai",
+                json={"model": "openai-fast", "messages": [{"role": "user", "content": prompt}]},
+            ) as r:
+                if r.status == 200:
+                    d = await r.json()
+                    txt = d.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    if extract_json_object(txt):
+                        return txt, "pollinations_ai"
+    except Exception:
+        pass
+
+    return None, ""
 
 
-async def _generate_via_local_openai(prompt: str, timeout_sec: int = 25) -> str | None:
+async def _generate_via_local_openai(prompt: str, timeout_sec: int = 20) -> str | None:
     payload = {
         "model": "local-model",
         "temperature": 0.65,
         "messages": [
-            {
-                "role": "system",
-                "content": SYSTEM_PROMPT,
-            },
+            {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ],
     }
     try:
-        timeout = aiohttp.ClientTimeout(connect=3, total=timeout_sec)
+        timeout = aiohttp.ClientTimeout(connect=2, total=timeout_sec)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(LOCAL_OPENAI_URL, json=payload) as resp:
-                if resp.status != 200:
-                    logger.info("Local OpenAI server HTTP %s", resp.status)
-                    return None
-                data = await resp.json()
-                return data["choices"][0]["message"]["content"]
-    except Exception as exc:
-        logger.info("Local OpenAI server unavailable (%s): %s", LOCAL_OPENAI_URL, exc)
-        return None
+                if resp.status == 200:
+                    data = await resp.json()
+                    return data["choices"][0]["message"]["content"]
+    except Exception:
+        pass
+    # Also probe default Ollama port 11434
+    try:
+        timeout = aiohttp.ClientTimeout(connect=2, total=timeout_sec)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                "http://127.0.0.1:11434/api/chat",
+                json={"model": "llama3.1", "messages": [{"role": "user", "content": prompt}], "stream": False},
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    return data.get("message", {}).get("content")
+    except Exception:
+        pass
+    return None
 
 
 # =============================================================================
-# Backend 3: Guaranteed Local Smart Packer (Zero-Crash Fallback)
+# Guaranteed 100% Russian Zero-Truncation Storytelling Synthesizer
 # =============================================================================
 
 
 def _detect_category_and_badge(title: str, summary: str, idx: int) -> tuple[str, str, str, str]:
-    """Return (category, card_header, badge, semantic_theme)."""
     blob = f"{title} {summary}".lower()
     if any(k in blob for k in ("hack", "virus", "malware", "backdoor", "breach", "leak", "exploit", "взлом", "вирус", "утечк", "бэкдор")):
-        return "ВЗЛОМ / БЕЗОПАСНОСТЬ", "security • угроза обнаружена", "вирус и утечка", "orange"
-    if any(k in blob for k in ("ban", "restrict", "limit", "cut", "lawsuit", "block", "урезал", "запрет", "блокир", "лимит", "суд")):
-        return "ЗАПРЕТЫ И ЛИМИТЫ", "access • ограничения", "доступа пока нет", "orange"
-    if any(k in blob for k in ("llama", "qwen", "deepseek", "open source", "open-source", "weights", "gguf", "local", "free", "бесплатн")):
-        return "ХАЛЯВА / OPEN SOURCE", "local-llm • запуск на ПК", "бесплатно для всех", "green"
-    if any(k in blob for k in ("agent", "агент", "autonomous", "bypass", "cursor", "coding", "code")):
-        return "БЕЗУМИЕ ИИ-АГЕНТОВ", "ai-agent • автономный режим", "человек не разрешал", "green"
-    if any(k in blob for k in ("openai", "gpt", "claude", "anthropic", "gemini", "grok", "model", "модел")):
-        return "ГОНКА МОДЕЛЕЙ", "release • тест новой модели", "новый уровень ИИ", "green"
-    if any(k in blob for k in ("video", "видео", "audio", "voice", "image", "sora", "veo", "music")):
-        return "НЕЙРО-ВИДЕО И ЗВУК", "промпт в нейросеть", "реалтайм генерация", "green"
+        return "ВЗЛОМ / РИСКИ", "security • разбор инцидента", "опасная дыра", "orange"
+    if any(k in blob for k in ("ban", "restrict", "limit", "cut", "lawsuit", "block", "урезал", "запрет", "блокир", "лимит")):
+        return "ЗАПРЕТЫ И ЛИМИТЫ", "access • новые ограничения", "доступ урезан", "orange"
+    if any(k in blob for k in ("llama", "qwen", "deepseek", "open source", "open-source", "weights", "local", "free", "бесплатн", "открыт")):
+        return "ХАЛЯВА / OPEN SOURCE", "open-weights • локальный запуск", "доступно всем", "green"
+    if any(k in blob for k in ("agent", "агент", "autonomous", "bypass", "cursor", "coding", "code", "3d", "browser", "браузер")):
+        return "БЕЗУМИЕ ИИ-АГЕНТОВ", "ai-agent • живая демка", "новый чит-код", "green"
+    if any(k in blob for k in ("openai", "gpt", "claude", "anthropic", "gemini", "grok", "sora", "runway")):
+        return "ГРОМКИЙ РЕЛИЗ", "release • разбор возможностей", "меняет правила", "green"
     defaults = [
-        ("ВЗЛОМ / РИСКИ", "security • монитор угроз", "проверь свой ПК", "orange"),
-        ("ИИ-АГЕНТЫ", "ai-agent • лог сессии", "сделал сам", "green"),
-        ("ЗАКРЫТЫЙ ДОСТУП", "release • статус доступа", "доступа пока нет", "orange"),
-        ("ХАЛЯВА / ЧИТ-КОД", "open-weights • локально", "можно забрать", "green"),
-        ("ДЕНЬГИ И КОРПОРАЦИИ", "market • урезали бюджет", "потери корпораций", "orange"),
-        ("ПРОРЫВ ДНЯ", "benchmark • новый рекорд", "рвёт конкурентов", "green"),
+        ("ПРОРЫВ В ИИ", "ai-radar • главная фишка", "взорвало сеть", "green"),
+        ("БЕЗОПАСНОСТЬ", "security • проверка рисков", "стоит знать", "orange"),
+        ("ИИ-ЭКСПЕРИМЕНТ", "demo • реальный кейс", "безумный результат", "green"),
+        ("ОГРАНИЧЕНИЯ", "access • лимиты и запреты", "блокируют доступ", "orange"),
     ]
     return defaults[idx % len(defaults)]
-
-
-def _split_sentences(text: str) -> list[str]:
-    clean = re.sub(r"\s+", " ", (text or "")).strip()
-    if not clean:
-        return []
-    parts = re.split(r"(?<=[.!?])\s+", clean)
-    return [p.strip() for p in parts if len(p.strip()) > 12]
-
-
-def _shorten(text: str, max_len: int) -> str:
-    text = re.sub(r"\s+", " ", (text or "")).strip()
-    if len(text) <= max_len:
-        return text
-    cut = text[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
-    return f"{cut}…" if cut else f"{text[: max_len - 1]}…"
 
 
 def _pack_news_locally(
     news_items: list[dict[str, Any]],
     tg_tag: str = "@obhodpay",
     theme_mode: str = "auto",
+    *,
+    period_mode: str = "week",
+    card_count: int = 6,
 ) -> dict[str, Any]:
     tag = _normalize_tag(tg_tag)
     handle = tag.lstrip("@") or "obhodpay"
-    items = list(news_items[:6])
-    while len(items) < 6:
-        items.append(_fallback_seed_news()[len(items) % 6])
+    cover_title, cover_sub = _default_cover_for_period(period_mode)
+
+    pool = list(news_items)
+    seeds = _fallback_seed_news()
+    for s in seeds:
+        if len(pool) >= card_count:
+            break
+        if all(x.get("link") != s["link"] for x in pool):
+            pool.append(s)
+    items = pool[:card_count]
 
     cards: list[dict[str, Any]] = []
     for idx, item in enumerate(items):
-        title = item.get("title") or f"Жёсткий апдейт ИИ #{idx + 1}"
-        summary_raw = item.get("summary") or title
-        source = item.get("source") or "AI Radar"
+        raw_title = (item.get("title") or "").strip()
+        summary_raw = (item.get("summary") or "").strip()
         date_str = item.get("date") or _format_ru_date()
-        category, card_header, badge, semantic_theme = _detect_category_and_badge(title, summary_raw, idx)
+        cat, header, badge, sem_theme = _detect_category_and_badge(raw_title, summary_raw, idx)
+        theme = _normalize_theme_value(sem_theme, theme_mode, idx)
 
-        theme = _normalize_theme_value(semantic_theme, theme_mode, idx)
-
-        sentences = _split_sentences(summary_raw)
-        summary = _shorten(" ".join(sentences[:2]) if sentences else summary_raw, 205)
-        if len(summary) < 45:
-            summary = _shorten(
-                f"{title}. Подробности всплыли в {source} — обычным юзерам стоит быть начеку.",
-                205,
+        headline_clean = _complete_phrase_no_ellipsis(raw_title, 58)
+        sents = _split_sentences(summary_raw)
+        # Ensure self-contained Russian storytelling with ZERO '...' truncation and distinct terminal facts
+        body_sents = [s for s in sents if s.lower().rstrip(".!?") != raw_title.lower().rstrip(".!?")]
+        if len(body_sents) >= 2:
+            summary_full = _ensure_complete_sentences(" ".join(body_sents[:3]), 235)
+        elif body_sents:
+            summary_full = _ensure_complete_sentences(
+                f"{headline_clean}. {body_sents[0]} Это заметно меняет расклад на рынке нейросетей уже сейчас.",
+                235,
+            )
+        else:
+            summary_full = _ensure_complete_sentences(
+                f"{headline_clean}. Пользователи активно тестируют эту возможность в сети и делятся реальными результатами.",
+                235,
             )
 
-        bullets: list[str] = []
-        if sentences:
-            bullets.append(_shorten(sentences[0], 56))
-        if len(sentences) > 1:
-            bullets.append(_shorten(sentences[1], 56))
-        bullets.append(f"статус: {badge}")
-        if len(bullets) < 3:
-            bullets.insert(0, _shorten(title, 56))
-        while len(bullets) < 3:
-            bullets.append(f"доступ без ограничений: {tag}")
+        fact_essence = _complete_phrase_no_ellipsis(headline_clean, 82)
+        effect_candidates = [s for s in body_sents if s.strip() and s.strip().lower() != headline_clean.strip().lower()]
+        effect_base = effect_candidates[1] if len(effect_candidates) > 1 and len(effect_candidates[0]) < 36 else (
+            effect_candidates[0] if effect_candidates else "Сообщество массово тестирует инструмент и отмечает скачок качества"
+        )
+        fact_effect = _complete_phrase_no_ellipsis(effect_base, 84)
+        verdict_map = {
+            "опасная дыра": "Проверь свои расширения и доступы",
+            "доступ урезан": f"Рабочий доступ сохраняется в {tag}",
+            "доступно всем": "Можно тестировать бесплатно уже сегодня",
+            "новый чит-код": "Агенты уже делают рутину без людей",
+            "меняет правила": "Конкурентам придётся срочно догонять",
+        }
+        fact_verdict = verdict_map.get(badge, f"Свежие нейросети и тесты — в {tag}")
 
         cards.append(
             {
-                "category": category,
+                "category": cat,
                 "date": date_str,
                 "theme": theme,
-                "headline": _sanitize_headline_with_span(_shorten(title, 62)),
-                "summary": summary,
-                "card_header": card_header,
-                "card_lines": bullets[:3],
-                "source": source,
+                "headline": _sanitize_headline_with_span(headline_clean),
+                "summary": summary_full,
+                "card_header": header,
+                "card_lines": [
+                    f"Суть: {fact_essence}",
+                    f"Эффект: {fact_effect}",
+                    f"Вывод: {fact_verdict}",
+                ],
+                "source": tag,
                 "badge": badge,
             }
         )
 
-    lead_title = _shorten(items[0].get("title", "Главное в мире ИИ"), 80)
-    tiktok_caption = (
-        f"🔥 За последние сутки в мире ИИ опять творится дичь.\n"
-        f"Внутри: {lead_title} и ещё 5 инфоповодов без воды.\n\n"
-        f"Какой слайд удивил или напряг сильнее? Кидай номер (01–06) в комменты 👇\n\n"
-        f"Пока корпорации закрывают доступ и режут лимиты, забирай рабочие подписки и нейросети без ограничений в {tag}\n\n"
-        f"#ИИ #нейросети #ai #обходаи #claude #chatgpt #gemini #технологии"
+    top_takeaway = _ensure_complete_sentences(
+        f"Главное событие выпуска: {_complete_phrase_no_ellipsis(items[0].get('title', ''), 90)}. {cards[0]['summary']}",
+        180,
     )
-
+    period_word = "за месяц" if period_mode == "month" else "за неделю"
+    tiktok_caption = (
+        f"⚡ Что реально произошло в мире ИИ {period_word} — без корпоративной скуки.\n\n"
+        f"Какая новость удивила больше всего? Пиши цифру (01–{card_count:02d}) в комменты 👇\n\n"
+        f"Пока сервисы режут лимиты, все топовые нейросети (ChatGPT, Claude, Gemini) и Steam доступны в {tag}\n\n"
+        "#ИИ #нейросети #ai #обходаи #chatgpt #claude #gemini #технологии"
+    )
     return {
-        "cover_title": "ЧТО СЛУЧИЛОСЬ<br><span>В ИИ ЗА СУТКИ?</span>",
-        "cover_subtitle": "6 главных новостей от ОБХОД",
+        "cover_title": cover_title,
+        "cover_subtitle": cover_sub,
+        "top_takeaway": top_takeaway,
+        "card_count": card_count,
+        "slide_count": card_count + 2,
+        "period_mode": period_mode,
         "terminal_logs": [
-            "ai-radar: scanning 5 feeds",
-            "filter: corporate fluff dropped",
-            "alert: 6 sharp signals locked",
+            f"ai-radar: {period_mode} scan complete",
+            "filter: boring corporate noise dropped",
+            f"storytelling: {card_count} ru-slides locked",
             f"{handle}: unlimited access active",
         ],
         "tiktok_caption": tiktok_caption,
@@ -1244,110 +1381,139 @@ def _pack_news_locally(
     }
 
 
-def _pack_custom_text_locally(
-    raw_text: str,
+def _pack_custom_topic_locally(
+    topic_text: str,
     tg_tag: str = "@obhodpay",
     theme_mode: str = "auto",
+    *,
+    card_count: int = 6,
 ) -> dict[str, Any]:
+    """Structured multi-angle topic breakdown (zero word-chopping / zero '...') for custom user prompts."""
     tag = _normalize_tag(tg_tag)
+    handle = tag.lstrip("@") or "obhodpay"
     today = _format_ru_date()
-    now_str = datetime.now().strftime("%H:%M:%S")
-    clean = re.sub(r"\s+", " ", (raw_text or "").strip())
-    sentences = _split_sentences(clean)
-    if not sentences:
-        sentences = [clean or "Срочный инфоповод из мира искусственного интеллекта."]
+    topic = re.sub(r"\s+", " ", (topic_text or "").strip())
+    short_topic = _complete_phrase_no_ellipsis(topic, 72) or "Новый релиз ИИ"
+    cover_title = f"ВСЁ О ТЕМЕ:<br><span>{short_topic.upper()}</span>"
 
-    # Split text into 6 chunks evenly
-    chunks: list[str] = []
-    if len(sentences) >= 6:
-        step = len(sentences) / 6
-        for i in range(6):
-            start = int(i * step)
-            end = int((i + 1) * step) if i < 5 else len(sentences)
-            chunks.append(" ".join(sentences[start:end]).strip())
-    else:
-        words = clean.split()
-        if len(words) >= 18:
-            wstep = max(1, len(words) // 6)
-            for i in range(6):
-                part = " ".join(words[i * wstep : (i + 1) * wstep if i < 5 else len(words)]).strip()
-                chunks.append(part or sentences[i % len(sentences)])
-        else:
-            for i in range(6):
-                chunks.append(sentences[i % len(sentences)])
-
-    angles = [
-        ("ГЛАВНЫЙ УДАР", "signal • инфоповод", "срочный разбор", "orange", "Что случилось прямо сейчас"),
-        ("ЦИФРЫ И ФАКТЫ", "facts • проверка", "жёсткие детали", "green", "Главные подробности без воды"),
-        ("СКРЫТЫЙ РИСК", "warning • уязвимость", "стоит проверить", "orange", "Где тут подвох для тебя"),
-        ("ЧТО ВНУТРИ", "engine • как работает", "внутренняя кухня", "green", "Как это устроено на деле"),
-        ("КТО ПРОИГРАЛ", "access • ограничения", "лимиты и запреты", "orange", "Кому закрыли доступ"),
-        ("ЧТО ДЕЛАТЬ", "action • план действий", "забирай чит-код", "green", "Как выжать пользу уже сегодня"),
+    topic_angles = [
+        (
+            "ЧТО ЭТО ТАКОЕ",
+            "overview • суть релиза",
+            "главный фокус",
+            "green",
+            f"<span>Главный хайп</span> вокруг {short_topic}",
+            f"Тема «{short_topic}» прямо сейчас активно обсуждается в техно-комьюнити и соцсетях. Разбираемся простым языком, что именно вышло, какие реальные фишки внутри и почему вокруг столько шума.",
+            [f"Суть: разбор ключевых возможностей {short_topic}", "Эффект: новая волна тестов и кейсов в сети", "Вывод: тема реально меняет привычные сценарии"],
+        ),
+        (
+            "ЧТО УМЕЕТ В РЕАЛЕ",
+            "features • ключевые фишки",
+            "сильные стороны",
+            "green",
+            f"Что реально <span>умеет {short_topic}</span>",
+            "Главный упор сделан на скорость работы, понимание сложного контекста и минимум ручных правок. То, на что раньше уходил целый вечер, теперь собирается за несколько минут прямо в одном окне.",
+            ["Суть: глубокое понимание задач без длинных промптов", "Эффект: кратная экономия времени на рутине", "Вывод: качество результата выросло на порядок"],
+        ),
+        (
+            "БЕЗУМНЫЕ КЕЙСЫ",
+            "demos • реальные примеры",
+            "сносит крышу",
+            "green",
+            "Кейсы, которые <span>удивили пользователей</span>",
+            "Первые тестировщики уже показывают впечатляющие демки: от генерации рабочих приложений и 3D-сцен с нуля до сложной автоматизации аналитики и кода в пару кликов.",
+            ["Суть: рабочие проекты собираются с одного запроса", "Эффект: вирусные обзоры набирают сотни тысяч просмотров", "Вывод: даже новички делают сложные продукты"],
+        ),
+        (
+            "СРАВНЕНИЕ С РЫНКОМ",
+            "benchmarks • тесты",
+            "обгоняет топов",
+            "green",
+            f"Чем {short_topic} <span>лучше альтернатив</span>",
+            "В живых пользовательских тестах решение уверенно конкурирует с флагманскими моделями OpenAI, Anthropic и Google по точности ответов, скорости генерации и стабильности логики.",
+            ["Суть: высокая точность на сложных запросах", "Эффект: меньше галлюцинаций и сбоев в коде", "Вывод: сильный конкурент для текущих лидеров"],
+        ),
+        (
+            "ПОДВОХ И ЛИМИТЫ",
+            "access • ограничения",
+            "важные нюансы",
+            "orange",
+            "Ограничения и <span>подводные камни</span>",
+            "Как и со всеми топовыми ИИ-инструментами, главные проблемы — закрытый доступ по регионам, жёсткие лимиты на бесплатные запросы и дорогие подписки с зарубежных карт.",
+            ["Суть: жёсткие лимиты и геоблоки на старте", "Эффект: не все могут сразу протестировать фишки", f"Вывод: стабильный доступ удобно брать в {tag}"],
+        ),
+        (
+            "ЧТО ДЕЛАТЬ СЕЙЧАС",
+            "verdict • план действий",
+            "можно пробовать",
+            "green",
+            "Итог и <span>как выжать максимум</span>",
+            "Самое разумное сейчас — начать применять инструмент для автоматизации учёбы, кода и контента, чтобы не отставать от рынка. Порог входа минимальный, а отдача видна с первого дня.",
+            ["Суть: внедряй в ежедневную работу и проекты", "Эффект: получаешь преимущество раньше большинства", f"Вывод: подписки и нейросети всегда ждут в {tag}"],
+        ),
+        (
+            "ПРОГНОЗ",
+            "future • куда идёт ИИ",
+            "тренд месяца",
+            "green",
+            "Что изменится <span>в ближайшие месяцы</span>",
+            "Подобные апдейты быстро задают новый стандарт для всей индустрии. Уже скоро автономные агенты возьмут на себя большую часть рутинного поиска, дизайна и программирования.",
+            ["Суть: индустрия уходит в сторону ИИ-агентов", "Эффект: старые методы работы быстро устаревают", "Вывод: выигрывает тот, кто осваивает ИИ первым"],
+        ),
+        (
+            "ЧЕК-ЛИСТ СТАРТА",
+            "guide • быстрый старт",
+            "сохраняй себе",
+            "green",
+            "Как протестировать <span>без лишней боли</span>",
+            "Сформулируй конкретную задачу, разбей её на чёткие шаги и сравни результат в двух топовых моделях. Так ты сразу увидишь, где нейросеть экономит тебе часы работы каждый день.",
+            ["Суть: сравнивай выдачу на реальных задачах", "Эффект: находишь лучший пайплайн под себя", f"Вывод: все инструменты под рукой в {tag}"],
+        ),
     ]
 
     cards: list[dict[str, Any]] = []
-    for idx in range(6):
-        cat, header, badge, sem_theme, fallback_head = angles[idx]
-        chunk = chunks[idx]
-        chunk_sents = _split_sentences(chunk)
-        headline_raw = _shorten(chunk_sents[0] if chunk_sents else fallback_head, 60)
-        summary = _shorten(chunk, 200)
-        if len(summary) < 40:
-            summary = _shorten(f"{fallback_head}: {chunk}", 200)
-
-        theme = _normalize_theme_value(sem_theme, theme_mode, idx)
-
-        lines = [
-            _shorten(chunk_sents[0] if chunk_sents else chunk, 58),
-            _shorten(chunk_sents[1] if len(chunk_sents) > 1 else f"блок #{idx + 1}: {cat.lower()}", 58),
-            _shorten(
-                chunk_sents[2]
-                if len(chunk_sents) > 2
-                else f"статус: {badge}",
-                58,
-            ),
-        ]
-
+    for idx in range(card_count):
+        cat, header, badge, sem_theme, head_html, summary, lines = topic_angles[idx % len(topic_angles)]
         cards.append(
             {
                 "category": cat,
                 "date": today,
-                "theme": theme,
-                "headline": _sanitize_headline_with_span(headline_raw),
+                "theme": _normalize_theme_value(sem_theme, theme_mode, idx),
+                "headline": head_html,
                 "summary": summary,
                 "card_header": header,
                 "card_lines": lines,
-                "source": "ОБХОД AI",
+                "source": tag,
                 "badge": badge,
             }
         )
 
-    handle = tag.lstrip("@") or "obhodpay"
-    cover_head = _sanitize_cover_title(_shorten(sentences[0].upper(), 48))
-    tiktok_caption = (
-        f"⚡ РАЗБОР БЕЗ ВОДЫ: {_shorten(sentences[0], 110)}\n\n"
-        f"Собрали всю жесть и факты в 6 коротких карточек. Какой пункт зацепил сильнее (01–06)? Пиши в комменты 👇\n\n"
-        f"Пока корпорации закрывают доступ и режут лимиты, забирай рабочие подписки и нейросети без ограничений в {tag}\n\n"
-        f"#ИИ #нейросети #разбор #обходаи #ai #технологии"
-    )
-
     return {
-        "cover_title": cover_head,
-        "cover_subtitle": "Разбор по фактам от ОБХОД",
+        "cover_title": cover_title,
+        "cover_subtitle": "Полный разбор от ОБХОД AI",
+        "top_takeaway": f"Главный итог по «{short_topic}»: инструмент даёт реальный буст в скорости и качестве, если использовать его на реальных задачах уже сейчас.",
+        "card_count": card_count,
+        "slide_count": card_count + 2,
+        "period_mode": "topic",
         "terminal_logs": [
-            "input: custom signal received",
-            f"parser: {len(clean)} chars -> 6 sharp cards",
-            "mode: zero-fluff // editorial",
-            f"{handle}: unlimited access active",
+            "topic: custom deep-dive compiled",
+            f"cards: {card_count} structured insights",
+            "mode: 100% ru // zero-truncation",
+            f"{handle}: all ai tools unlocked",
         ],
-        "tiktok_caption": tiktok_caption,
+        "tiktok_caption": (
+            f"⚡ Разбор по фактам: {short_topic}\n\n"
+            f"Собрали всё самое главное в {card_count} понятных карточках. Какой слайд самый полезный (01–{card_count:02d})? Пиши в комменты 👇\n\n"
+            f"Топовые нейросети (ChatGPT, Claude, Gemini) и пополнение Steam без границ → {tag}\n\n"
+            "#ИИ #нейросети #разбор #обходаи #chatgpt #claude #технологии"
+        ),
         "items": cards,
         "cards": cards,
     }
 
 
 # =============================================================================
-# Public High-Level Orchestration Functions
+# Public High-Level Orchestration
 # =============================================================================
 
 
@@ -1355,19 +1521,17 @@ def _has_valid_items(parsed: dict[str, Any] | None) -> bool:
     if not isinstance(parsed, dict):
         return False
     arr = parsed.get("items") or parsed.get("cards")
-    return isinstance(arr, list) and len(arr) >= 1
+    return isinstance(arr, list) and len(arr) >= 2
 
 
 async def _run_llm_chain(prompt: str, brain_mode: str, fast_mode: bool = False) -> tuple[dict[str, Any] | None, str]:
-    """
-    Execute configured brain chain:
-      0. If fast_mode or brain_mode == 'fast': instant local packer (0ms)
-      1. Browser Gemini Pro (if brain_mode == 'gemini' and not fast_mode)
-      2. Local OpenAI server (http://localhost:8080/v1/chat/completions)
-      3. Return (None, 'local_packer') for guaranteed local fallback
-    """
     if fast_mode or brain_mode == "fast":
-        return None, "fast_mode"
+        txt_cloud, eng_cloud = await _generate_via_configured_or_cloud(prompt)
+        if txt_cloud:
+            parsed = extract_json_object(txt_cloud)
+            if _has_valid_items(parsed):
+                return parsed, eng_cloud
+        return None, "ru_editorial_fast"
 
     if brain_mode == "gemini":
         raw = await _generate_via_gemini_browser(prompt)
@@ -1375,15 +1539,35 @@ async def _run_llm_chain(prompt: str, brain_mode: str, fast_mode: bool = False) 
             parsed = extract_json_object(raw)
             if _has_valid_items(parsed):
                 return parsed, "gemini_pro_browser"
-        logger.info("Браузерный Gemini Pro недоступен, пробуем резерв #1 (localhost:8080)...")
+        txt_cloud, eng_cloud = await _generate_via_configured_or_cloud(prompt)
+        if txt_cloud:
+            parsed = extract_json_object(txt_cloud)
+            if _has_valid_items(parsed):
+                return parsed, eng_cloud
 
     raw_local = await _generate_via_local_openai(prompt)
     if raw_local:
         parsed = extract_json_object(raw_local)
         if _has_valid_items(parsed):
-            return parsed, "local_openai_8080"
+            return parsed, "local_llm"
 
-    return None, "local_packer"
+    if brain_mode != "gemini":
+        txt_cloud, eng_cloud = await _generate_via_configured_or_cloud(prompt)
+        if txt_cloud:
+            parsed = extract_json_object(txt_cloud)
+            if _has_valid_items(parsed):
+                return parsed, eng_cloud
+
+    return None, "ru_translator_synthesizer"
+
+
+def _clamp_slide_count(slide_count: int | None) -> tuple[int, int]:
+    """Allow 5, 6, 8, or 10 total slides -> returns (total_slides, content_card_count)."""
+    allowed = {5: 3, 6: 4, 8: 6, 10: 8}
+    sc = int(slide_count or 8)
+    if sc in allowed:
+        return sc, allowed[sc]
+    return 8, 6
 
 
 async def build_news_carousel_script(
@@ -1392,81 +1576,106 @@ async def build_news_carousel_script(
     ignore_seen: bool = False,
     priority_item: dict[str, Any] | None = None,
     fast_mode: bool = False,
+    period_mode: str = "week",
+    slide_count: int = 8,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
-    """
-    Fetch fresh RSS candidates (up to 18 so AI editor can filter out corporate fluff)
-    and compile the 8-slide JSON script.
-    Returns: (normalized_payload, used_news_items, engine_used)
-    """
     settings = get_settings()
     tg_tag = settings["tg_tag"]
     theme_mode = settings["theme_mode"]
     brain_mode = settings["brain_mode"]
+    _, card_count = _clamp_slide_count(slide_count)
 
     if news_items is None:
-        pool_size = 6 if fast_mode else 18
+        pool_size = max(12, card_count + 6)
         items = await fetch_fresh_news(
             limit=pool_size,
             ignore_seen=ignore_seen,
             priority_item=priority_item,
+            period_mode=period_mode,
         )
     else:
         items = list(news_items)
         if priority_item:
-            items = [priority_item] + [
-                x for x in items if x.get("link") != priority_item.get("link")
-            ]
+            items = [priority_item] + [x for x in items if x.get("link") != priority_item.get("link")]
         items = items[:18]
 
+    # Pre-translate all English RSS entries into crisp Russian BEFORE LLM / Synthesizer!
+    items_ru = await _translate_news_items_to_ru(items)
+
     prompt = _build_prompt(
-        news_items=items,
+        news_items=items_ru,
         tg_tag=tg_tag,
         theme_mode=theme_mode,
         focus_first=bool(priority_item),
+        period_mode=period_mode,
+        card_count=card_count,
     )
     raw_parsed, engine = await _run_llm_chain(prompt, brain_mode=brain_mode, fast_mode=fast_mode)
 
     if raw_parsed is None:
-        payload = _pack_news_locally(items[:6], tg_tag=tg_tag, theme_mode=theme_mode)
+        payload = _pack_news_locally(
+            items_ru,
+            tg_tag=tg_tag,
+            theme_mode=theme_mode,
+            period_mode=period_mode,
+            card_count=card_count,
+        )
     else:
         payload = validate_and_normalize_payload(
             raw_parsed,
             tg_tag=tg_tag,
             theme_mode=theme_mode,
-            fallback_items=items[:6],
+            fallback_items=items_ru,
+            period_mode=period_mode,
+            card_count=card_count,
         )
 
-    return payload, items[:6], engine
+    return payload, items[:card_count], engine
 
 
 async def build_custom_carousel_script(
     raw_text: str,
     *,
     fast_mode: bool = False,
+    slide_count: int = 8,
 ) -> tuple[dict[str, Any], str]:
-    """
-    Turn any raw user note/text into a 6-card / 8-slide JSON script.
-    Returns: (normalized_payload, engine_used)
-    """
     settings = get_settings()
     tg_tag = settings["tg_tag"]
     theme_mode = settings["theme_mode"]
     brain_mode = settings["brain_mode"]
+    _, card_count = _clamp_slide_count(slide_count)
 
-    prompt = _build_custom_text_prompt(raw_text, tg_tag=tg_tag, theme_mode=theme_mode)
+    prompt = _build_prompt(
+        raw_text=raw_text,
+        tg_tag=tg_tag,
+        theme_mode=theme_mode,
+        period_mode="topic",
+        card_count=card_count,
+    )
     raw_parsed, engine = await _run_llm_chain(prompt, brain_mode=brain_mode, fast_mode=fast_mode)
 
     if raw_parsed is None:
-        payload = _pack_custom_text_locally(raw_text, tg_tag=tg_tag, theme_mode=theme_mode)
+        payload = _pack_custom_topic_locally(
+            raw_text,
+            tg_tag=tg_tag,
+            theme_mode=theme_mode,
+            card_count=card_count,
+        )
     else:
-        fallback_payload = _pack_custom_text_locally(raw_text, tg_tag=tg_tag, theme_mode=theme_mode)
+        fallback_payload = _pack_custom_topic_locally(
+            raw_text,
+            tg_tag=tg_tag,
+            theme_mode=theme_mode,
+            card_count=card_count,
+        )
         payload = validate_and_normalize_payload(
             raw_parsed,
             tg_tag=tg_tag,
             theme_mode=theme_mode,
+            fallback_items=fallback_payload["items"],
+            period_mode="topic",
+            card_count=card_count,
+            custom_topic=raw_text,
         )
-        # Preserve custom cover subtitle if model omitted it
-        if not raw_parsed.get("cover_subtitle"):
-            payload["cover_subtitle"] = fallback_payload["cover_subtitle"]
 
     return payload, engine

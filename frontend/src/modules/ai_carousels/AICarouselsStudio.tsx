@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -11,13 +12,16 @@ import {
   RefreshCw,
   Send,
   Sparkles,
-  Type,
+  Wand2,
   Zap,
 } from 'lucide-react'
 import { apiRequest } from '../../services/api'
 import { sound } from '../../services/sound'
 
 const API_BASE = 'http://127.0.0.1:8765'
+
+type PeriodMode = 'week' | 'month' | 'topic'
+type SlideCount = 5 | 6 | 8 | 10
 
 interface NewsItem {
   title: string
@@ -34,6 +38,8 @@ interface CarouselLatest {
   cover_title: string
   cover_subtitle: string
   engine: string
+  period_mode?: PeriodMode
+  slide_count?: number
   theme_mode: string
   tg_tag: string
   generated_at: number
@@ -46,6 +52,8 @@ interface CarouselStateResponse {
   settings: {
     brain_mode: 'gemini' | 'local' | 'fast'
     theme_mode: 'auto' | 'lime' | 'orange'
+    period_mode?: PeriodMode
+    slide_count?: SlideCount
     tg_tag: string
     autopilot_enabled: boolean
     autopilot_interval_hours: 4 | 6 | 8
@@ -66,20 +74,23 @@ interface AICarouselsStudioProps {
   onNotify?: (msg: string) => void
 }
 
-const SLIDE_LABELS = [
-  '01 · Обложка',
-  '02 · Карточка 1',
-  '03 · Карточка 2',
-  '04 · Карточка 3',
-  '05 · Карточка 4',
-  '06 · Карточка 5',
-  '07 · Карточка 6',
-  '08 · Финал CTA',
+function getSlideLabel(idx: number, total: number): string {
+  const num = String(idx + 1).padStart(2, '0')
+  if (idx === 0) return `${num} · Обложка`
+  if (idx === total - 1) return `${num} · Итог и CTA`
+  return `${num} · Карточка ${idx}`
+}
+
+const TOPIC_EXAMPLES = [
+  'Что умеет новый Claude 4 и чем он лучше ChatGPT',
+  'Новые ИИ-агенты 2026: как заменяют разработчиков',
+  'DeepSeek vs ChatGPT: где бесплатный интеллект лучше',
 ]
 
 export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({ onNotify }) => {
-  const [sourceMode, setSourceMode] = useState<'news' | 'custom'>('news')
-  const [engine, setEngine] = useState<'gemini' | 'local' | 'fast'>('fast')
+  const [periodMode, setPeriodMode] = useState<PeriodMode>('week')
+  const [slideCount, setSlideCount] = useState<SlideCount>(8)
+  const [engine, setEngine] = useState<'gemini' | 'local' | 'fast'>('gemini')
   const [themeMode, setThemeMode] = useState<'auto' | 'lime' | 'orange'>('auto')
   const [tgTag, setTgTag] = useState('@obhodpay')
   const [chatId, setChatId] = useState('')
@@ -95,7 +106,7 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
 
   const [generating, setGenerating] = useState(false)
   const [sendingTg, setSendingTg] = useState(false)
-  const [statusMsg, setStatusMsg] = useState('Готов · RSS (5 источников) + history.db')
+  const [statusMsg, setStatusMsg] = useState('Готов · За неделю · 100% RU + логотипы ИИ')
   const [errorMsg, setErrorMsg] = useState('')
   const [stats, setStats] = useState({ seen_count: 0, carousels_count: 0 })
 
@@ -110,9 +121,13 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
       const res = await apiRequest<CarouselStateResponse>('/api/carousels/state')
       if (!res?.ok) return
       setGenerating(Boolean(res.generating))
-      setStatusMsg(res.status_message || 'Готов к генерации')
-      setEngine(res.settings.brain_mode || 'fast')
+      setStatusMsg(res.status_message || 'Готов к генерации каруселей')
+      setEngine(res.settings.brain_mode || 'gemini')
       setThemeMode(res.settings.theme_mode || 'auto')
+      if (res.settings.period_mode) setPeriodMode(res.settings.period_mode)
+      if (res.settings.slide_count && [5, 6, 8, 10].includes(res.settings.slide_count)) {
+        setSlideCount(res.settings.slide_count)
+      }
       setTgTag(res.settings.tg_tag || '@obhodpay')
       setAutopilotEnabled(Boolean(res.settings.autopilot_enabled))
       const h = res.settings.autopilot_interval_hours
@@ -151,19 +166,23 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
     }
   }
 
-  const handleRefreshNews = async () => {
+  const handleRefreshNews = async (targetPeriod?: PeriodMode) => {
+    const pm = targetPeriod || periodMode
+    if (pm === 'topic') return
     sound.playClick()
     setLoadingNews(true)
     setErrorMsg('')
     try {
-      const res = await apiRequest<{ ok: boolean; items: NewsItem[]; stats: { seen_count: number; carousels_count: number } }>(
-        '/api/carousels/news?limit=10',
-      )
+      const res = await apiRequest<{
+        ok: boolean
+        items: NewsItem[]
+        stats: { seen_count: number; carousels_count: number }
+      }>(`/api/carousels/news?limit=12&period_mode=${pm}`)
       setNews(res.items || [])
       if (res.stats) setStats(res.stats)
-      setStatusMsg(`Загружено ${res.items?.length || 0} свежих AI-новостей`)
+      setStatusMsg(`Найдено ${res.items?.length || 0} AI-событий (${pm === 'month' ? 'за месяц' : 'за неделю'})`)
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Ошибка парсинга RSS')
+      setErrorMsg(err?.message || 'Ошибка загрузки новостей')
     } finally {
       setLoadingNews(false)
     }
@@ -171,41 +190,42 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
 
   const handleGenerate = async () => {
     if (generating) return
-    if (sourceMode === 'custom' && customText.trim().length < 10) {
-      setErrorMsg('Введите текст для карусели (минимум 10 символов)')
+    if (periodMode === 'topic' && customText.trim().length < 5) {
+      setErrorMsg('Введите тему или запрос для карусели (минимум 5 символов)')
       return
     }
     sound.playClick()
     setGenerating(true)
     setErrorMsg('')
     setStatusMsg(
-      sourceMode === 'custom'
-        ? 'Генерация сценария и рендер 8 слайдов (1080×1350)...'
-        : 'Парсинг RSS, виральный сценарий и рендер 8 слайдов...',
+      periodMode === 'topic'
+        ? `AI-генерация карусели (${slideCount} слайдов) по вашей теме...`
+        : `Подбор новостей (${periodMode === 'month' ? 'за месяц' : 'за неделю'}) + рендер ${slideCount} слайдов...`,
     )
     try {
-      const res = await apiRequest<CarouselLatest & { ok: boolean; stats?: { seen_count: number; carousels_count: number } }>(
-        '/api/carousels/generate',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            mode: sourceMode,
-            engine,
-            theme_mode: themeMode,
-            tg_tag: tgTag,
-            custom_text: sourceMode === 'custom' ? customText : '',
-            priority_link: sourceMode === 'news' ? selectedNewsLink : null,
-            ignore_seen: false,
-          }),
-        },
-      )
+      const res = await apiRequest<
+        CarouselLatest & { ok: boolean; stats?: { seen_count: number; carousels_count: number } }
+      >('/api/carousels/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: periodMode === 'topic' ? 'custom' : 'news',
+          period_mode: periodMode,
+          slide_count: slideCount,
+          engine,
+          theme_mode: themeMode,
+          tg_tag: tgTag,
+          custom_text: periodMode === 'topic' ? customText : '',
+          priority_link: periodMode !== 'topic' ? selectedNewsLink : null,
+          ignore_seen: false,
+        }),
+      })
       setLatest(res)
       setCaptionDraft(res.caption || '')
       setActiveSlideIdx(0)
       if (res.stats) setStats(res.stats)
-      setStatusMsg(`Готово: 8 слайдов 1080×1350 (${res.engine})`)
+      setStatusMsg(`Готово: ${res.slides?.length || slideCount} слайдов (${res.engine})`)
       sound.playSuccess()
-      onNotify?.('Карусель из 8 слайдов готова!')
+      onNotify?.(`Карусель из ${res.slides?.length || slideCount} слайдов готова!`)
     } catch (err: any) {
       setErrorMsg(err?.message || 'Ошибка генерации карусели')
     } finally {
@@ -245,7 +265,7 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
         },
       )
       sound.playSuccess()
-      setStatusMsg(`Отправлено ${res.slides_sent} слайдов в Telegram (chat ${res.chat_id})`)
+      setStatusMsg(`Отправлено ${res.slides_sent} слайдов в Telegram`)
       onNotify?.(`Карусель отправлена в Telegram (${res.slides_sent} слайдов)`)
     } catch (err: any) {
       setErrorMsg(err?.message || 'Не удалось отправить в Telegram')
@@ -264,7 +284,7 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
       onWheel={(e) => e.stopPropagation()}
     >
       {/* LEFT CONTROLS COLUMN */}
-      <div className="w-[310px] shrink-0 flex flex-col gap-2 min-h-0 overflow-y-auto pr-1 nowheel">
+      <div className="w-[322px] shrink-0 flex flex-col gap-2 min-h-0 overflow-y-auto pr-1 nowheel">
         {/* Status strip */}
         <div className="rounded-xl bg-[#09090B] border border-white/[0.08] px-2.5 py-2 space-y-1">
           <div className="flex items-center justify-between gap-2">
@@ -277,51 +297,73 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
           </div>
         </div>
 
-        {/* Mode Switcher: Fresh RSS vs Custom Text */}
-        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[#09090B] border border-white/[0.08]">
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick()
-              setSourceMode('news')
-            }}
-            className={`py-1.5 rounded-lg text-[10.5px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
-              sourceMode === 'news'
-                ? 'bg-zinc-100 text-zinc-950'
-                : 'text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            <Newspaper className="w-3 h-3" />
-            <span>AI-новости RSS</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick()
-              setSourceMode('custom')
-            }}
-            className={`py-1.5 rounded-lg text-[10.5px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
-              sourceMode === 'custom'
-                ? 'bg-zinc-100 text-zinc-950'
-                : 'text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            <Type className="w-3 h-3" />
-            <span>Свой текст</span>
-          </button>
+        {/* Period Switcher: За неделю / За месяц / Своя тема */}
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-[#09090B] border border-white/[0.08]">
+          {(
+            [
+              { id: 'week', label: 'За неделю', Icon: Newspaper },
+              { id: 'month', label: 'За месяц', Icon: Calendar },
+              { id: 'topic', label: 'Своя тема', Icon: Wand2 },
+            ] as const
+          ).map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                sound.playClick()
+                setPeriodMode(id)
+                saveSettings({ period_mode: id })
+              }}
+              className={`py-1.5 rounded-lg text-[10.5px] font-medium inline-flex items-center justify-center gap-1 transition-colors ${
+                periodMode === id
+                  ? 'bg-zinc-100 text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Icon className="w-3 h-3" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
 
-        {/* Source Input Block */}
-        {sourceMode === 'news' ? (
+        {/* Slide Count Selector (5, 6, 8, 10) */}
+        <div className="rounded-xl bg-[#09090B] border border-white/[0.08] px-2.5 py-2 flex items-center justify-between gap-2">
+          <span className="font-mono-num text-[9.5px] uppercase tracking-wider text-zinc-500">
+            Слайдов в карусели
+          </span>
+          <div className="inline-flex items-center gap-1">
+            {([5, 6, 8, 10] as const).map((cnt) => (
+              <button
+                key={cnt}
+                type="button"
+                onClick={() => {
+                  sound.playClick()
+                  setSlideCount(cnt)
+                  saveSettings({ slide_count: cnt })
+                }}
+                className={`px-2 py-0.5 rounded-md font-mono-num text-[10.5px] border transition-colors ${
+                  slideCount === cnt
+                    ? 'bg-zinc-100 text-zinc-950 border-white/30 font-semibold'
+                    : 'bg-[#111114] text-zinc-400 border-white/[0.08] hover:text-zinc-200'
+                }`}
+              >
+                {cnt}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Source Input Block: Weekly/Monthly RSS Radar OR Custom Topic Generator */}
+        {periodMode !== 'topic' ? (
           <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2 space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="font-mono-num text-[9.5px] uppercase tracking-wider text-zinc-500">
-                RSS Радар (5 фидов)
+                {periodMode === 'month' ? 'Лучшее за 30 дней' : 'Топ-новости за 7 дней'}
               </span>
               <button
                 type="button"
                 disabled={loadingNews}
-                onClick={handleRefreshNews}
+                onClick={() => handleRefreshNews()}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-[10px] text-zinc-300"
               >
                 <RefreshCw className={`w-2.5 h-2.5 ${loadingNews ? 'animate-spin' : ''}`} />
@@ -330,7 +372,7 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
             </div>
             {news.length === 0 ? (
               <div className="text-[10px] text-zinc-500 py-2 text-center">
-                Нажмите «Обновить» для выбора главной новости или сразу «Сгенерировать» для авто-подбора топ-6.
+                Нажмите «Сгенерировать» для авто-отбора лучших историй (без корпоративной воды, строго на русском).
               </div>
             ) : (
               <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5 nowheel">
@@ -362,31 +404,43 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
             )}
           </div>
         ) : (
-          <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2 space-y-1">
+          <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2 space-y-1.5">
             <div className="font-mono-num text-[9.5px] uppercase tracking-wider text-zinc-500">
-              Исходный текст / тезисы
+              Своя тема для AI-разбора
             </div>
             <textarea
               value={customText}
               onChange={(e) => setCustomText(e.target.value)}
-              rows={4}
-              placeholder="Вставьте новость, слив или тезисы — движок разобьёт их на 6 дерзких карточек + обложку + финал..."
+              rows={3}
+              placeholder="Например: «Новости про ChatGPT Astra 6.3» или «Что умеет новый Claude 4 и чем он лучше GPT»..."
               className="w-full select-text bg-[#111114] border border-white/10 rounded-lg p-2 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-white/25 resize-none"
             />
+            <div className="flex flex-wrap gap-1">
+              {TOPIC_EXAMPLES.map((ex) => (
+                <button
+                  key={ex}
+                  type="button"
+                  onClick={() => setCustomText(ex)}
+                  className="px-1.5 py-0.5 rounded bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-[9px] text-zinc-400 hover:text-zinc-200 truncate max-w-full"
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        {/* Engine Selector */}
+        {/* Engine & Source Handle */}
         <div className="rounded-xl bg-[#09090B] border border-white/[0.08] p-2 space-y-1.5">
           <div className="font-mono-num text-[9.5px] uppercase tracking-wider text-zinc-500">
-            Движок сценария
+            Движок сценария (100% RU)
           </div>
           <div className="grid grid-cols-3 gap-1">
             {(
               [
                 { id: 'gemini', label: 'Gemini Pro' },
-                { id: 'local', label: 'Local 8080' },
-                { id: 'fast', label: 'Быстрый' },
+                { id: 'local', label: 'Local LLM' },
+                { id: 'fast', label: 'Авто RU' },
               ] as const
             ).map((opt) => (
               <button
@@ -408,7 +462,6 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
             ))}
           </div>
 
-          {/* Accent & Watermark row */}
           <div className="flex items-center gap-1.5 pt-1">
             <div className="flex items-center gap-1">
               {(
@@ -443,6 +496,7 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
               onBlur={() => saveSettings({ tg_tag: tgTag })}
               className="flex-1 min-w-0 select-text bg-[#111114] border border-white/10 rounded-md px-2 py-1 font-mono-num text-[10px] text-zinc-200 focus:outline-none"
               placeholder="@obhodpay"
+              title="Источник и вотермарк на всех слайдах"
             />
           </div>
         </div>
@@ -457,12 +511,12 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
           {generating ? (
             <>
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Генерация и рендер 8 слайдов...</span>
+              <span>Генерация {slideCount} слайдов...</span>
             </>
           ) : (
             <>
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Сгенерировать карусель (8 PNG)</span>
+              <span>Сгенерировать карусель ({slideCount} PNG)</span>
             </>
           )}
         </button>
@@ -554,12 +608,11 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
 
       {/* RIGHT GALLERY & CAPTION COLUMN */}
       <div className="flex-1 min-w-0 flex flex-col gap-2 min-h-0 overflow-hidden">
-        {/* Slide Preview Gallery */}
         <div className="flex-1 min-h-0 rounded-xl bg-[#09090B] border border-white/[0.08] p-2.5 flex flex-col gap-2 overflow-hidden">
           <div className="flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2">
               <span className="font-mono-num text-[10px] uppercase tracking-wider text-zinc-400">
-                {slides.length > 0 ? SLIDE_LABELS[activeSlideIdx] || `Слайд ${activeSlideIdx + 1}` : 'Галерея слайдов (1080×1350)'}
+                {slides.length > 0 ? getSlideLabel(activeSlideIdx, slides.length) : 'Галерея слайдов (1080×1350)'}
               </span>
               {latest?.engine && (
                 <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.09] font-mono-num text-[9px] text-zinc-400">
@@ -605,12 +658,11 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
               <Zap className="w-6 h-6 text-zinc-600" />
               <div className="text-xs font-medium text-zinc-300">AI Carousels · ОБХОД AI</div>
               <div className="text-[10.5px] text-zinc-500 max-w-xs leading-relaxed">
-                Парсит свежие AI-новости (TechCrunch, The Verge, Habr, Reddit), фильтрует дубли через SQLite и рендерит 8 готовых PNG-слайдов 1080×1350.
+                Собирает вирусные AI-истории за неделю/месяц или по вашей теме, переводит на живой русский без обрыва фраз, ставит логотипы нейросетей и бренд @obhodpay.
               </div>
             </div>
           ) : (
             <>
-              {/* Large Preview */}
               <div className="flex-1 min-h-0 flex items-center justify-center bg-[#060608] rounded-xl border border-white/[0.06] overflow-hidden p-1.5">
                 {currentSlideUrl && (
                   <img
@@ -622,8 +674,10 @@ export const AICarouselsStudio: React.FC<AICarouselsStudioProps> = React.memo(({
                 )}
               </div>
 
-              {/* 8-Slide Thumbnail Strip */}
-              <div className="grid grid-cols-8 gap-1.5 shrink-0">
+              <div
+                style={{ gridTemplateColumns: `repeat(${slides.length}, minmax(0, 1fr))` }}
+                className="grid gap-1.5 shrink-0"
+              >
                 {slides.map((url, idx) => {
                   const active = idx === activeSlideIdx
                   return (

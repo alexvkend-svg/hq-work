@@ -29,17 +29,30 @@ import {
 
 const API_BASE = 'http://127.0.0.1:8765'
 
+function upgradeCoverUrl(url?: string): string {
+  if (!url) return ''
+  let u = url
+  if (/mzstatic\.com/i.test(u) || /\/\d+x\d+bb/i.test(u)) {
+    u = u.replace(/\/\d+x\d+bb([^/]*)\./i, '/1000x1000bb$1.')
+  }
+  if (/sndcdn\.com/i.test(u)) {
+    u = u.replace(/-(?:large|t200x200|t300x300)\.(jpg|jpeg|png|webp)/i, '-t500x500.$1')
+  }
+  return u
+}
+
 function resolveMediaUrl(url?: string): string {
   if (!url) return ''
+  const clean = upgradeCoverUrl(url)
   if (
-    url.startsWith('http://') ||
-    url.startsWith('https://') ||
-    url.startsWith('data:') ||
-    url.startsWith('blob:')
+    clean.startsWith('http://') ||
+    clean.startsWith('https://') ||
+    clean.startsWith('data:') ||
+    clean.startsWith('blob:')
   ) {
-    return url
+    return clean
   }
-  return `${API_BASE}${url.startsWith('/') ? url : `/${url}`}`
+  return `${API_BASE}${clean.startsWith('/') ? clean : `/${clean}`}`
 }
 
 function fmtMinSec(sec: number): string {
@@ -71,6 +84,8 @@ function useCoverPalette(coverUrl: string): { ambientRgb: string; cardTintRgb: s
         c.height = 24
         const ctx = c.getContext('2d')
         if (!ctx) return
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
         ctx.drawImage(img, 0, 0, 24, 24)
         const d = ctx.getImageData(0, 0, 24, 24).data
         let rSum = 0
@@ -144,7 +159,13 @@ const CoverArtBox: React.FC<{
           src={resolved}
           alt=""
           draggable={false}
-          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            display: 'block',
+            imageRendering: 'auto',
+          }}
         />
       ) : (
         <div
@@ -195,10 +216,14 @@ const LiveEqBars: React.FC<{ timeSec: number; color?: string; height?: number }>
 )
 
 /** Clean full-bleed Apple ambient blurred cover backdrop */
-const AmbientBackdrop: React.FC<{ coverUrl?: string; ambientRgb: string }> = ({ coverUrl, ambientRgb }) => {
+const AmbientBackdrop: React.FC<{
+  coverUrl?: string
+  ambientRgb: string
+  opacity?: number
+}> = ({ coverUrl, ambientRgb, opacity = 1 }) => {
   const coverResolved = resolveMediaUrl(coverUrl)
   return (
-    <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', zIndex: 1 }}>
+    <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', zIndex: 1, opacity }}>
       {coverResolved ? (
         <img
           src={coverResolved}
@@ -235,7 +260,6 @@ const AmbientBackdrop: React.FC<{ coverUrl?: string; ambientRgb: string }> = ({ 
 
 /**
  * Clean Apple-inspired frosted-glass Track Card (used in Month=Track & Do Not Disturb).
- * True 1:1 square artwork, active Pause state + live equalizer + ticking progress bar.
  */
 const AppleTrackCard: React.FC<{
   coverUrl?: string
@@ -423,7 +447,6 @@ interface IosPhoneStageProps {
 /**
  * Clean full-bleed 360×640 logical 9:16 (1080×1920 at 3x) Apple-inspired stage.
  * NO fake iPhone bezels, NO fake status bar, NO Dynamic Island, NO home bar, NO Yandex Music.
- * 100% deterministic from `timeSec`, 100% inline SVG icons (zero broken images!).
  */
 export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
   mode,
@@ -445,7 +468,6 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
 
   const palette = useCoverPalette(activeCover)
 
-  // Brightness dimming veil for DND mode (capped at 0.42 so card stays clearly visible)
   const dndDimOpacity = (() => {
     if (mode !== 'dnd') return 0
     const s = dndConfig.rampStartSec
@@ -470,7 +492,7 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
       }}
     >
       {/* ================================================================= */}
-      {/* MODE 1: 🗓 Месяц = Трек (Clean Full-Frame Apple Motion Edit)      */}
+      {/* MODE 1: 🗓 Месяц = Трек (TikTok-safe scalable card + smooth fade) */}
       {/* ================================================================= */}
       {mode === 'month' && (() => {
         const intro = Math.max(0, monthConfig.introDurationSec || 0)
@@ -481,12 +503,13 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
         const localT = elapsedAfterIntro - idx * clip
         const slot = monthConfig.months[idx] || monthConfig.months[0]
 
+        const userCardScale = Math.max(0.65, Math.min(1.1, monthConfig.cardScale ?? 0.82))
         const introEnter = easeAppleOut(timeSec / 0.55)
         const introExit = intro > 0.5 ? clamp01((intro - timeSec) / 0.38) : 1
-        const slideIn = easeAppleOut(localT / 0.36)
-        const slideOut = clamp01((clip - localT) / 0.25)
+        const slideIn = easeAppleOut(localT / 0.42)
+        const slideOut = clamp01((clip - localT) / 0.32)
         const cardOpacity = Math.min(slideIn, slideOut)
-        const cardScale = 0.96 + 0.04 * slideIn
+        const cardScaleAnim = (0.95 + 0.05 * slideIn) * userCardScale
         const pillSpring = appleSpring(localT, 240, 22)
 
         return (
@@ -550,8 +573,8 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                   flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  padding: '28px 24px 32px',
-                  gap: 16,
+                  padding: '28px 24px 36px',
+                  gap: 12,
                 }}
               >
                 <div
@@ -559,12 +582,12 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                     textAlign: 'center',
                     fontFamily: IOS_FONT_DISPLAY,
                     fontWeight: 700,
-                    fontSize: 18,
+                    fontSize: 17,
                     lineHeight: 1.24,
                     letterSpacing: '-0.02em',
                     color: '#FFFFFF',
                     textShadow: '0 4px 18px rgba(0,0,0,0.55)',
-                    padding: '0 8px',
+                    padding: '0 10px',
                   }}
                 >
                   {renderWithAppleEmojis(monthConfig.topTitle || 'Какая ты песня по месяцу рождения?')}
@@ -573,7 +596,7 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                 {/* Month Pill */}
                 <div
                   style={{
-                    padding: '7px 20px',
+                    padding: '6px 18px',
                     borderRadius: 999,
                     background: 'rgba(255, 255, 255, 0.14)',
                     backdropFilter: 'blur(20px)',
@@ -581,23 +604,26 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                     border: '1px solid rgba(255, 255, 255, 0.24)',
                     fontFamily: IOS_FONT_DISPLAY,
                     fontWeight: 700,
-                    fontSize: 14,
+                    fontSize: 13,
                     letterSpacing: '0.1em',
                     textTransform: 'uppercase',
                     color: '#FFFFFF',
                     transform: `scale(${(0.88 + 0.12 * pillSpring).toFixed(4)})`,
-                    opacity: clamp01(localT / 0.18),
+                    opacity: clamp01(localT / 0.22),
                   }}
                 >
                   {renderWithAppleEmojis((slot?.month || 'ЯНВАРЬ').toUpperCase())}
                 </div>
 
-                {/* Clean Apple Track Card */}
+                {/* TikTok-Safe Scalable Apple Track Card */}
                 <div
                   style={{
                     width: '100%',
+                    display: 'flex',
+                    justifyContent: 'center',
                     opacity: cardOpacity,
-                    transform: `scale(${cardScale.toFixed(4)})`,
+                    transform: `scale(${cardScaleAnim.toFixed(4)})`,
+                    transformOrigin: 'center center',
                     willChange: 'transform, opacity',
                   }}
                 >
@@ -617,39 +643,55 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
       })()}
 
       {/* ================================================================= */}
-      {/* MODE 2: 🔍 Shazam POV (Official Shazam Logo -> Live Playing Card) */}
-      {/* NO Yandex Music transition! Plays actively inside Shazam Card.    */}
+      {/* MODE 2: 🔍 Shazam POV (Smooth 0.75s Cross-Dissolve -> Playing)    */}
       {/* ================================================================= */}
       {mode === 'shazam' && (() => {
         const revealT = Math.max(1.8, shazamConfig.revealTimeSec || 4.0)
         const searchT = Math.min(revealT - 0.5, Math.max(1.2, shazamConfig.searchingStartSec || 3.0))
-        const inListening = timeSec < revealT
+        const dissolveDur = 0.75
+        const afterReveal = timeSec - revealT
+        const inTransition = timeSec >= revealT && afterReveal < dissolveDur
         const isSearching = timeSec >= searchT && timeSec < revealT
-        const afterReveal = Math.max(0, timeSec - revealT)
-        const matchSpring = appleSpring(afterReveal, 200, 22)
-        const matchOpacity = clamp01(afterReveal / 0.28)
-        const listeningFade = inListening ? 1 : clamp01(1 - afterReveal / 0.22)
 
-        // Subtle tap bounce at 0.15s
+        // Smooth 0.75s cross-dissolve between listening orb and match card (no hard pop!)
+        const orbOutP = timeSec < revealT ? 0 : easeAppleOut(afterReveal / 0.58)
+        const listeningOpacity = timeSec < revealT ? 1 : clamp01(1 - orbOutP)
+        const listeningShrink = 1 - 0.12 * orbOutP
+
+        const cardInP = timeSec < revealT ? 0 : easeAppleOut(afterReveal / dissolveDur)
+        const cardScaleNorm = 0.93 + 0.07 * cardInP
+        const userCardScale = Math.max(0.65, Math.min(1.1, shazamConfig.cardScale ?? 0.88))
+        const finalScale = cardScaleNorm * userCardScale
+        const cardTranslateY = (1 - cardInP) * 26
+
         const tapBounce =
           timeSec < 0.35 ? 1 - 0.08 * Math.sin(clamp01(timeSec / 0.35) * Math.PI) : 1
         const breathe = 1 + 0.045 * Math.sin(timeSec * 4.4)
-        const orbScale = tapBounce * breathe
+        const orbScale = tapBounce * breathe * listeningShrink
 
-        const elapsed = (shazamConfig.audioStartSec || 25) + afterReveal
+        const elapsed = (shazamConfig.audioStartSec || 25) + Math.max(0, afterReveal)
         const trackDur = 178
         const progressPct = clamp01(elapsed / trackDur)
 
         return (
           <>
+            {/* Ambient backdrop softly fades in over 0.75s */}
+            {timeSec >= revealT && (
+              <AmbientBackdrop
+                coverUrl={shazamConfig.coverUrl}
+                ambientRgb={palette.cardTintRgb}
+                opacity={clamp01(cardInP)}
+              />
+            )}
+
             {/* Phase 1 & 2: Listening / Searching */}
-            {listeningFade > 0.01 && (
+            {listeningOpacity > 0.01 && (
               <div
                 style={{
                   position: 'absolute',
                   inset: 0,
-                  zIndex: 12,
-                  opacity: listeningFade,
+                  zIndex: inTransition ? 16 : 12,
+                  opacity: listeningOpacity,
                   background:
                     'radial-gradient(circle at 50% 42%, rgba(0, 122, 255, 0.22) 0%, #050910 56%, #030509 100%)',
                   display: 'flex',
@@ -657,9 +699,9 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                   alignItems: 'center',
                   justifyContent: 'center',
                   padding: '0 28px',
+                  pointerEvents: 'none',
                 }}
               >
-                {/* Sonar Rings + Official Shazam Orb */}
                 <div
                   style={{
                     position: 'relative',
@@ -709,12 +751,10 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                   </div>
                 </div>
 
-                {/* Live Listening Mini Equalizer */}
                 <div style={{ marginTop: 22, marginBottom: 14 }}>
                   <LiveEqBars timeSec={timeSec} color="rgba(255,255,255,0.88)" height={16} />
                 </div>
 
-                {/* Listening / Searching Text */}
                 <div
                   style={{
                     fontFamily: IOS_FONT_DISPLAY,
@@ -755,266 +795,252 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
               </div>
             )}
 
-            {/* Phase 3: Clean Shazam Match Card (Active Playing State, ZERO bottom clipping) */}
-            {!inListening && (
-              <>
-                <AmbientBackdrop coverUrl={shazamConfig.coverUrl} ambientRgb={palette.cardTintRgb} />
+            {/* Phase 3: Clean Shazam Match Card (Active Playing State, 0.75s smooth reveal) */}
+            {timeSec >= revealT && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '28px 24px 36px',
+                  opacity: clamp01(cardInP),
+                  transform: `translate3d(0, ${cardTranslateY.toFixed(2)}px, 0) scale(${finalScale.toFixed(4)})`,
+                  transformOrigin: 'center center',
+                  willChange: 'transform, opacity',
+                }}
+              >
                 <div
                   style={{
-                    position: 'absolute',
-                    inset: 0,
-                    zIndex: 18,
+                    width: '100%',
+                    borderRadius: 28,
+                    padding: '18px 20px 22px',
+                    background: `linear-gradient(180deg, rgba(${palette.cardTintRgb}, 0.44) 0%, rgba(16, 17, 22, 0.88) 62%, rgba(12, 13, 18, 0.94) 100%)`,
+                    backdropFilter: 'blur(28px) saturate(180%)',
+                    WebkitBackdropFilter: 'blur(28px) saturate(180%)',
+                    border: '1px solid rgba(255, 255, 255, 0.16)',
+                    boxShadow:
+                      'inset 0 1px 0 rgba(255,255,255,0.2), 0 28px 60px rgba(0, 0, 0, 0.58)',
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '28px 24px 34px',
-                    opacity: matchOpacity,
-                    transform: `translate3d(0, ${((1 - matchSpring) * 42).toFixed(2)}px, 0) scale(${(
-                      0.95 +
-                      0.05 * matchSpring
-                    ).toFixed(4)})`,
-                    willChange: 'transform, opacity',
                   }}
                 >
-                  {/* Frosted Shazam Result Card */}
                   <div
                     style={{
                       width: '100%',
-                      borderRadius: 28,
-                      padding: '18px 20px 22px',
-                      background: `linear-gradient(180deg, rgba(${palette.cardTintRgb}, 0.44) 0%, rgba(16, 17, 22, 0.88) 62%, rgba(12, 13, 18, 0.94) 100%)`,
-                      backdropFilter: 'blur(28px) saturate(180%)',
-                      WebkitBackdropFilter: 'blur(28px) saturate(180%)',
-                      border: '1px solid rgba(255, 255, 255, 0.16)',
-                      boxShadow:
-                        'inset 0 1px 0 rgba(255,255,255,0.2), 0 28px 60px rgba(0, 0, 0, 0.58)',
                       display: 'flex',
-                      flexDirection: 'column',
                       alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 14,
                     }}
                   >
-                    {/* Top Shazam Match Header */}
-                    <div
-                      style={{
-                        width: '100%',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        marginBottom: 14,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                        <ShazamMiniBadgeSvg size={18} />
-                        <span
-                          style={{
-                            fontFamily: IOS_FONT_TEXT,
-                            fontSize: 11.5,
-                            fontWeight: 600,
-                            letterSpacing: '0.06em',
-                            textTransform: 'uppercase',
-                            color: 'rgba(255,255,255,0.88)',
-                          }}
-                        >
-                          Shazam Match
-                        </span>
-                      </div>
-                      <div
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <ShazamMiniBadgeSvg size={18} />
+                      <span
                         style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '4px 10px',
-                          borderRadius: 999,
-                          background: 'rgba(255,255,255,0.12)',
-                          border: '0.5px solid rgba(255,255,255,0.16)',
+                          fontFamily: IOS_FONT_TEXT,
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          letterSpacing: '0.06em',
+                          textTransform: 'uppercase',
+                          color: 'rgba(255,255,255,0.88)',
                         }}
                       >
-                        <LiveEqBars timeSec={timeSec} color="#38BDF8" height={10} />
-                        <span
-                          style={{
-                            fontFamily: IOS_FONT_TEXT,
-                            fontSize: 10.5,
-                            fontWeight: 600,
-                            color: 'rgba(255,255,255,0.9)',
-                          }}
-                        >
-                          Играет
-                        </span>
-                      </div>
+                        Shazam Match
+                      </span>
                     </div>
-
-                    {/* True 1:1 Square Artwork */}
-                    <CoverArtBox coverUrl={shazamConfig.coverUrl} size={248} radius={18} />
-
-                    {/* Track Title + Artist + Active Pause Button */}
                     <div
                       style={{
-                        width: '100%',
-                        marginTop: 18,
                         display: 'flex',
                         alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 12,
+                        gap: 6,
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        background: 'rgba(255,255,255,0.12)',
+                        border: '0.5px solid rgba(255,255,255,0.16)',
                       }}
                     >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span
-                            style={{
-                              fontFamily: IOS_FONT_DISPLAY,
-                              fontWeight: 700,
-                              fontSize: 21,
-                              lineHeight: 1.2,
-                              letterSpacing: '-0.02em',
-                              color: '#FFFFFF',
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                            }}
-                          >
-                            {renderWithAppleEmojis(shazamConfig.title || 'Без названия')}
-                          </span>
-                          {shazamConfig.explicit && (
-                            <span
-                              style={{
-                                fontFamily: IOS_FONT_TEXT,
-                                fontSize: 9.5,
-                                fontWeight: 700,
-                                color: 'rgba(255,255,255,0.78)',
-                                background: 'rgba(255,255,255,0.16)',
-                                borderRadius: 4,
-                                padding: '1px 4px',
-                                lineHeight: 1.25,
-                                flexShrink: 0,
-                              }}
-                            >
-                              E
-                            </span>
-                          )}
-                        </div>
-                        <div
+                      <LiveEqBars timeSec={timeSec} color="#38BDF8" height={10} />
+                      <span
+                        style={{
+                          fontFamily: IOS_FONT_TEXT,
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          color: 'rgba(255,255,255,0.9)',
+                        }}
+                      >
+                        Играет
+                      </span>
+                    </div>
+                  </div>
+
+                  <CoverArtBox coverUrl={shazamConfig.coverUrl} size={248} radius={18} />
+
+                  <div
+                    style={{
+                      width: '100%',
+                      marginTop: 18,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span
                           style={{
-                            marginTop: 3,
-                            fontFamily: IOS_FONT_TEXT,
-                            fontWeight: 500,
-                            fontSize: 14.5,
-                            color: 'rgba(255, 255, 255, 0.72)',
+                            fontFamily: IOS_FONT_DISPLAY,
+                            fontWeight: 700,
+                            fontSize: 21,
+                            lineHeight: 1.2,
+                            letterSpacing: '-0.02em',
+                            color: '#FFFFFF',
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {renderWithAppleEmojis(shazamConfig.artist || 'Исполнитель')}
-                        </div>
-                      </div>
-
-                      {/* Active Playing Pause Circle */}
-                      <div
-                        style={{
-                          width: 46,
-                          height: 46,
-                          borderRadius: '50%',
-                          background: '#FFFFFF',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          boxShadow: '0 10px 24px rgba(0,0,0,0.42)',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <MediaPauseSvg size={20} color="#121214" />
-                      </div>
-                    </div>
-
-                    {/* Smooth Live Progress Bar */}
-                    <div style={{ width: '100%', marginTop: 16 }}>
-                      <div
-                        style={{
-                          width: '100%',
-                          height: 4,
-                          borderRadius: 999,
-                          background: 'rgba(255, 255, 255, 0.18)',
-                          overflow: 'hidden',
-                        }}
-                      >
-                        <div
-                          style={{
-                            width: `${(progressPct * 100).toFixed(2)}%`,
-                            height: '100%',
-                            borderRadius: 999,
-                            background: '#FFFFFF',
-                          }}
-                        />
+                          {renderWithAppleEmojis(shazamConfig.title || 'Без названия')}
+                        </span>
+                        {shazamConfig.explicit && (
+                          <span
+                            style={{
+                              fontFamily: IOS_FONT_TEXT,
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              color: 'rgba(255,255,255,0.78)',
+                              background: 'rgba(255,255,255,0.16)',
+                              borderRadius: 4,
+                              padding: '1px 4px',
+                              lineHeight: 1.25,
+                              flexShrink: 0,
+                            }}
+                          >
+                            E
+                          </span>
+                        )}
                       </div>
                       <div
                         style={{
-                          marginTop: 6,
-                          display: 'flex',
-                          justifyContent: 'space-between',
+                          marginTop: 3,
                           fontFamily: IOS_FONT_TEXT,
-                          fontSize: 11,
                           fontWeight: 500,
-                          fontVariantNumeric: 'tabular-nums',
-                          color: 'rgba(255, 255, 255, 0.56)',
+                          fontSize: 14.5,
+                          color: 'rgba(255, 255, 255, 0.72)',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
                         }}
                       >
-                        <span>{fmtMinSec(elapsed)}</span>
-                        <span>-{fmtMinSec(Math.max(0, trackDur - elapsed))}</span>
+                        {renderWithAppleEmojis(shazamConfig.artist || 'Исполнитель')}
                       </div>
                     </div>
 
-                    {/* Bottom Genre / Year Metadata (generous breathing room, zero clipping) */}
-                    {shazamConfig.shazamGenreYear && (
+                    <div
+                      style={{
+                        width: 46,
+                        height: 46,
+                        borderRadius: '50%',
+                        background: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        boxShadow: '0 10px 24px rgba(0,0,0,0.42)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <MediaPauseSvg size={20} color="#121214" />
+                    </div>
+                  </div>
+
+                  <div style={{ width: '100%', marginTop: 16 }}>
+                    <div
+                      style={{
+                        width: '100%',
+                        height: 4,
+                        borderRadius: 999,
+                        background: 'rgba(255, 255, 255, 0.18)',
+                        overflow: 'hidden',
+                      }}
+                    >
                       <div
                         style={{
-                          width: '100%',
-                          marginTop: 12,
-                          paddingTop: 10,
-                          borderTop: '1px solid rgba(255,255,255,0.1)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          fontFamily: IOS_FONT_TEXT,
-                          fontSize: 11.5,
-                          color: 'rgba(255, 255, 255, 0.62)',
+                          width: `${(progressPct * 100).toFixed(2)}%`,
+                          height: '100%',
+                          borderRadius: 999,
+                          background: '#FFFFFF',
                         }}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {renderWithAppleEmojis(shazamConfig.shazamGenreYear)}
-                        </span>
-                        <span style={{ fontWeight: 600, color: 'rgba(255,255,255,0.82)', flexShrink: 0, marginLeft: 8 }}>
-                          {shazamConfig.shazamCtaText || 'Shazam'}
-                        </span>
-                      </div>
-                    )}
+                      />
+                    </div>
+                    <div
+                      style={{
+                        marginTop: 6,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontFamily: IOS_FONT_TEXT,
+                        fontSize: 11,
+                        fontWeight: 500,
+                        fontVariantNumeric: 'tabular-nums',
+                        color: 'rgba(255, 255, 255, 0.56)',
+                      }}
+                    >
+                      <span>{fmtMinSec(elapsed)}</span>
+                      <span>-{fmtMinSec(Math.max(0, trackDur - elapsed))}</span>
+                    </div>
                   </div>
+
+                  {shazamConfig.shazamGenreYear && (
+                    <div
+                      style={{
+                        width: '100%',
+                        marginTop: 12,
+                        paddingTop: 10,
+                        borderTop: '1px solid rgba(255,255,255,0.1)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontFamily: IOS_FONT_TEXT,
+                        fontSize: 11.5,
+                        color: 'rgba(255, 255, 255, 0.62)',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {renderWithAppleEmojis(shazamConfig.shazamGenreYear)}
+                      </span>
+                      <span style={{ fontWeight: 600, color: 'rgba(255,255,255,0.82)', flexShrink: 0, marginLeft: 8 }}>
+                        {shazamConfig.shazamCtaText || 'Shazam'}
+                      </span>
+                    </div>
+                  )}
                 </div>
-              </>
+              </div>
             )}
           </>
         )
       })()}
 
       {/* ================================================================= */}
-      {/* MODE 3: 🌙 Не беспокоить (Minimalist Apple Track Card +           */}
-      {/*         Top DND Pill + Dual Brightness & Volume Glass Sliders)    */}
-      {/* NO fake 12-button Control Center, NO fake iPhone chrome!          */}
+      {/* MODE 3: 🌙 Не беспокоить (Minimalist Apple Track Card + Sliders)  */}
       {/* ================================================================= */}
       {mode === 'dnd' && (() => {
         const dndOn = timeSec >= dndConfig.dndTriggerSec
         const dndSpring = dndOn ? appleSpring(timeSec - dndConfig.dndTriggerSec, 260, 22) : 0
+        const userCardScale = Math.max(0.65, Math.min(1.1, dndConfig.cardScale ?? 0.88))
 
         const s = dndConfig.rampStartSec
         const e = Math.max(s + 0.3, dndConfig.rampEndSec)
         const rampP = timeSec <= s ? 0 : timeSec >= e ? 1 : easeAppleSheet((timeSec - s) / (e - s))
 
-        const brightnessPct = 90 - 65 * rampP // 90% -> 25%
+        const brightnessPct = 90 - 65 * rampP
         const startVol = Math.max(5, Math.min(90, dndConfig.startVolumePct || 20))
         const endVol = Math.max(startVol + 5, Math.min(100, dndConfig.targetVolumePct || 100))
         const volumePct = startVol + (endVol - startVol) * rampP
 
-        // Dual sliders appear smoothly at (rampStartSec - 0.35s) and gracefully fade out after (rampEndSec + 0.8s)
         const slidersInAt = Math.max(0.2, s - 0.35)
         const slidersOutAt = Math.max(e + 0.75, dndConfig.ccDismissSec || e + 0.8)
         const slidersInP = timeSec < slidersInAt ? 0 : easeAppleOut((timeSec - slidersInAt) / 0.36)
@@ -1026,7 +1052,6 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
           <>
             <AmbientBackdrop coverUrl={dndConfig.coverUrl} ambientRgb={palette.ambientRgb} />
 
-            {/* Top Minimalist Frosted Do Not Disturb Pill */}
             {dndOn && (
               <div
                 style={{
@@ -1079,7 +1104,6 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
               </div>
             )}
 
-            {/* Centerpiece: Clean Apple Track Card */}
             <div
               style={{
                 position: 'absolute',
@@ -1088,21 +1112,28 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                padding: '72px 24px 36px',
+                padding: '64px 24px 36px',
               }}
             >
-              <AppleTrackCard
-                coverUrl={dndConfig.coverUrl}
-                title={dndConfig.title || 'Fever'}
-                artist={dndConfig.artist || 'CUPSIZE'}
-                explicit={dndConfig.explicit}
-                elapsedSec={(dndConfig.audioStartSec || 20) + timeSec}
-                timeSec={timeSec}
-                artSize={248}
-              />
+              <div
+                style={{
+                  width: '100%',
+                  transform: `scale(${userCardScale.toFixed(4)})`,
+                  transformOrigin: 'center center',
+                }}
+              >
+                <AppleTrackCard
+                  coverUrl={dndConfig.coverUrl}
+                  title={dndConfig.title || 'Fever'}
+                  artist={dndConfig.artist || 'CUPSIZE'}
+                  explicit={dndConfig.explicit}
+                  elapsedSec={(dndConfig.audioStartSec || 20) + timeSec}
+                  timeSec={timeSec}
+                  artSize={248}
+                />
+              </div>
             </div>
 
-            {/* Smooth Capped Dark Dimming Veil synced with Brightness Slider */}
             {dndDimOpacity > 0.002 && (
               <div
                 style={{
@@ -1116,7 +1147,6 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
               />
             )}
 
-            {/* Minimalist Dual Apple Vertical Glass Sliders (ONLY Brightness + Volume, ZERO clutter!) */}
             {slidersOpacity > 0.01 && (
               <div
                 style={{
@@ -1135,7 +1165,6 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                   pointerEvents: 'none',
                 }}
               >
-                {/* Brightness Slider */}
                 <div
                   style={{
                     position: 'relative',
@@ -1173,7 +1202,6 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
                   </div>
                 </div>
 
-                {/* Volume Slider */}
                 <div
                   style={{
                     position: 'relative',
@@ -1216,7 +1244,7 @@ export const IosPhoneStage: React.FC<IosPhoneStageProps> = ({
         )
       })()}
 
-      {/* Native Telegram Push Notification Overlay (works across all modes) */}
+      {/* Compact Glass OBHOD PAY Notification Pill Overlay */}
       <NativeTelegramPushBanner config={telegramPush} timeSec={timeSec} scale={1} />
     </div>
   )

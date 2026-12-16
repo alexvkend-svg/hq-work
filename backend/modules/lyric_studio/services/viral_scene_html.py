@@ -42,16 +42,6 @@ OFFICIAL_SHAZAM_GLYPH_PATH = (
     ".092 1.497-.419 2.945-1.434 4.068"
 )
 
-SVG_TELEGRAM = (
-    '<svg width="38" height="38" viewBox="0 0 64 64" fill="none" style="display:block;flex-shrink:0;">'
-    '<defs><linearGradient id="tg-sq" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">'
-    '<stop offset="0%" stop-color="#37AEE2"/><stop offset="100%" stop-color="#1E96C8"/>'
-    '</linearGradient></defs>'
-    '<rect width="64" height="64" rx="14.5" fill="url(#tg-sq)"/>'
-    '<path d="M48.4 17.6L42.8 45.2C42.4 47.0 41.2 47.5 39.6 46.6L30.8 40.1L26.5 44.2C26.0 44.7 25.6 45.1 24.7 45.1L25.3 36.1L41.7 21.3C42.4 20.7 41.5 20.3 40.6 20.9L20.3 33.7L11.6 31.0C9.7 30.4 9.7 29.1 12.0 28.2L46.0 15.1C47.6 14.5 49.0 15.5 48.4 17.6Z" fill="#FFFFFF"/>'
-    "</svg>"
-)
-
 SVG_SHAZAM_WHITE = (
     f'<svg width="72" height="72" viewBox="0 0 24 24" fill="none" style="display:block;flex-shrink:0;">'
     f'<path d="{OFFICIAL_SHAZAM_GLYPH_PATH}" fill="#FFFFFF"/></svg>'
@@ -124,8 +114,9 @@ SVG_SPK_HIGH = (
 def build_clean_scene_html(scene_data: Dict[str, Any], tg_data: Dict[str, Any], font_css: str) -> str:
     """
     Full-bleed 360x640 (rendered at 3x = 1080x1920) Apple-inspired scene HTML.
-    Zero fake iPhone bezels, status bars, Dynamic Island, home indicator, Control Center, or Yandex Music.
-    100% deterministic from window.renderFrameAtTime(t).
+    - Respects `cardScale` (default 82% for Month=Track, 88% for Shazam/DND)
+    - Smooth 0.75s Shazam reveal cross-dissolve + ease-out spring
+    - Compact dark frosted-glass OBHOD PAY circular avatar notification pill
     """
     payload_json = json.dumps({"scene": scene_data, "tg": tg_data}, ensure_ascii=False)
     svgs_json = json.dumps(
@@ -241,18 +232,18 @@ html, body {{
 #month-stage {{
   position: absolute; inset: 0; z-index: 15;
   display: none; flex-direction: column; align-items: center; justify-content: center;
-  padding: 28px 24px 32px; gap: 16px;
+  padding: 28px 24px 36px; gap: 12px;
 }}
 .month-top-title {{
   text-align: center; font-family: 'SF Pro Display', -apple-system, sans-serif;
-  font-weight: 700; font-size: 18px; line-height: 1.24; letter-spacing: -0.02em;
-  text-shadow: 0 4px 18px rgba(0,0,0,0.55); padding: 0 8px;
+  font-weight: 700; font-size: 17px; line-height: 1.24; letter-spacing: -0.02em;
+  text-shadow: 0 4px 18px rgba(0,0,0,0.55); padding: 0 10px;
 }}
 .month-pill {{
-  padding: 7px 20px; border-radius: 999px; background: rgba(255,255,255,0.14);
+  padding: 6px 18px; border-radius: 999px; background: rgba(255,255,255,0.14);
   backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.24);
   font-family: 'SF Pro Display', -apple-system, sans-serif;
-  font-weight: 700; font-size: 14px; letter-spacing: 0.1em; text-transform: uppercase;
+  font-weight: 700; font-size: 13px; letter-spacing: 0.1em; text-transform: uppercase;
 }}
 
 /* Mode 2: Shazam POV */
@@ -284,7 +275,7 @@ html, body {{
 #shazam-result-wrap {{
   position: absolute; inset: 0; z-index: 18; display: none;
   flex-direction: column; align-items: center; justify-content: center;
-  padding: 28px 24px 34px;
+  padding: 28px 24px 36px;
 }}
 .shz-result-card {{
   width: 100%; border-radius: 28px; padding: 18px 20px 22px;
@@ -307,7 +298,7 @@ html, body {{
   font-size: 11.5px; color: rgba(255,255,255,0.62);
 }}
 
-/* Mode 3: Do Not Disturb (Apple Minimalist) */
+/* Mode 3: Do Not Disturb */
 #dnd-pill {{
   position: absolute; top: 30px; left: 50%; z-index: 28; display: none;
   padding: 8px 16px; border-radius: 999px;
@@ -317,7 +308,7 @@ html, body {{
 }}
 #dnd-stage {{
   position: absolute; inset: 0; z-index: 14; display: none;
-  align-items: center; justify-content: center; padding: 72px 24px 36px;
+  align-items: center; justify-content: center; padding: 64px 24px 36px;
 }}
 #dnd-dim {{ position: absolute; inset: 0; background: #000000; opacity: 0; z-index: 20; pointer-events: none; }}
 #dnd-sliders {{
@@ -332,25 +323,30 @@ html, body {{
 .apple-slider-fill {{ position: absolute; left: 0; right: 0; bottom: 0; background: rgba(255,255,255,0.94); }}
 .apple-slider-ic {{ position: absolute; bottom: 18px; left: 0; right: 0; display: flex; justify-content: center; align-items: center; }}
 
-/* Native Telegram Push Overlay */
+/* Compact Frosted-Glass OBHOD PAY Notification Pill */
 #tg-push {{
-  position: absolute; top: 22px; left: 14px; right: 14px; z-index: 60;
-  border-radius: 22px; padding: 11px 14px;
-  background: rgba(34,34,38,0.86); backdrop-filter: blur(28px) saturate(180%);
-  border: 0.5px solid rgba(255,255,255,0.16);
-  box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.24), 0 18px 40px rgba(0,0,0,0.52);
+  position: absolute; top: 28px; left: 50%; z-index: 60;
+  width: max-content; max-width: 90%;
+  border-radius: 28px; padding: 9px 13px;
+  background: rgba(38, 38, 42, 0.78); backdrop-filter: blur(26px) saturate(160%);
+  border: 1px solid rgba(255,255,255,0.18);
+  box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.22), 0 16px 36px rgba(0,0,0,0.48);
   display: flex; align-items: center; gap: 11px; opacity: 0; pointer-events: none;
 }}
-.tg-body {{ flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }}
-.tg-top {{ display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }}
-.tg-sender {{ font-weight: 600; font-size: 14px; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-.tg-time {{ font-size: 12px; color: rgba(255,255,255,0.48); flex-shrink: 0; font-variant-numeric: tabular-nums; }}
-.tg-msg {{ font-size: 13.5px; color: rgba(255,255,255,0.92); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.tg-avatar {{
+  width: 36px; height: 36px; border-radius: 50%; overflow: hidden;
+  background: #09090B; border: 1px solid rgba(255,255,255,0.16);
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}}
+.tg-avatar img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+.tg-body {{ flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1.5px; }}
+.tg-sender {{ font-weight: 700; font-size: 13.5px; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.tg-msg {{ font-size: 11.4px; line-height: 1.24; letter-spacing: -0.015em; color: rgba(255,255,255,0.88); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }}
 </style>
 </head>
 <body>
 <div id="stage">
-  <div class="bg-wrap">
+  <div class="bg-wrap" id="bg-wrap">
     <img id="bg-img" class="bg-img" style="display:none;" />
     <div id="bg-fallback" class="bg-fallback"></div>
     <div class="bg-vignette"></div>
@@ -364,7 +360,7 @@ html, body {{
   <div id="month-stage">
     <div class="month-top-title" id="m-top-title"></div>
     <div class="month-pill" id="m-pill">ЯНВАРЬ</div>
-    <div id="m-card-wrap" style="width:100%;">
+    <div id="m-card-wrap" style="width:100%;transform-origin:center center;">
       <div class="apple-card">
         <div class="art-box" style="width:232px;height:232px;"><img id="m-art" style="display:none;" /></div>
         <div class="track-row">
@@ -440,7 +436,7 @@ html, body {{
     <span id="dnd-pill-sub" style="font-weight:500;font-size:12px;color:rgba(255,255,255,0.56);">· Вкл.</span>
   </div>
   <div id="dnd-stage">
-    <div class="apple-card">
+    <div class="apple-card" id="dnd-card-wrap" style="transform-origin:center center;">
       <div class="art-box" style="width:248px;height:248px;"><img id="dnd-art" style="display:none;" /></div>
       <div class="track-row">
         <div class="track-meta">
@@ -473,14 +469,13 @@ html, body {{
     </div>
   </div>
 
-  <!-- TELEGRAM PUSH -->
+  <!-- COMPACT OBHOD PAY NOTIFICATION PILL -->
   <div id="tg-push">
-    {SVG_TELEGRAM}
+    <div class="tg-avatar" id="tg-av-box">
+      <img id="tg-av-img" style="display:none;" />
+    </div>
     <div class="tg-body">
-      <div class="tg-top">
-        <span class="tg-sender" id="tg-sender"></span>
-        <span class="tg-time" id="tg-time"></span>
-      </div>
+      <div class="tg-sender" id="tg-sender"></div>
       <div class="tg-msg" id="tg-msg"></div>
     </div>
   </div>
@@ -527,10 +522,14 @@ function setBgCover(uri) {{
   }}
 }}
 
-// Init static content
-document.getElementById('tg-sender').innerHTML = TG.senderHtml || 'OBHOD SPACE';
-document.getElementById('tg-time').textContent = TG.timeLabel || 'сейчас';
+// Init compact OBHOD PAY notification
+document.getElementById('tg-sender').innerHTML = TG.senderHtml || 'OBHOD PAY';
 document.getElementById('tg-msg').innerHTML = TG.messageHtml || '';
+if (TG.avatarUri) {{
+  const av = document.getElementById('tg-av-img');
+  av.src = TG.avatarUri;
+  av.style.display = 'block';
+}}
 
 if (S.mode === 'month') {{
   document.getElementById('m-intro-pill').textContent = (S.artistName || 'ARTIST') + ' · 12 МЕСЯЦЕВ';
@@ -574,6 +573,7 @@ window.renderFrameAtTime = function(t) {{
     const inIntro = intro > 0 && t < intro;
     const introEl = document.getElementById('month-intro');
     const stageEl = document.getElementById('month-stage');
+    const uScale = Math.max(0.65, Math.min(1.10, S.cardScale || 0.82));
     if (inIntro) {{
       const slot0 = (S.months && S.months[0]) || {{}};
       setBgCover(slot0.coverUri || '');
@@ -599,15 +599,15 @@ window.renderFrameAtTime = function(t) {{
         document.getElementById('m-title').innerHTML = slot.titleHtml || 'Track';
         document.getElementById('m-artist').innerHTML = slot.artistHtml || '';
       }}
-      const sIn = easeAppleOut(localT / 0.36);
-      const sOut = clamp01((clip - localT) / 0.25);
+      const sIn = easeAppleOut(localT / 0.42);
+      const sOut = clamp01((clip - localT) / 0.32);
       const cw = document.getElementById('m-card-wrap');
       cw.style.opacity = Math.min(sIn, sOut).toFixed(4);
-      cw.style.transform = `scale(${{(0.96 + 0.04 * sIn).toFixed(4)}})`;
+      cw.style.transform = `scale(${{((0.95 + 0.05 * sIn) * uScale).toFixed(4)}})`;
       const pSp = appleSpring(localT, 240, 22);
       const pill = document.getElementById('m-pill');
       pill.style.transform = `scale(${{(0.88 + 0.12 * pSp).toFixed(4)}})`;
-      pill.style.opacity = clamp01(localT / 0.18).toFixed(4);
+      pill.style.opacity = clamp01(localT / 0.22).toFixed(4);
       const cur = (slot.startSec || 25) + localT;
       document.getElementById('m-prog').style.width = (clamp01(cur / 176) * 100).toFixed(2) + '%';
       document.getElementById('m-t-cur').textContent = fmtMinSec(cur);
@@ -617,18 +617,27 @@ window.renderFrameAtTime = function(t) {{
   }} else if (S.mode === 'shazam') {{
     const revealT = Math.max(1.8, S.revealTimeSec || 4.0);
     const searchT = Math.min(revealT - 0.5, Math.max(1.2, S.searchingStartSec || 3.0));
-    const inListening = t < revealT;
+    const dissolveDur = 0.75;
+    const afterReveal = t - revealT;
     const isSearching = t >= searchT && t < revealT;
-    const afterReveal = Math.max(0, t - revealT);
+    const uScale = Math.max(0.65, Math.min(1.10, S.cardScale || 0.88));
+
+    const orbOutP = t < revealT ? 0 : easeAppleOut(afterReveal / 0.58);
+    const listeningOpacity = t < revealT ? 1 : clamp01(1 - orbOutP);
+    const listeningShrink = 1 - 0.12 * orbOutP;
+
+    const cardInP = t < revealT ? 0 : easeAppleOut(afterReveal / dissolveDur);
+    document.getElementById('bg-wrap').style.opacity = t < revealT ? '0' : clamp01(cardInP).toFixed(4);
+
     const listenEl = document.getElementById('shazam-listen');
     const resEl = document.getElementById('shazam-result-wrap');
-    const listenFade = inListening ? 1 : clamp01(1 - afterReveal / 0.22);
 
-    if (listenFade > 0.01) {{
+    if (listeningOpacity > 0.01) {{
       listenEl.style.display = 'flex';
-      listenEl.style.opacity = listenFade.toFixed(4);
+      listenEl.style.opacity = listeningOpacity.toFixed(4);
+      listenEl.style.zIndex = t >= revealT ? '16' : '12';
       const tap = t < 0.35 ? 1 - 0.08 * Math.sin(clamp01(t / 0.35) * Math.PI) : 1;
-      const orbS = tap * (1 + 0.045 * Math.sin(t * 4.4));
+      const orbS = tap * (1 + 0.045 * Math.sin(t * 4.4)) * listeningShrink;
       document.getElementById('shz-orb').style.transform = `scale(${{orbS.toFixed(4)}})`;
       for (let i = 0; i < 3; i++) {{
         const ph = (t * 0.52 + i / 3) % 1;
@@ -649,12 +658,14 @@ window.renderFrameAtTime = function(t) {{
       listenEl.style.display = 'none';
     }}
 
-    if (!inListening) {{
+    if (t >= revealT) {{
       resEl.style.display = 'flex';
-      const sp = appleSpring(afterReveal, 200, 22);
-      resEl.style.opacity = clamp01(afterReveal / 0.28).toFixed(4);
-      resEl.style.transform = `translate3d(0, ${{((1 - sp) * 42).toFixed(2)}}px, 0) scale(${{(0.95 + 0.05 * sp).toFixed(4)}})`;
-      const cur = (S.audioStartSec || 25) + afterReveal;
+      const cardScaleNorm = 0.93 + 0.07 * cardInP;
+      const finalScale = cardScaleNorm * uScale;
+      const ty = (1 - cardInP) * 26;
+      resEl.style.opacity = clamp01(cardInP).toFixed(4);
+      resEl.style.transform = `translate3d(0, ${{ty.toFixed(2)}}px, 0) scale(${{finalScale.toFixed(4)}})`;
+      const cur = (S.audioStartSec || 25) + Math.max(0, afterReveal);
       document.getElementById('shz-prog').style.width = (clamp01(cur / 178) * 100).toFixed(2) + '%';
       document.getElementById('shz-t-cur').textContent = fmtMinSec(cur);
       document.getElementById('shz-t-rem').textContent = '-' + fmtMinSec(Math.max(0, 178 - cur));
@@ -664,6 +675,8 @@ window.renderFrameAtTime = function(t) {{
     }}
   }} else if (S.mode === 'dnd') {{
     document.getElementById('dnd-stage').style.display = 'flex';
+    const uScale = Math.max(0.65, Math.min(1.10, S.cardScale || 0.88));
+    document.getElementById('dnd-card-wrap').style.transform = `scale(${{uScale.toFixed(4)}})`;
     const cur = (S.audioStartSec || 20) + t;
     document.getElementById('dnd-prog').style.width = (clamp01(cur / 176) * 100).toFixed(2) + '%';
     document.getElementById('dnd-t-cur').textContent = fmtMinSec(cur);
@@ -713,22 +726,23 @@ window.renderFrameAtTime = function(t) {{
     }}
   }}
 
-  // Native Telegram Push Overlay
+  // Compact Dark Frosted-Glass OBHOD PAY Notification Pill
   const tgEl = document.getElementById('tg-push');
+  const tgScale = Math.max(0.75, Math.min(1.10, (TG.scalePct || 92) / 100));
   if (TG.enabled && t >= TG.triggerSec - 0.02 && t <= TG.triggerSec + TG.durationSec + 0.38) {{
     const endT = TG.triggerSec + TG.durationSec;
-    if (t < TG.triggerSec + 0.45) {{
+    if (t < TG.triggerSec + 0.48) {{
       const dt = Math.max(0, t - TG.triggerSec);
-      const sp = appleSpring(dt, 280, 22);
+      const sp = appleSpring(dt, 260, 22);
       tgEl.style.opacity = clamp01(dt / 0.16).toFixed(4);
-      tgEl.style.transform = `translate3d(0, ${{(-140 * (1 - sp)).toFixed(2)}}%, 0)`;
+      tgEl.style.transform = `translate3d(-50%, ${{(-96 * (1 - sp)).toFixed(2)}}px, 0) scale(${{tgScale.toFixed(3)}})`;
     }} else if (t > endT) {{
-      const p = easeAppleOut((t - endT) / 0.35);
+      const p = easeAppleOut((t - endT) / 0.36);
       tgEl.style.opacity = clamp01(1 - p * 1.15).toFixed(4);
-      tgEl.style.transform = `translate3d(0, ${{(-140 * p).toFixed(2)}}%, 0)`;
+      tgEl.style.transform = `translate3d(-50%, ${{(-96 * p).toFixed(2)}}px, 0) scale(${{tgScale.toFixed(3)}})`;
     }} else {{
       tgEl.style.opacity = '1';
-      tgEl.style.transform = 'translate3d(0, 0%, 0)';
+      tgEl.style.transform = `translate3d(-50%, 0px, 0) scale(${{tgScale.toFixed(3)}})`;
     }}
   }} else {{
     tgEl.style.opacity = '0';

@@ -118,6 +118,17 @@ def _extract_direct_page_audio(url: str) -> Optional[Dict[str, str]]:
         return None
 
 
+def upgrade_cover_url(url: str) -> str:
+    if not url:
+        return ""
+    u = url.strip()
+    if "mzstatic.com" in u.lower() or re.search(r"/\d+x\d+bb", u, re.I):
+        u = re.sub(r"/\d+x\d+bb([^/]*)\.", r"/1000x1000bb\1.", u, flags=re.I)
+    if "sndcdn.com" in u.lower():
+        u = re.sub(r"-(?:large|t200x200|t300x300)\.(jpg|jpeg|png|webp)", r"-t500x500.\1", u, flags=re.I)
+    return u
+
+
 def _norm_dedup_key(artist: str, title: str) -> str:
     s = f"{artist} {title}".lower().replace("ё", "е")
     s = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", s)
@@ -167,7 +178,7 @@ def _fetch_catalog_tracks(query: str, limit: int = 50) -> List[SearchTrackItem]:
                         for item in r.json().get("results", []):
                             t_name = str(item.get("trackName") or "").strip()
                             a_name = str(item.get("artistName") or "").strip()
-                            art = str(item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
+                            art = upgrade_cover_url(str(item.get("artworkUrl100") or ""))
                             dur_ms = item.get("trackTimeMillis")
                             dur = round(float(dur_ms) / 1000.0, 1) if dur_ms else None
                             _add(a_name, t_name, dur, art, "itunes")
@@ -256,7 +267,7 @@ def search_tracks(query: str, platform: str = "ytmusic", limit: int = 45) -> Lis
                 if webpage_url and not webpage_url.startswith("http") and entry.get("id"):
                     webpage_url = f"https://www.youtube.com/watch?v={entry['id']}"
                 thumbs = entry.get("thumbnails") or []
-                thumb = entry.get("thumbnail") or (thumbs[-1].get("url") if thumbs else "")
+                thumb = upgrade_cover_url(entry.get("thumbnail") or (thumbs[-1].get("url") if thumbs else ""))
                 _append_unique(
                     SearchTrackItem(
                         id=str(entry.get("id") or _hash_str(webpage_url or raw_title)),
@@ -322,6 +333,13 @@ def download_track(
 
     if audio_path.exists() and meta_path.exists():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        # Automatically upgrade cached low-res covers when a higher-res thumbnail URL is provided
+        cover_path = track_dir / "cover.jpg"
+        if thumbnail_override and (not cover_path.exists() or cover_path.stat().st_size < 25000):
+            hd_thumb = upgrade_cover_url(thumbnail_override)
+            if _download_cover(hd_thumb, cover_path):
+                meta["coverUrl"] = f"/media/cache/{track_id}/cover.jpg"
+                save_track_meta(track_id, meta)
         return track_id, meta, True
 
     info: Dict[str, Any] = {}
@@ -381,7 +399,7 @@ def download_track(
 
     title = (title_override or parsed_title).strip()
     artist = (artist_override or parsed_artist).strip()
-    thumb_url = thumbnail_override or info.get("thumbnail") or ""
+    thumb_url = upgrade_cover_url(thumbnail_override or info.get("thumbnail") or "")
     cover_path = track_dir / "cover.jpg"
     has_cover = _download_cover(thumb_url, cover_path)
 
@@ -410,6 +428,13 @@ def save_uploaded_audio(
 
     if audio_path.exists() and meta_path.exists():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        # Automatically upgrade cached low-res covers when a higher-res thumbnail URL is provided
+        cover_path = track_dir / "cover.jpg"
+        if thumbnail_override and (not cover_path.exists() or cover_path.stat().st_size < 25000):
+            hd_thumb = upgrade_cover_url(thumbnail_override)
+            if _download_cover(hd_thumb, cover_path):
+                meta["coverUrl"] = f"/media/cache/{track_id}/cover.jpg"
+                save_track_meta(track_id, meta)
         return track_id, meta, True
 
     ext = Path(filename or "audio.mp3").suffix.lower() or ".mp3"

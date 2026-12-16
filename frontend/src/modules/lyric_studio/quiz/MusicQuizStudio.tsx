@@ -65,6 +65,7 @@ import {
 } from './quizTypes'
 
 import { TelegramPushConfig } from '../viral/viralTypes'
+import { VideoPreviewFrame } from '../components/VideoPreviewFrame'
 
 interface MusicQuizStudioProps {
   isActive?: boolean
@@ -1500,45 +1501,31 @@ export const MusicQuizStudio: React.FC<MusicQuizStudioProps> = ({
       </div>
 
       {/* RIGHT COLUMN: Live 9:16 Vertical Preview Canvas + Controls + Video Export */}
-      <div className="w-[266px] shrink-0 flex flex-col gap-2 min-h-0">
-        {/* 9:16 Canvas Viewport */}
-        <div className="flex-1 min-h-0 bg-[#09090B] border border-white/[0.09] rounded-xl p-2 flex flex-col items-center justify-center overflow-hidden relative">
-          <div
-            className="relative flex items-center justify-center"
-            style={{
-              height: '100%',
-              maxHeight: '100%',
-              maxWidth: '100%',
-              aspectRatio: '9 / 16',
-              borderRadius: 14,
-              overflow: 'hidden',
-              boxShadow: '0 14px 36px rgba(0,0,0,0.55)',
-              border: '1px solid rgba(255,255,255,0.12)',
-            }}
-          >
-            <canvas
-              ref={previewCanvasRef}
-              width={QUIZ_WIDTH}
-              height={QUIZ_HEIGHT}
-              className="w-full h-full block bg-[#07070A]"
-            />
+      <div className="w-[330px] lg:w-[372px] shrink-0 flex flex-col gap-2 min-h-0">
+        {/* 9:16 Canvas Viewport (Mathematically locked 9:16 via VideoPreviewFrame) */}
+        <VideoPreviewFrame logicalWidth={QUIZ_WIDTH} logicalHeight={QUIZ_HEIGHT} aspectRatio="9:16" testId="quiz-preview-frame">
+          <canvas
+            ref={previewCanvasRef}
+            width={QUIZ_WIDTH}
+            height={QUIZ_HEIGHT}
+            className="w-full h-full block bg-[#07070A]"
+          />
 
-            {exporting && (
-              <div className="absolute inset-x-2 bottom-2 rounded-xl bg-black/80 backdrop-blur-md border border-white/15 px-2.5 py-2 space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-mono-num text-zinc-100">
-                  <span className="truncate">{exportStatus}</span>
-                  <span>{exportProgress}%</span>
-                </div>
-                <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    style={{ width: `${exportProgress}%` }}
-                    className="h-full bg-white rounded-full transition-all duration-150"
-                  />
-                </div>
+          {exporting && (
+            <div className="absolute inset-x-2 bottom-2 rounded-xl bg-black/80 backdrop-blur-md border border-white/15 px-2.5 py-2 space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-mono-num text-zinc-100">
+                <span className="truncate">{exportStatus}</span>
+                <span>{exportProgress}%</span>
               </div>
-            )}
-          </div>
-        </div>
+              <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  style={{ width: `${exportProgress}%` }}
+                  className="h-full bg-white rounded-full transition-all duration-150"
+                />
+              </div>
+            </div>
+          )}
+        </VideoPreviewFrame>
 
         {/* Transport & Scrubber Bar */}
         <div className="rounded-xl bg-[#09090B] border border-white/[0.08] px-2.5 py-2 space-y-1.5 shrink-0">

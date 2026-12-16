@@ -24,6 +24,7 @@ import { ViralModesStudio } from '../../modules/lyric_studio/viral/ViralModesStu
 import { DEFAULT_TELEGRAM_PUSH, TelegramPushConfig, ViralModeId } from '../../modules/lyric_studio/viral/viralTypes'
 import { AICarouselsStudio } from '../../modules/ai_carousels/AICarouselsStudio'
 import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
+import { VideoPreviewFrame } from '../../modules/lyric_studio/components/VideoPreviewFrame'
 import { AspectRatio, LyricWord, Scenario } from '../../modules/lyric_studio/types/scenario'
 import {
   autoAlignLyricsByEnergy,
@@ -428,7 +429,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
     setErrorMsg('')
     try {
       sound.playClick()
-      const job = await api.startRender(scenario, scenario.aspectRatio, 20)
+      const job = await api.startRender(scenario, scenario.aspectRatio, 16)
       setRenderJob(job)
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Не удалось запустить рендер')
@@ -586,7 +587,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
               <span className="text-zinc-600">•</span>
               <span>1080×1350</span>
               <span className="text-zinc-600">•</span>
-              <span>8 PNG</span>
+              <span>PNG</span>
             </span>
           )}
           {topTab === 'lyric-studio' && studioMode === 'quiz' && (
@@ -600,7 +601,7 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
           )}
           {topTab === 'lyric-studio' && isViralMode && (
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] font-mono-num text-[9.5px] text-zinc-400">
-              <span>iOS 9:16</span>
+              <span>9:16 Apple Motion</span>
               <span className="text-zinc-600">•</span>
               <span>1080×1920</span>
               <span className="text-zinc-600">•</span>
@@ -1033,33 +1034,26 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
 
         {/* RIGHT COLUMN: True 9:16 Aspect-Ratio Preview Player + Рендер MP4 button underneath */}
         <div className="w-[330px] lg:w-[372px] shrink-0 flex flex-col gap-2 min-h-0">
-          <div className="flex-1 min-h-0 bg-[#07080B] border border-white/[0.08] rounded-xl p-2 flex items-center justify-center overflow-hidden">
-            <div
-              style={{
-                aspectRatio: isVertical ? '9 / 16' : '16 / 9',
-                height: isVertical ? 'min(100%, 580px)' : 'auto',
-                width: isVertical ? 'auto' : '100%',
-                maxHeight: '100%',
-                maxWidth: '100%',
-                borderRadius: 14,
-                overflow: 'hidden',
-                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12)',
-              }}
-            >
-              <Player
-                ref={playerRef}
-                component={LyricDashboard}
-                inputProps={scenario}
-                durationInFrames={durationInFrames}
-                compositionWidth={isVertical ? 1080 : 1920}
-                compositionHeight={isVertical ? 1920 : 1080}
-                fps={fps}
-                controls
-                loop
-                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-              />
-            </div>
-          </div>
+          <VideoPreviewFrame
+            aspectRatio={isVertical ? '9:16' : '16:9'}
+            logicalWidth={isVertical ? 1080 : 1920}
+            logicalHeight={isVertical ? 1920 : 1080}
+            borderRadius={14}
+            testId="lyric-preview-frame"
+          >
+            <Player
+              ref={playerRef}
+              component={LyricDashboard}
+              inputProps={scenario}
+              durationInFrames={durationInFrames}
+              compositionWidth={isVertical ? 1080 : 1920}
+              compositionHeight={isVertical ? 1920 : 1080}
+              fps={fps}
+              controls
+              loop
+              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+            />
+          </VideoPreviewFrame>
 
           <button
             type="button"

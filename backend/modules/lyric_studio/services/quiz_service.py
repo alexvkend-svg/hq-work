@@ -297,7 +297,7 @@ def _clean_display_title(raw: str, artist: str = "") -> str:
 def _upgrade_itunes_artwork(url: str) -> str:
     if not url:
         return ""
-    return re.sub(r"/\d+x\d+bb\.", "/600x600bb.", url)
+    return re.sub(r"/\d+x\d+bb([^/]*)\.", r"/1000x1000bb\1.", url, flags=re.IGNORECASE)
 
 
 def _http_get_json(url: str, timeout: float = 8.0) -> Optional[Dict[str, Any]]:
@@ -565,7 +565,7 @@ def _pick_best_thumbnail(entry: Dict[str, Any], source: str, vid: str = "") -> s
     if not best:
         best = (entry.get("thumbnail") or "").strip()
     if source == "soundcloud" and best:
-        best = re.sub(r"-large\.(jpg|jpeg|png|webp)", r"-t500x500.\1", best, flags=re.IGNORECASE)
+        best = re.sub(r"-(?:large|t200x200|t300x300)\.(jpg|jpeg|png|webp)", r"-t500x500.\1", best, flags=re.IGNORECASE)
     if source == "youtube" and not best and vid:
         best = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
     return best
@@ -1453,7 +1453,7 @@ def transcode_blob_to_mp4(raw_bytes: bytes, input_ext: str = "webm") -> bytes:
             "-i",
             str(in_file),
             "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "scale=1080:1920:flags=lanczos,setsar=1",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -1461,9 +1461,9 @@ def transcode_blob_to_mp4(raw_bytes: bytes, input_ext: str = "webm") -> bytes:
             "-profile:v",
             "high",
             "-preset",
-            "fast",
+            "slow",
             "-crf",
-            "20",
+            "16",
             "-c:a",
             "aac",
             "-b:a",

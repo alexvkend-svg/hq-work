@@ -6,6 +6,47 @@ import React from 'react'
  * live studio preview and headless 60fps MP4 exports (zero broken icons ever!).
  */
 
+export const ObhodPayAvatar: React.FC<{
+  size?: number
+  customUrl?: string
+  className?: string
+}> = ({ size = 36, customUrl, className = '' }) => {
+  const defaultSrc = 'http://127.0.0.1:8765/ios-assets/icons/obhodpay-avatar.png'
+  const src = customUrl || defaultSrc
+  return (
+    <div
+      className={className}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: '50%',
+        overflow: 'hidden',
+        background: '#09090B',
+        border: '1px solid rgba(255, 255, 255, 0.16)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+    >
+      <img
+        src={src}
+        alt="OBHOD PAY"
+        draggable={false}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+        onError={(e) => {
+          const el = e.currentTarget
+          if (el.src !== defaultSrc) {
+            el.src = defaultSrc
+          } else {
+            el.style.display = 'none'
+          }
+        }}
+      />
+    </div>
+  )
+}
+
 export const TelegramAppIcon: React.FC<{ size?: number; className?: string }> = ({
   size = 38,
   className = '',

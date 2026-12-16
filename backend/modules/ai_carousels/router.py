@@ -38,6 +38,8 @@ LATEST_STATE_PATH = DATA_DIR / "ai_carousels_latest.json"
 class CarouselSettingsRequest(BaseModel):
     brain_mode: Optional[str] = None  # gemini | local | fast
     theme_mode: Optional[str] = None  # auto | lime | orange
+    period_mode: Optional[str] = None  # week | month | topic
+    slide_count: Optional[int] = None  # 5 | 6 | 8 | 10
     tg_tag: Optional[str] = None
     autopilot_enabled: Optional[bool] = None
     autopilot_interval_hours: Optional[int] = None  # 4 | 6 | 8
@@ -46,6 +48,8 @@ class CarouselSettingsRequest(BaseModel):
 
 class CarouselGenerateRequest(BaseModel):
     mode: str = "news"  # news | custom
+    period_mode: str = "week"  # week | month | topic
+    slide_count: int = 8  # 5 | 6 | 8 | 10
     engine: Optional[str] = None  # gemini | local | fast
     theme_mode: Optional[str] = None  # auto | lime | orange
     tg_tag: Optional[str] = None
@@ -171,6 +175,8 @@ class CarouselsService:
             "settings": {
                 "brain_mode": settings.get("brain_mode", "gemini"),
                 "theme_mode": settings.get("theme_mode", "auto"),
+                "period_mode": settings.get("period_mode", "week"),
+                "slide_count": int(settings.get("slide_count", "8") or 8),
                 "tg_tag": settings.get("tg_tag", "@obhodpay"),
                 "autopilot_enabled": settings.get("autopilot_enabled", "0") == "1",
                 "autopilot_interval_hours": int(settings.get("autopilot_interval_hours", "6") or 6),
@@ -217,8 +223,10 @@ class CarouselsService:
         except asyncio.CancelledError:
             self.autopilot_next_run = 0.0
 
-    async def fetch_news(self, limit: int = 10, ignore_seen: bool = False) -> List[Dict[str, Any]]:
-        items = await fetch_fresh_news(limit=limit, ignore_seen=ignore_seen)
+    async def fetch_news(
+        self, limit: int = 10, ignore_seen: bool = False, period_mode: str = "week"
+    ) -> List[Dict[str, Any]]:
+        items = await fetch_fresh_news(limit=limit, ignore_seen=ignore_seen, period_mode=period_mode)
         self.cached_news = items
         return items
 
@@ -226,34 +234,51 @@ class CarouselsService:
         init_db()
         async with self._gen_lock:
             self.generating = True
-            self.status_message = "Парсинг свежих AI-новостей и генерация сценария..."
+            self.status_message = "Парсинг AI-новостей, перевод и генерация сценария..."
             await self._broadcast_state()
             try:
                 settings = get_settings()
                 engine_choice = (req.engine or settings.get("brain_mode") or "gemini").strip().lower()
                 if engine_choice not in ("gemini", "local", "fast"):
-                    engine_choice = "fast"
+                    engine_choice = "gemini"
                 theme_mode = (req.theme_mode or settings.get("theme_mode") or "auto").strip().lower()
+                period_mode = (req.period_mode or settings.get("period_mode") or "week").strip().lower()
+                if period_mode not in ("week", "month", "topic"):
+                    period_mode = "week"
+                if req.mode == "custom" or period_mode == "topic":
+                    is_topic = True
+                    period_mode = "topic"
+                else:
+                    is_topic = False
+                slide_count = req.slide_count if req.slide_count in (5, 6, 8, 10) else int(settings.get("slide_count", "8") or 8)
+                if slide_count not in (5, 6, 8, 10):
+                    slide_count = 8
+
                 tg_tag = (req.tg_tag or settings.get("tg_tag") or "@obhodpay").strip()
                 if not tg_tag.startswith("@"):
                     tg_tag = f"@{tg_tag}"
 
-                # Persist chosen preferences so brain.py picks them up
                 set_setting("brain_mode", engine_choice)
                 set_setting("theme_mode", theme_mode)
+                set_setting("period_mode", period_mode)
+                set_setting("slide_count", str(slide_count))
                 set_setting("tg_tag", tg_tag)
 
                 fast_mode = engine_choice == "fast"
                 used_items: List[Dict[str, Any]] = []
 
-                if req.mode == "custom":
+                if is_topic:
                     raw_text = (req.custom_text or "").strip()
-                    if len(raw_text) < 10:
-                        raise HTTPException(status_code=400, detail="Введите текст новости (минимум 10 символов)")
-                    self.status_message = f"Генерация сценария ({engine_choice}) из вашего текста..."
+                    if len(raw_text) < 5:
+                        raise HTTPException(status_code=400, detail="Введите тему или запрос (минимум 5 символов)")
+                    self.status_message = f"AI-генерация карусели ({slide_count} слайдов) по вашей теме..."
                     await self._broadcast_state()
-                    payload, engine_used = await build_custom_carousel_script(raw_text, fast_mode=fast_mode)
-                    mode_tag = "custom_text"
+                    payload, engine_used = await build_custom_carousel_script(
+                        raw_text,
+                        fast_mode=fast_mode,
+                        slide_count=slide_count,
+                    )
+                    mode_tag = "custom_topic"
                 else:
                     priority_item = None
                     if req.priority_link and self.cached_news:
@@ -261,16 +286,18 @@ class CarouselsService:
                             (x for x in self.cached_news if x.get("link") == req.priority_link),
                             None,
                         )
-                    self.status_message = f"Сбор RSS + генерация сценария ({engine_choice})..."
+                    self.status_message = f"Сбор {'за месяц' if period_mode == 'month' else 'за неделю'} + виральный сценарий ({slide_count} сл.)..."
                     await self._broadcast_state()
                     payload, used_items, engine_used = await build_news_carousel_script(
                         ignore_seen=req.ignore_seen,
                         priority_item=priority_item,
                         fast_mode=fast_mode,
+                        period_mode=period_mode,
+                        slide_count=slide_count,
                     )
-                    mode_tag = "news_auto"
+                    mode_tag = f"news_{period_mode}"
 
-                self.status_message = "HTML/CSS рендер 8 слайдов 1080×1350 PNG..."
+                self.status_message = f"HTML/CSS рендер {slide_count} слайдов 1080×1350 PNG..."
                 await self._broadcast_state()
 
                 run_id = f"run_{int(time.time())}_{uuid.uuid4().hex[:6]}"
@@ -311,13 +338,15 @@ class CarouselsService:
                     "cover_subtitle": str(payload.get("cover_subtitle") or ""),
                     "payload": payload,
                     "engine": engine_used,
+                    "period_mode": period_mode,
+                    "slide_count": slide_count,
                     "theme_mode": theme_mode,
                     "tg_tag": tg_tag,
                     "generated_at": time.time(),
                     "stats": get_db_stats(),
                 }
                 self._save_latest(result_data)
-                self.status_message = f"Готово: 8 слайдов ({engine_used})"
+                self.status_message = f"Готово: {len(slide_urls)} слайдов ({engine_used})"
                 return result_data
             finally:
                 self.generating = False
@@ -395,6 +424,10 @@ async def update_carousels_settings(req: CarouselSettingsRequest) -> Dict[str, A
         set_setting("brain_mode", req.brain_mode)
     if req.theme_mode in ("auto", "lime", "orange"):
         set_setting("theme_mode", req.theme_mode)
+    if req.period_mode in ("week", "month", "topic"):
+        set_setting("period_mode", req.period_mode)
+    if req.slide_count in (5, 6, 8, 10):
+        set_setting("slide_count", str(req.slide_count))
     if req.tg_tag is not None:
         tag = req.tg_tag.strip() or "@obhodpay"
         if not tag.startswith("@"):
@@ -412,8 +445,8 @@ async def update_carousels_settings(req: CarouselSettingsRequest) -> Dict[str, A
 
 
 @router.get("/news")
-async def get_fresh_ai_news(limit: int = 10, ignore_seen: bool = False) -> Dict[str, Any]:
-    items = await carousels_service.fetch_news(limit=limit, ignore_seen=ignore_seen)
+async def get_fresh_ai_news(limit: int = 10, ignore_seen: bool = False, period_mode: str = "week") -> Dict[str, Any]:
+    items = await carousels_service.fetch_news(limit=limit, ignore_seen=ignore_seen, period_mode=period_mode)
     return {"ok": True, "items": items, "stats": get_db_stats()}
 
 
