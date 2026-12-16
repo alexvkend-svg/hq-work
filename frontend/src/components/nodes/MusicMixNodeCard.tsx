@@ -76,10 +76,9 @@ interface MixTiming {
   effectiveDurB: number
   mixOrigin: number
   totalTimelineSec: number
-  hasOverlap: boolean
-  aFirst: boolean
-  overlapStart: number
-  overlapEnd: number
+  hasTransition: boolean
+  mixStart: number
+  mixEnd: number
   transSec: number
   swapSec: number
   midSec: number
@@ -151,6 +150,7 @@ function computeMixTiming(
   settings: MixSettings,
   posA: number,
   posB: number,
+  mixPos: number,
 ): MixTiming {
   const refBpm = trackA?.bpm || trackB?.bpm || 124
   const rateB =
@@ -170,16 +170,13 @@ function computeMixTiming(
   const mixTotalEnd = hasA && hasB ? Math.max(endA, endB) : hasA ? endA : hasB ? endB : 24
   const totalTimelineSec = Math.max(1, mixTotalEnd - mixOrigin)
 
-  const overlapStart = hasA && hasB ? Math.max(startA, startB) : 0
-  const overlapEnd = hasA && hasB ? Math.min(endA, endB) : 0
-  const overlapLen = Math.max(0, overlapEnd - overlapStart)
-  const hasOverlap = hasA && hasB && overlapLen > 0.25
-
-  const targetTrans = (settings.bars * 4 * 60) / Math.max(70, refBpm)
-  const transSec = hasOverlap ? Math.min(targetTrans, overlapLen) : 0
-  const aFirst = startA <= startB
-  const swapSec = overlapStart + transSec * 0.72
-  const midSec = overlapStart + transSec * 0.5
+  // Transition window is completely independent from track positions & never flips upside-down
+  const hasTransition = hasA && hasB
+  const transSec = (settings.bars * 4 * 60) / Math.max(70, refBpm)
+  const mixStart = mixPos
+  const mixEnd = mixPos + transSec
+  const swapSec = mixStart + transSec * 0.72
+  const midSec = mixStart + transSec * 0.5
 
   return {
     refBpm,
@@ -189,10 +186,9 @@ function computeMixTiming(
     effectiveDurB,
     mixOrigin,
     totalTimelineSec,
-    hasOverlap,
-    aFirst,
-    overlapStart,
-    overlapEnd,
+    hasTransition,
+    mixStart,
+    mixEnd,
     transSec,
     swapSec,
     midSec,
@@ -246,13 +242,14 @@ function scheduleMixGraph(
   settings: MixSettings,
   posA: number,
   posB: number,
+  mixPos: number,
   startAtRelSec: number,
   t0: number,
 ): { totalTimelineSec: number; mixOrigin: number; stopSources: () => void } {
   const durA = bufA?.duration || 0
   const durB = bufB?.duration || 0
-  const timing = computeMixTiming(durA, durB, trackA, trackB, settings, posA, posB)
-  const { mixOrigin, totalTimelineSec, rateB, hasOverlap, aFirst, overlapStart, transSec, refBpm } = timing
+  const timing = computeMixTiming(durA, durB, trackA, trackB, settings, posA, posB, mixPos)
+  const { mixOrigin, totalTimelineSec, rateB, hasTransition, mixStart, transSec, refBpm } = timing
 
   const relStart = clamp(startAtRelSec, 0, Math.max(0, totalTimelineSec - 0.1))
   const worldPlayAt = mixOrigin + relStart
@@ -289,14 +286,14 @@ function scheduleMixGraph(
     fx.connect(gain)
     gain.connect(dest)
 
-    if (role !== 'solo' && hasOverlap && transSec > 0.1) {
-      const trS = t0 + (overlapStart - worldPlayAt)
+    if (role !== 'solo' && hasTransition && transSec > 0.1) {
+      const trS = t0 + (mixStart - worldPlayAt)
       const trE = trS + transSec
       const clampedS = Math.max(t0, trS)
       const clampedE = Math.max(clampedS + 0.05, trE)
 
       if (role === 'outgoing') {
-        if (worldPlayAt >= overlapStart + transSec) {
+        if (worldPlayAt >= mixStart + transSec) {
           gain.gain.setValueAtTime(0, t0)
         } else {
           if (settings.volume === 'overlap') {
@@ -319,7 +316,7 @@ function scheduleMixGraph(
               gain.gain.setValueAtTime(0.0, t0)
             }
           } else {
-            const frac = worldPlayAt > overlapStart ? clamp((worldPlayAt - overlapStart) / transSec, 0, 1) : 0
+            const frac = worldPlayAt > mixStart ? clamp((worldPlayAt - mixStart) / transSec, 0, 1) : 0
             gain.gain.setValueAtTime(Math.cos(frac * Math.PI * 0.5), t0)
             if (trS > t0) gain.gain.setValueAtTime(1.0, trS)
             gain.gain.linearRampToValueAtTime(0.0, clampedE)
@@ -360,8 +357,9 @@ function scheduleMixGraph(
             const fb = ctx.createGain()
             fb.gain.value = 0.36
             const wet = ctx.createGain()
+            wet.gain.setValueAtTime(0.0, t0)
             wet.gain.setValueAtTime(0.0, clampedS)
-            wet.gain.linearRampToValueAtTime(0.45, trS + transSec * 0.6)
+            wet.gain.linearRampToValueAtTime(0.45, Math.max(clampedS + 0.05, trS + transSec * 0.6))
             wet.gain.linearRampToValueAtTime(0.0, clampedE)
             fx.connect(delay)
             delay.connect(fb)
@@ -371,63 +369,68 @@ function scheduleMixGraph(
           }
         }
       } else {
-        // Incoming
-        if (worldPlayAt >= overlapStart + transSec) {
+        // Incoming (Bottom Track B)
+        if (worldPlayAt >= mixStart + transSec) {
           gain.gain.setValueAtTime(1.0, t0)
           eq.gain.setValueAtTime(0, t0)
           fx.frequency.setValueAtTime(18500, t0)
         } else {
           if (settings.volume === 'overlap') {
             const riseEnd = trS + transSec * 0.35
-            if (clampedS < riseEnd) {
+            if (t0 < riseEnd) {
+              gain.gain.setValueAtTime(0.0, t0)
               gain.gain.setValueAtTime(0.0, clampedS)
               gain.gain.linearRampToValueAtTime(1.0, Math.max(clampedS + 0.04, riseEnd))
             } else {
-              gain.gain.setValueAtTime(1.0, clampedS)
+              gain.gain.setValueAtTime(1.0, t0)
             }
           } else if (settings.volume === 'cut') {
             const mid = trS + transSec * 0.5
-            if (clampedS < mid) {
-              gain.gain.setValueAtTime(0.0, clampedS)
-              gain.gain.setValueAtTime(0.0, Math.max(clampedS, mid - 0.03))
-              gain.gain.linearRampToValueAtTime(1.0, Math.max(clampedS + 0.02, mid + 0.03))
+            if (t0 < mid) {
+              gain.gain.setValueAtTime(0.0, t0)
+              gain.gain.setValueAtTime(0.0, Math.max(t0, mid - 0.03))
+              gain.gain.linearRampToValueAtTime(1.0, Math.max(t0 + 0.02, mid + 0.03))
             } else {
-              gain.gain.setValueAtTime(1.0, clampedS)
+              gain.gain.setValueAtTime(1.0, t0)
             }
           } else {
-            const frac = worldPlayAt > overlapStart ? clamp((worldPlayAt - overlapStart) / transSec, 0, 1) : 0
+            const frac = worldPlayAt > mixStart ? clamp((worldPlayAt - mixStart) / transSec, 0, 1) : 0
+            gain.gain.setValueAtTime(Math.sin(frac * Math.PI * 0.5), t0)
             gain.gain.setValueAtTime(Math.sin(frac * Math.PI * 0.5), clampedS)
             gain.gain.linearRampToValueAtTime(1.0, clampedE)
           }
 
           if (settings.eq === 'end-bass-swap') {
             const swap = trS + transSec * 0.72
-            if (clampedS < swap) {
-              eq.gain.setValueAtTime(-24, clampedS)
-              eq.gain.setValueAtTime(-24, Math.max(clampedS, swap))
+            if (t0 < swap) {
+              eq.gain.setValueAtTime(-24, t0)
+              eq.gain.setValueAtTime(-24, Math.max(t0, swap))
               eq.gain.linearRampToValueAtTime(0, Math.min(clampedE, swap + transSec * 0.14))
             } else {
-              eq.gain.setValueAtTime(0, clampedS)
+              eq.gain.setValueAtTime(0, t0)
             }
           } else if (settings.eq === 'mid-swap') {
             const mid = trS + transSec * 0.5
-            if (clampedS < mid) {
-              eq.gain.setValueAtTime(-24, clampedS)
-              eq.gain.setValueAtTime(-24, Math.max(clampedS, mid - 0.1))
+            if (t0 < mid) {
+              eq.gain.setValueAtTime(-24, t0)
+              eq.gain.setValueAtTime(-24, Math.max(t0, mid - 0.1))
               eq.gain.linearRampToValueAtTime(0, mid + 0.14)
             } else {
-              eq.gain.setValueAtTime(0, clampedS)
+              eq.gain.setValueAtTime(0, t0)
             }
           } else if (settings.eq === 'smooth-eq') {
+            eq.gain.setValueAtTime(-20, t0)
             eq.gain.setValueAtTime(-20, clampedS)
             eq.gain.linearRampToValueAtTime(0, clampedE)
           }
 
           if (settings.effect === 'low-pass') {
+            fx.frequency.setValueAtTime(650, t0)
             fx.frequency.setValueAtTime(650, clampedS)
             fx.frequency.exponentialRampToValueAtTime(18500, clampedE)
           } else if (settings.effect === 'high-pass') {
             fx.type = 'highpass'
+            fx.frequency.setValueAtTime(420, t0)
             fx.frequency.setValueAtTime(420, clampedS)
             fx.frequency.exponentialRampToValueAtTime(24, clampedE)
           }
@@ -442,10 +445,10 @@ function scheduleMixGraph(
   }
 
   if (bufA) {
-    buildDeck(bufA, posA, 1.0, hasOverlap ? (aFirst ? 'outgoing' : 'incoming') : 'solo')
+    buildDeck(bufA, posA, 1.0, hasTransition ? 'outgoing' : 'solo')
   }
   if (bufB) {
-    buildDeck(bufB, posB, rateB, hasOverlap ? (aFirst ? 'incoming' : 'outgoing') : 'solo')
+    buildDeck(bufB, posB, rateB, hasTransition ? 'incoming' : 'solo')
   }
 
   return {
@@ -485,6 +488,8 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
   const [loadingB, setLoadingB] = useState(false)
   const [trackB, setTrackB] = useState<MixPreparedTrack | null>(null)
   const [posB, setPosB] = useState(0)
+  const [mixPos, setMixPos] = useState(0)
+  const [draggingMix, setDraggingMix] = useState(false)
   const [errorB, setErrorB] = useState('')
 
   // Free pan & zoom viewport in seconds
@@ -577,8 +582,8 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
   const timing = useMemo(() => {
     const durA = bufARef.current?.duration || trackA?.durationSec || 0
     const durB = bufBRef.current?.duration || trackB?.durationSec || 0
-    return computeMixTiming(durA, durB, trackA, trackB, settings, posA, posB)
-  }, [trackA, trackB, settings, posA, posB])
+    return computeMixTiming(durA, durB, trackA, trackB, settings, posA, posB, mixPos)
+  }, [trackA, trackB, settings, posA, posB, mixPos])
 
   const decodeAudioForDeck = async (audioUrl: string): Promise<AudioBuffer> => {
     const ctx = getAudioContext()
@@ -588,17 +593,9 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
     return await ctx.decodeAudioData(arr)
   }
 
-  const focusOverlap = (tA: MixPreparedTrack | null, tB: MixPreparedTrack | null, pA: number, pB: number, span: number) => {
-    const dA = bufARef.current?.duration || tA?.durationSec || 0
-    const dB = bufBRef.current?.duration || tB?.durationSec || 0
+  const focusOverlap = (tA: MixPreparedTrack | null, tB: MixPreparedTrack | null, pA: number, pB: number, mPos: number, span: number) => {
     if (tA && tB) {
-      const ovStart = Math.max(pA, pB)
-      const ovEnd = Math.min(pA + dA, pB + dB)
-      if (ovEnd > ovStart) {
-        setViewStartSec(ovStart - span * 0.35)
-        return
-      }
-      setViewStartSec(Math.min(pA, pB) - 2)
+      setViewStartSec(mPos - span * 0.32)
       return
     }
     if (tA) {
@@ -648,8 +645,10 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       setTrackA(prepared)
       setResultsA([])
       const nextPosA = trackB ? posB - Math.max(6, decoded.duration * 0.55) : 0
+      const nextMix = trackB ? Math.max(nextPosA, posB) : mixPos
       setPosA(nextPosA)
-      focusOverlap(prepared, trackB, nextPosA, posB, defaultSpan)
+      if (trackB && !trackA) setMixPos(nextMix)
+      focusOverlap(prepared, trackB, nextPosA, posB, trackB && !trackA ? nextMix : mixPos, defaultSpan)
     } else {
       bufBRef.current = decoded
       setTrackB(prepared)
@@ -659,8 +658,10 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       const nextPosB = trackA
         ? posA + Math.max(4, dA - Math.min(dA * 0.5, targetTrans + 4))
         : 0
+      const nextMix = trackA ? Math.max(posA, nextPosB) : mixPos
       setPosB(nextPosB)
-      focusOverlap(trackA, prepared, posA, nextPosB, defaultSpan)
+      if (trackA && !trackB) setMixPos(nextMix)
+      focusOverlap(trackA, prepared, posA, nextPosB, trackA && !trackB ? nextMix : mixPos, defaultSpan)
     }
   }
 
@@ -789,7 +790,12 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
     setPosB(nextPosB)
   }
 
-  const playMix = (startRatio = playRatio, overridePosA = posA, overridePosB = posB) => {
+  const playMix = (
+    startRatio = playRatio,
+    overridePosA = posA,
+    overridePosB = posB,
+    overrideMixPos = mixPos,
+  ) => {
     const bufA = bufARef.current
     const bufB = bufBRef.current
     if (!bufA && !bufB) return
@@ -815,6 +821,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       settings,
       overridePosA,
       overridePosB,
+      overrideMixPos,
       0,
       ctx.currentTime + 1000,
     )
@@ -833,6 +840,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       settings,
       overridePosA,
       overridePosB,
+      overrideMixPos,
       startRelSec,
       t0,
     )
@@ -957,8 +965,49 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
           playMix(targetRel)
         }
       } else if (playing && mode === 'horizontal') {
-        if (deck === 'A') playMix(playRatio, latestPos, posB)
-        else playMix(playRatio, posA, latestPos)
+        if (deck === 'A') playMix(playRatio, latestPos, posB, mixPos)
+        else playMix(playRatio, posA, latestPos, mixPos)
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
+  // Independent horizontal drag for the Equalizer / Volume / Effects transition zone
+  const startMixDrag = (downEv: React.PointerEvent<HTMLElement>, onQuickClick?: () => void) => {
+    downEv.stopPropagation()
+    const stageEl = stageRef.current
+    if (!stageEl) return
+
+    const rect = stageEl.getBoundingClientRect()
+    const startX = downEv.clientX
+    const startMix = mixPos
+    const secPerPx = viewSpanSec / Math.max(120, rect.width)
+
+    let moved = false
+    let latestMix = startMix
+    setDraggingMix(true)
+
+    const onMove = (mv: PointerEvent) => {
+      const dx = mv.clientX - startX
+      if (Math.abs(dx) >= 4) moved = true
+      if (moved) {
+        latestMix = startMix + dx * secPerPx
+        setMixPos(latestMix)
+      }
+    }
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      setDraggingMix(false)
+      if (!moved) {
+        onQuickClick?.()
+      } else if (playing) {
+        playMix(playRatio, posA, posB, latestMix)
       }
     }
 
@@ -987,6 +1036,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
         settings,
         posA,
         posB,
+        mixPos,
         0,
         liveCtx.currentTime + 1000,
       )
@@ -999,7 +1049,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       comp.ratio.value = 3
       comp.connect(offline.destination)
 
-      scheduleMixGraph(offline, comp, bufA, bufB, trackA, trackB, settings, posA, posB, 0, 0)
+      scheduleMixGraph(offline, comp, bufA, bufB, trackA, trackB, settings, posA, posB, mixPos, 0, 0)
       const rendered = await offline.startRendering()
       const blob = encodeWavFromAudioBuffer(rendered)
       const url = URL.createObjectURL(blob)
@@ -1026,23 +1076,23 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
     }))
   }
 
-  // Screen coordinates (0..100%) of the live overlap transition inside [viewStartSec .. viewStartSec + viewSpanSec]
+  // Screen coordinates (0..100%) of the independent transition / EQ zone inside [viewStartSec .. viewStartSec + viewSpanSec]
   const screenOverlap = useMemo(() => {
-    const xStart = ((timing.overlapStart - viewStartSec) / viewSpanSec) * 100
-    const xEnd = ((timing.overlapStart + timing.transSec - viewStartSec) / viewSpanSec) * 100
+    const xStart = ((timing.mixStart - viewStartSec) / viewSpanSec) * 100
+    const xEnd = ((timing.mixStart + timing.transSec - viewStartSec) / viewSpanSec) * 100
     const xMid = (xStart + xEnd) * 0.5
     const xSwap = xStart + (xEnd - xStart) * 0.72
     return { xStart, xEnd, xMid, xSwap, w: Math.max(1, xEnd - xStart) }
-  }, [timing.overlapStart, timing.transSec, viewStartSec, viewSpanSec])
+  }, [timing.mixStart, timing.transSec, viewStartSec, viewSpanSec])
 
-  // Dynamic Spotify-style SVG curves matching whichever track is outgoing (first) -> incoming (second)
+  // Independent Spotify-style SVG automation curves: Top (outgoing Track A) -> Bottom (incoming Track B)
   const curvePaths = useMemo(() => {
-    if (!timing.hasOverlap) return { volA: '', volB: '', eqA: '', eqB: '', fxCurve: '' }
+    if (!timing.hasTransition) return { volA: '', volB: '', eqA: '', eqB: '', fxCurve: '' }
     const { xStart: x0, xEnd: x1, xMid, xSwap, w } = screenOverlap
-    const yOutTop = timing.aFirst ? 10 : 88
-    const yOutEnd = timing.aFirst ? 45 : 54
-    const yInStart = timing.aFirst ? 92 : 10
-    const yInTop = timing.aFirst ? 54 : 45
+    const yOutTop = 10
+    const yOutEnd = 45
+    const yInStart = 92
+    const yInTop = 54
 
     let volA = `M ${x0 - 40} ${yOutTop} L ${xSwap} ${yOutTop} C ${xSwap + w * 0.14} ${yOutTop}, ${x1 - w * 0.12} ${yOutEnd}, ${x1} ${yOutEnd} L ${x1 + 40} ${yOutEnd}`
     let volB = `M ${x0 - 40} ${yInStart} L ${x0} ${yInStart} C ${x0 + w * 0.14} ${yInStart}, ${x0 + w * 0.28} ${yInTop}, ${x0 + w * 0.4} ${yInTop} L ${x1 + 40} ${yInTop}`
@@ -1054,10 +1104,10 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       volB = `M ${x0 - 40} ${yInStart} L ${xMid - 0.8} ${yInStart} L ${xMid + 0.8} ${yInTop} L ${x1 + 40} ${yInTop}`
     }
 
-    const eqYOut0 = timing.aFirst ? 15 : 85
-    const eqYOut1 = timing.aFirst ? 41 : 59
-    const eqYIn0 = timing.aFirst ? 87 : 15
-    const eqYIn1 = timing.aFirst ? 59 : 41
+    const eqYOut0 = 15
+    const eqYOut1 = 41
+    const eqYIn0 = 87
+    const eqYIn1 = 59
 
     let eqA = `M ${x0 - 40} ${eqYOut0} L ${xSwap - 1} ${eqYOut0} C ${xSwap + 2} ${eqYOut0}, ${xSwap + 3} ${eqYOut1}, ${xSwap + 8} ${eqYOut1} L ${x1 + 40} ${eqYOut1}`
     let eqB = `M ${x0 - 40} ${eqYIn0} L ${xSwap - 1} ${eqYIn0} C ${xSwap + 2} ${eqYIn0}, ${xSwap + 3} ${eqYIn1}, ${xSwap + 8} ${eqYIn1} L ${x1 + 40} ${eqYIn1}`
@@ -1082,7 +1132,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
     }
 
     return { volA, volB, eqA, eqB, fxCurve }
-  }, [timing.hasOverlap, timing.aFirst, screenOverlap, settings.volume, settings.eq, settings.effect])
+  }, [timing.hasTransition, screenOverlap, settings.volume, settings.eq, settings.effect])
 
   const BAR_COUNT = 96
   const sampleLaneBars = (
@@ -1108,8 +1158,8 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       const val = src[peakIdx] ?? 0.25
 
       let env = 1
-      if (timing.hasOverlap && timing.transSec > 0.1) {
-        const relTrans = (worldSec - timing.overlapStart) / timing.transSec
+      if (timing.hasTransition && timing.transSec > 0.1) {
+        const relTrans = (worldSec - timing.mixStart) / timing.transSec
         if (isOutgoing) {
           if (relTrans >= 1) env = 0.2
           else if (relTrans > 0) {
@@ -1132,14 +1182,14 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
   }
 
   const laneBarsA = useMemo(
-    () => sampleLaneBars(trackA, posA, timing.durA, timing.aFirst),
+    () => sampleLaneBars(trackA, posA, timing.durA, true),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [trackA, posA, timing.durA, timing.aFirst, timing.hasOverlap, timing.overlapStart, timing.transSec, viewStartSec, viewSpanSec, settings.volume],
+    [trackA, posA, timing.durA, timing.hasTransition, timing.mixStart, timing.transSec, viewStartSec, viewSpanSec, settings.volume],
   )
   const laneBarsB = useMemo(
-    () => sampleLaneBars(trackB, posB, timing.effectiveDurB, !timing.aFirst),
+    () => sampleLaneBars(trackB, posB, timing.effectiveDurB, false),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [trackB, posB, timing.effectiveDurB, timing.aFirst, timing.hasOverlap, timing.overlapStart, timing.transSec, viewStartSec, viewSpanSec, settings.volume],
+    [trackB, posB, timing.effectiveDurB, timing.hasTransition, timing.mixStart, timing.transSec, viewStartSec, viewSpanSec, settings.volume],
   )
 
   const playheadPct = useMemo(() => {
@@ -1356,7 +1406,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => focusOverlap(trackA, trackB, posA, posB, viewSpanSec)}
+              onClick={() => focusOverlap(trackA, trackB, posA, posB, mixPos, viewSpanSec)}
               title="Центрировать на зоне сведения"
               className="px-1.5 py-0.5 rounded bg-[#09090B] hover:bg-[#18181B] border border-white/10 text-zinc-400 hover:text-zinc-100 inline-flex items-center gap-1"
             >
@@ -1374,7 +1424,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
           </div>
 
           <span className="hidden sm:inline text-zinc-600">
-            Тяни влево/вправо свободно • Зажми и тяни вверх/вниз чтобы поменять местами
+            Дорожки и зона EQ двигаются независимо • Зажми и тяни вверх/вниз для смены мест
           </span>
 
           <div className="flex items-center gap-1">
@@ -1418,15 +1468,31 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
             ))}
           </div>
 
-          {/* Overlap Transition Band */}
-          {timing.hasOverlap && (
+          {/* Independent Transition / EQ Window (never moves with Track A or Track B) */}
+          {timing.hasTransition && (
             <div
-              className="absolute top-0 bottom-0 bg-white/[0.028] border-x border-white/[0.08] pointer-events-none"
+              className={`absolute top-0 bottom-0 pointer-events-none border-x transition-colors ${
+                draggingMix
+                  ? 'bg-sky-500/[0.06] border-sky-400/50'
+                  : 'bg-white/[0.028] border-white/[0.09]'
+              }`}
               style={{
-                left: `${clamp(screenOverlap.xStart, -10, 110)}%`,
-                width: `${clamp(screenOverlap.xEnd, 0, 110) - clamp(screenOverlap.xStart, -10, 100)}%`,
+                left: `${screenOverlap.xStart}%`,
+                width: `${Math.max(1, screenOverlap.xEnd - screenOverlap.xStart)}%`,
               }}
-            />
+            >
+              {/* Draggable top EQ/Mix handle so user can drag equalizer zone independently */}
+              <div
+                onPointerDown={(e) => startMixDrag(e)}
+                title="Перетащить зону эквалайзера и сведения (Volume / EQ / FX) независимо от дорожек"
+                className="pointer-events-auto absolute top-1 left-1/2 -translate-x-1/2 z-[14] px-2 py-0.5 rounded-full bg-[#18181B]/95 hover:bg-zinc-800 border border-white/20 text-[8.5px] font-mono-num text-zinc-300 hover:text-white inline-flex items-center gap-1 cursor-ew-resize shadow-md whitespace-nowrap"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-400" />
+                <span>EQ</span>
+              </div>
+            </div>
           )}
 
           {/* Dynamic Automation Curves SVG overlay */}
@@ -1577,16 +1643,19 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
           </div>
         </div>
 
-        {/* Centered Bars Selector Pill */}
+        {/* Centered Bars Selector & Draggable EQ Position Pill */}
         <div className="relative flex justify-center -mt-3 z-20">
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              sound.playClick()
-              setOpenMenu((m) => (m === 'bars' ? null : 'bars'))
+            onPointerDown={(e) => {
+              startMixDrag(e, () => {
+                sound.playClick()
+                setOpenMenu((m) => (m === 'bars' ? null : 'bars'))
+              })
             }}
-            className="px-3 py-0.5 rounded-full bg-[#18181B] hover:bg-zinc-800 border border-white/15 font-mono-num text-[10.5px] text-zinc-100 inline-flex items-center gap-1 shadow-lg"
+            onClick={(e) => e.stopPropagation()}
+            title="Клик — выбрать длину (bars) • Потяни влево/вправо — сдвинуть эквалайзер"
+            className="px-3 py-0.5 rounded-full bg-[#18181B] hover:bg-zinc-800 border border-white/15 font-mono-num text-[10.5px] text-zinc-100 inline-flex items-center gap-1 shadow-lg cursor-ew-resize"
           >
             <span>{settings.bars} bars</span>
             <ChevronDown className="w-3 h-3 opacity-70" />
