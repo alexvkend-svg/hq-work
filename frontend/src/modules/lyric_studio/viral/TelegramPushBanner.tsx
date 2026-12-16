@@ -25,7 +25,18 @@ interface NativeTelegramPushBannerProps {
  * Compact dark frosted-glass notification pill with circular OBHOD PAY black avatar.
  * Centered near top (max-width 84%, border-radius 28px), pure deterministic function of `timeSec`.
  */
-export const NativeTelegramPushBanner: React.FC<NativeTelegramPushBannerProps> = ({
+export const NativeTelegramPushBanner: React.FC<NativeTelegramPushBannerProps> = () => {
+  // Disabled: do not render overlay push notifications inside videos
+  return null
+}
+
+interface NativeTelegramPushBannerDisabledUnusedProps {
+  config: TelegramPushConfig
+  timeSec: number
+  scale?: number
+}
+
+const _NativeTelegramPushBannerUnused: React.FC<NativeTelegramPushBannerDisabledUnusedProps> = ({
   config,
   timeSec,
   scale = 1,
