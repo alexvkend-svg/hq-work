@@ -30,7 +30,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     { id: 'act:add-browser', label: 'Добавить узел: Тёмный браузер', hint: 'Node' },
     { id: 'act:add-vault', label: 'Добавить узел: Буфер и Сниппеты', hint: 'Node' },
     { id: 'act:add-ai', label: 'Добавить узел: AI Workspace', hint: 'Node' },
-    { id: 'act:add-music-mix', label: 'Добавить узел: Music Mix (Сведение треков)', hint: 'Node' },
+    { id: 'act:open-music-mix', label: 'Открыть TikTok Studio (Lyrics · Quiz · Music Mix)', hint: 'Studio' },
     { id: 'act:add-markets', label: 'Добавить узел: Курсы и Крипта', hint: 'Node' },
     { id: 'act:add-launcher', label: 'Добавить узел: Запуск сцен ПК', hint: 'Node' },
     { id: 'act:add-note', label: 'Добавить узел: Заметка / Чеклист', hint: 'Node' },

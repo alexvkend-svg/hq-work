@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Player, PlayerRef } from '@remotion/player'
 import {
+  Disc3,
   Download,
   Film,
   Headphones,
@@ -24,6 +25,7 @@ import { ViralModesStudio } from '../../modules/lyric_studio/viral/ViralModesStu
 import { DEFAULT_TELEGRAM_PUSH, TelegramPushConfig, ViralModeId } from '../../modules/lyric_studio/viral/viralTypes'
 import { AICarouselsStudio } from '../../modules/ai_carousels/AICarouselsStudio'
 import { LyricDashboard } from '../../modules/lyric_studio/remotion/LyricDashboard'
+import { MusicMixNodeCard } from './MusicMixNodeCard'
 import { VideoPreviewFrame } from '../../modules/lyric_studio/components/VideoPreviewFrame'
 import { AspectRatio, LyricWord, Scenario } from '../../modules/lyric_studio/types/scenario'
 import {
@@ -38,7 +40,7 @@ const SPRING = { type: 'spring' as const, stiffness: 380, damping: 30, mass: 0.8
 
 type EditorTab = 'lyrics' | 'widgets' | 'pushes' | 'design'
 type TopStudioTab = 'lyric-studio' | 'ai-carousels'
-type StudioMode = 'lyric' | 'quiz' | ViralModeId
+type StudioMode = 'lyric' | 'quiz' | 'music-mix' | ViralModeId
 
 interface LyricWorkspaceNodeCardProps {
   node: WorkspaceNode
@@ -537,6 +539,21 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
               <button
                 type="button"
                 role="tab"
+                aria-selected={studioMode === 'music-mix'}
+                data-testid="studio-mode-music-mix"
+                onClick={() => handleSwitchMode('music-mix')}
+                className={`h-6 px-2.5 rounded-md text-[10px] font-medium inline-flex items-center gap-1 transition-all ${
+                  studioMode === 'music-mix'
+                    ? 'bg-white/[0.12] text-zinc-100'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <Disc3 className="w-2.5 h-2.5" />
+                <span>Music Mix</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={studioMode === 'month'}
                 data-testid="studio-mode-month"
                 onClick={() => handleSwitchMode('month')}
@@ -599,6 +616,15 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
               <span>Web Audio DSP</span>
             </span>
           )}
+          {topTab === 'lyric-studio' && studioMode === 'music-mix' && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] font-mono-num text-[9.5px] text-zinc-400">
+              <span>2 Tracks</span>
+              <span className="text-zinc-600">•</span>
+              <span>EQ & FX</span>
+              <span className="text-zinc-600">•</span>
+              <span>Web Audio DSP</span>
+            </span>
+          )}
           {topTab === 'lyric-studio' && isViralMode && (
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.09] font-mono-num text-[9.5px] text-zinc-400">
               <span>9:16 Apple Motion</span>
@@ -638,6 +664,21 @@ export const LyricWorkspaceNodeCard: React.FC<LyricWorkspaceNodeCardProps> = ({
           isActive={topTab === 'lyric-studio' && studioMode === 'quiz'}
           onExportDone={onRenderDone}
           telegramPush={telegramPush}
+        />
+      </div>
+
+      {/* Keep MusicMix mounted across tab switches inside TikTok Studio */}
+      <div
+        className={
+          topTab === 'lyric-studio' && studioMode === 'music-mix'
+            ? 'flex-1 min-h-0 flex overflow-hidden'
+            : 'hidden'
+        }
+        aria-hidden={topTab !== 'lyric-studio' || studioMode !== 'music-mix'}
+      >
+        <MusicMixNodeCard
+          embedded
+          isActive={topTab === 'lyric-studio' && studioMode === 'music-mix'}
         />
       </div>
 

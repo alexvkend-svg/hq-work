@@ -82,9 +82,8 @@ const NODE_META: Record<NodeKind, { title: string; subtitle: string }> = {
   branch: { title: 'Ветка', subtitle: 'Группа узлов' },
   radar: { title: 'Заказы • Казахстан', subtitle: 'KZ · Онлайн' },
   warmer: { title: 'TikTok Warmer Pro', subtitle: 'Фоновый прогрев' },
-  lyric: { title: 'TikTok Studio', subtitle: 'Lyrics · AI Carousels · 60fps' },
-  'lyric-workspace': { title: 'TikTok Studio', subtitle: 'Lyrics · AI Carousels · 60fps' },
-  'music-mix': { title: 'Music Mix', subtitle: 'Переходы · 2 трека · EQ & FX' },
+  lyric: { title: 'TikTok Studio', subtitle: 'Lyrics · Music Mix · AI Carousels' },
+  'lyric-workspace': { title: 'TikTok Studio', subtitle: 'Lyrics · Music Mix · AI Carousels' },
   'weekly-branch': { title: 'Итоги недели', subtitle: 'Телеметрия · Пн–Вс' },
   'settings-branch': { title: 'Настройки OBHOD Space', subtitle: 'AI · Телеметрия · GitHub' },
   ai: { title: 'AI Workspace', subtitle: 'Gemini · GPT · DeepSeek · Claude' },
@@ -109,7 +108,6 @@ const SINGLETON_KINDS = new Set<NodeKind>([
   'warmer',
   'media',
   'lyric',
-  'music-mix',
   'ai-local',
   'vault',
   'launcher',
@@ -163,7 +161,8 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
       n.kind !== 'weekly' &&
       n.kind !== 'lyric-workspace' &&
       n.kind !== 'weekly-branch' &&
-      n.kind !== 'settings-branch',
+      n.kind !== 'settings-branch' &&
+      n.kind !== 'music-mix',
   )
   const hasLyric = filtered.some((n) => n.kind === 'lyric')
   if (!filtered.length || !hasLyric) {
@@ -245,23 +244,6 @@ function sanitizeWorkspaceNodes(raw: any[]): WorkspaceNode[] {
       subtitle: 'Рынок · Floor · Редкость',
       x: (toolsBranch?.x ?? 830) + 265,
       y: (toolsBranch?.y ?? 479) + 129,
-      expanded: false,
-    })
-  }
-
-  if (
-    migrated.some((n) => n.id === 'branch-content') &&
-    !migrated.some((n) => n.kind === 'music-mix')
-  ) {
-    const contentBranch = migrated.find((n) => n.id === 'branch-content')
-    migrated.push({
-      id: 'music-mix',
-      parentId: 'branch-content',
-      kind: 'music-mix',
-      title: 'Music Mix',
-      subtitle: 'Переходы · 2 трека · EQ & FX',
-      x: (contentBranch?.x ?? 220) - 295,
-      y: (contentBranch?.y ?? 325) + 215,
       expanded: false,
     })
   }
@@ -1075,11 +1057,8 @@ export const App: React.FC = () => {
     }
     const meta = NODE_META[kind]
     const newNode: WorkspaceNode = {
-      id: kind === 'music-mix' ? 'music-mix' : `${kind}-${Date.now()}`,
-      parentId:
-        kind === 'music-mix' && nodes.some((n) => n.id === 'branch-content')
-          ? 'branch-content'
-          : 'root',
+      id: `${kind}-${Date.now()}`,
+      parentId: 'root',
       kind,
       title: meta.title,
       subtitle: meta.subtitle,
@@ -1329,7 +1308,7 @@ export const App: React.FC = () => {
     else if (action === 'act:add-browser') handleAddNodeAt('browser', 380, 420)
     else if (action === 'act:add-vault') handleAddNodeAt('vault', 140, 420)
     else if (action === 'act:add-ai') handleAddNodeAt('ai', 920, 220)
-    else if (action === 'act:add-music-mix') handleAddNodeAt('music-mix', -75, 540)
+    else if (action === 'act:open-music-mix') openLyricStudioBranch()
     else if (action === 'act:add-markets') handleAddNodeAt('markets', 920, 345)
     else if (action === 'act:add-launcher') handleAddNodeAt('launcher', 420, 40)
     else if (action === 'act:add-note') handleAddNodeAt('note', 420, 480)
@@ -1823,8 +1802,7 @@ export const App: React.FC = () => {
             </div>
             {(
               [
-                ['lyric', 'TikTok Studio (Lyrics · AI Carousels)', -230, 310],
-                ['music-mix', 'Music Mix (Сведение треков)', -75, 540],
+                ['lyric', 'TikTok Studio (Lyrics · Music Mix · Quiz)', -230, 310],
                 ['ai', 'AI Workspace (Без ключей)', 1030, 310],
                 ['radar', 'Заказы • Казахстан (KZ)', 1030, 120],
                 ['warmer', 'TikTok Warmer Pro', -230, 60],
