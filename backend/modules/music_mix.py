@@ -7,6 +7,7 @@ import math
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -15,8 +16,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 import yt_dlp
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from modules.lyric_studio.config import BACKEND_DIR, FFMPEG_BIN, FFMPEG_DIR
@@ -602,3 +603,94 @@ async def api_mix_file(filename: str) -> FileResponse:
         ".jpeg": "image/jpeg",
     }
     return FileResponse(str(path), media_type=mime_map.get(ext, "application/octet-stream"))
+
+
+@router.post("/export-tiktok")
+async def api_mix_export_tiktok(
+    bg_png: UploadFile = File(...),
+    unplayed_png: UploadFile = File(...),
+    played_png: UploadFile = File(...),
+    playhead_png: UploadFile = File(...),
+    audio_wav: UploadFile = File(...),
+    duration: float = Form(...),
+    stage_x: int = Form(48),
+    stage_y: int = Form(640),
+    stage_w: int = Form(984),
+    stage_h: int = Form(640),
+) -> Response:
+    """Renders a 1080x1920 9:16 H.264+AAC TikTok MP4 showing ONLY the clean track stage."""
+    dur = max(1.0, min(90.0, float(duration)))
+    sx = max(0, min(1000, int(stage_x)))
+    sy = max(0, min(1800, int(stage_y)))
+    sw = max(64, min(1080, int(stage_w)))
+    sh = max(64, min(1920, int(stage_h)))
+
+    bg_bytes = await bg_png.read()
+    unplayed_bytes = await unplayed_png.read()
+    played_bytes = await played_png.read()
+    playhead_bytes = await playhead_png.read()
+    audio_bytes = await audio_wav.read()
+
+    if not unplayed_bytes or not played_bytes or not audio_bytes:
+        raise HTTPException(status_code=400, detail="Отсутствуют данные дорожки или аудио для видео")
+
+    with tempfile.TemporaryDirectory(prefix="mix_tiktok_") as tmp_dir:
+        tmp = Path(tmp_dir)
+        bg_path = tmp / "bg.png"
+        unplayed_path = tmp / "unplayed.png"
+        played_path = tmp / "played.png"
+        playhead_path = tmp / "playhead.png"
+        audio_path = tmp / "audio.wav"
+        out_path = tmp / "tiktok_mix.mp4"
+
+        bg_path.write_bytes(bg_bytes)
+        unplayed_path.write_bytes(unplayed_bytes)
+        played_path.write_bytes(played_bytes)
+        playhead_path.write_bytes(playhead_bytes)
+        audio_path.write_bytes(audio_bytes)
+
+        dur_s = f"{dur:.3f}"
+        filter_complex = (
+            f"[1:v]format=yuv420p[u];"
+            f"[2:v]format=yuv420p[p];"
+            f"[u][p]xfade=transition=wiperight:duration={dur_s}:offset=0[st];"
+            f"[0:v][st]overlay=x={sx}:y={sy}:shortest=1[b1];"
+            f"[b1][3:v]overlay=x={sx}+{sw}*min(1\\,t/{dur_s})-8:y={sy}:format=auto:shortest=1,format=yuv420p[v]"
+        )
+
+        cmd = [
+            FFMPEG_BIN,
+            "-y",
+            "-nostdin",
+            "-v",
+            "error",
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(bg_path),
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(unplayed_path),
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(played_path),
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(playhead_path),
+            "-i", str(audio_path),
+            "-filter_complex", filter_complex,
+            "-map", "[v]",
+            "-map", "4:a",
+            "-t", dur_s,
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "17",
+            "-profile:v", "high",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-ar", "44100",
+            "-movflags", "+faststart",
+            str(out_path),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=180)
+        if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size < 1024:
+            err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise HTTPException(status_code=500, detail=f"Ошибка FFmpeg при сборке видео: {err or proc.returncode}")
+
+        mp4_bytes = out_path.read_bytes()
+        return Response(
+            content=mp4_bytes,
+            media_type="video/mp4",
+            headers={"Content-Disposition": 'attachment; filename="obhod_mix_tiktok.mp4"'},
+        )

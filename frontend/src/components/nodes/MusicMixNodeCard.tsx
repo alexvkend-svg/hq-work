@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Film,
   GripVertical,
   Loader2,
   LocateFixed,
@@ -66,6 +67,9 @@ interface MixSettings {
   eq: EqCurveMode
   effect: EffectCurveMode
   bpmSync: boolean
+  volumeHeight: number
+  eqHeight: number
+  effectHeight: number
 }
 
 interface MixTiming {
@@ -125,6 +129,288 @@ const BAR_OPTIONS: (2 | 4 | 8 | 16)[] = [2, 4, 8, 16]
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v))
+}
+
+interface CurvePoint {
+  x: number
+  y: number
+}
+
+type CurveSegment =
+  | { kind: 'M'; to: CurvePoint }
+  | { kind: 'L'; to: CurvePoint }
+  | { kind: 'C'; cp1: CurvePoint; cp2: CurvePoint; to: CurvePoint }
+  | { kind: 'Q'; cp: CurvePoint; to: CurvePoint }
+
+function curveToSvg(segs: CurveSegment[]): string {
+  if (!segs.length) return ''
+  return segs
+    .map((s) => {
+      if (s.kind === 'M') return `M ${s.to.x} ${s.to.y}`
+      if (s.kind === 'L') return `L ${s.to.x} ${s.to.y}`
+      if (s.kind === 'C') return `C ${s.cp1.x} ${s.cp1.y}, ${s.cp2.x} ${s.cp2.y}, ${s.to.x} ${s.to.y}`
+      return `Q ${s.cp.x} ${s.cp.y}, ${s.to.x} ${s.to.y}`
+    })
+    .join(' ')
+}
+
+function drawCurveOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  segs: CurveSegment[],
+  w: number,
+  h: number,
+  color: string,
+  alpha: number,
+  lineWidth: number,
+) {
+  if (!segs.length) return
+  ctx.save()
+  ctx.beginPath()
+  for (const s of segs) {
+    const px = (x: number) => (x / 100) * w
+    const py = (y: number) => (y / 100) * h
+    if (s.kind === 'M') ctx.moveTo(px(s.to.x), py(s.to.y))
+    else if (s.kind === 'L') ctx.lineTo(px(s.to.x), py(s.to.y))
+    else if (s.kind === 'C') {
+      ctx.bezierCurveTo(px(s.cp1.x), py(s.cp1.y), px(s.cp2.x), py(s.cp2.y), px(s.to.x), py(s.to.y))
+    } else if (s.kind === 'Q') {
+      ctx.quadraticCurveTo(px(s.cp.x), py(s.cp.y), px(s.to.x), py(s.to.y))
+    }
+  }
+  ctx.strokeStyle = color
+  ctx.globalAlpha = alpha
+  ctx.lineWidth = lineWidth
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.stroke()
+  ctx.restore()
+}
+
+function computeCurveSegments(
+  settings: MixSettings,
+  x0: number,
+  x1: number,
+): {
+  volA: CurveSegment[]
+  volB: CurveSegment[]
+  eqA: CurveSegment[]
+  eqB: CurveSegment[]
+  fxCurve: CurveSegment[]
+} {
+  const xMid = (x0 + x1) * 0.5
+  const xSwap = x0 + (x1 - x0) * 0.72
+  const w = Math.max(1, x1 - x0)
+
+  const vScale = clamp(settings.volumeHeight / 100, 0.1, 1.4)
+  const yOutEnd = 46
+  const yOutTop = clamp(yOutEnd - (yOutEnd - 10) * vScale, 3, 44)
+  const yInStart = 94
+  const yInTop = clamp(yInStart - (yInStart - 54) * vScale, 51, 91)
+
+  let volA: CurveSegment[] = [
+    { kind: 'M', to: { x: x0 - 40, y: yOutTop } },
+    { kind: 'L', to: { x: xSwap, y: yOutTop } },
+    {
+      kind: 'C',
+      cp1: { x: xSwap + w * 0.14, y: yOutTop },
+      cp2: { x: x1 - w * 0.12, y: yOutEnd },
+      to: { x: x1, y: yOutEnd },
+    },
+    { kind: 'L', to: { x: x1 + 40, y: yOutEnd } },
+  ]
+  let volB: CurveSegment[] = [
+    { kind: 'M', to: { x: x0 - 40, y: yInStart } },
+    { kind: 'L', to: { x: x0, y: yInStart } },
+    {
+      kind: 'C',
+      cp1: { x: x0 + w * 0.14, y: yInStart },
+      cp2: { x: x0 + w * 0.28, y: yInTop },
+      to: { x: x0 + w * 0.4, y: yInTop },
+    },
+    { kind: 'L', to: { x: x1 + 40, y: yInTop } },
+  ]
+  if (settings.volume === 'crossfade') {
+    volA = [
+      { kind: 'M', to: { x: x0 - 40, y: yOutTop } },
+      { kind: 'L', to: { x: x0, y: yOutTop } },
+      {
+        kind: 'C',
+        cp1: { x: x0 + w * 0.4, y: yOutTop },
+        cp2: { x: x0 + w * 0.65, y: yOutEnd },
+        to: { x: x1, y: yOutEnd },
+      },
+      { kind: 'L', to: { x: x1 + 40, y: yOutEnd } },
+    ]
+    volB = [
+      { kind: 'M', to: { x: x0 - 40, y: yInStart } },
+      { kind: 'L', to: { x: x0, y: yInStart } },
+      {
+        kind: 'C',
+        cp1: { x: x0 + w * 0.4, y: yInStart },
+        cp2: { x: x0 + w * 0.65, y: yInTop },
+        to: { x: x1, y: yInTop },
+      },
+      { kind: 'L', to: { x: x1 + 40, y: yInTop } },
+    ]
+  } else if (settings.volume === 'cut') {
+    volA = [
+      { kind: 'M', to: { x: x0 - 40, y: yOutTop } },
+      { kind: 'L', to: { x: xMid - 0.8, y: yOutTop } },
+      { kind: 'L', to: { x: xMid + 0.8, y: yOutEnd } },
+      { kind: 'L', to: { x: x1 + 40, y: yOutEnd } },
+    ]
+    volB = [
+      { kind: 'M', to: { x: x0 - 40, y: yInStart } },
+      { kind: 'L', to: { x: xMid - 0.8, y: yInStart } },
+      { kind: 'L', to: { x: xMid + 0.8, y: yInTop } },
+      { kind: 'L', to: { x: x1 + 40, y: yInTop } },
+    ]
+  }
+
+  const eqScale = clamp(settings.eqHeight / 100, 0.1, 1.4)
+  const eqYOut1 = 43
+  const eqYOut0 = clamp(eqYOut1 - (eqYOut1 - 15) * eqScale, 6, 41)
+  const eqYIn0 = 89
+  const eqYIn1 = clamp(eqYIn0 - (eqYIn0 - 59) * eqScale, 53, 87)
+
+  let eqA: CurveSegment[] = [
+    { kind: 'M', to: { x: x0 - 40, y: eqYOut0 } },
+    { kind: 'L', to: { x: xSwap - 1, y: eqYOut0 } },
+    {
+      kind: 'C',
+      cp1: { x: xSwap + 2, y: eqYOut0 },
+      cp2: { x: xSwap + 3, y: eqYOut1 },
+      to: { x: xSwap + 8, y: eqYOut1 },
+    },
+    { kind: 'L', to: { x: x1 + 40, y: eqYOut1 } },
+  ]
+  let eqB: CurveSegment[] = [
+    { kind: 'M', to: { x: x0 - 40, y: eqYIn0 } },
+    { kind: 'L', to: { x: xSwap - 1, y: eqYIn0 } },
+    {
+      kind: 'C',
+      cp1: { x: xSwap + 2, y: eqYIn0 },
+      cp2: { x: xSwap + 3, y: eqYIn1 },
+      to: { x: xSwap + 8, y: eqYIn1 },
+    },
+    { kind: 'L', to: { x: x1 + 40, y: eqYIn1 } },
+  ]
+  if (settings.eq === 'mid-swap') {
+    eqA = [
+      { kind: 'M', to: { x: x0 - 40, y: eqYOut0 } },
+      { kind: 'L', to: { x: xMid - 2, y: eqYOut0 } },
+      { kind: 'L', to: { x: xMid + 2, y: eqYOut1 } },
+      { kind: 'L', to: { x: x1 + 40, y: eqYOut1 } },
+    ]
+    eqB = [
+      { kind: 'M', to: { x: x0 - 40, y: eqYIn0 } },
+      { kind: 'L', to: { x: xMid - 2, y: eqYIn0 } },
+      { kind: 'L', to: { x: xMid + 2, y: eqYIn1 } },
+      { kind: 'L', to: { x: x1 + 40, y: eqYIn1 } },
+    ]
+  } else if (settings.eq === 'smooth-eq') {
+    eqA = [
+      { kind: 'M', to: { x: x0 - 40, y: eqYOut0 } },
+      { kind: 'L', to: { x: x0, y: eqYOut0 } },
+      {
+        kind: 'C',
+        cp1: { x: x0 + w * 0.42, y: eqYOut0 },
+        cp2: { x: x0 + w * 0.62, y: eqYOut1 },
+        to: { x: x1, y: eqYOut1 },
+      },
+      { kind: 'L', to: { x: x1 + 40, y: eqYOut1 } },
+    ]
+    eqB = [
+      { kind: 'M', to: { x: x0 - 40, y: eqYIn0 } },
+      { kind: 'L', to: { x: x0, y: eqYIn0 } },
+      {
+        kind: 'C',
+        cp1: { x: x0 + w * 0.42, y: eqYIn0 },
+        cp2: { x: x0 + w * 0.62, y: eqYIn1 },
+        to: { x: x1, y: eqYIn1 },
+      },
+      { kind: 'L', to: { x: x1 + 40, y: eqYIn1 } },
+    ]
+  } else if (settings.eq === 'flat') {
+    eqA = []
+    eqB = []
+  }
+
+  const fxScale = clamp(settings.effectHeight / 100, 0.1, 1.4)
+  const fxLpTop = clamp(89 - (89 - 20) * fxScale, 4, 84)
+  const fxHpTop = clamp(84 - (84 - 17) * fxScale, 4, 79)
+  const fxArcY = clamp(88 - (88 - 22) * fxScale, 3, 82)
+
+  let fxCurve: CurveSegment[] = [
+    { kind: 'M', to: { x: x0, y: 89 } },
+    { kind: 'C', cp1: { x: xMid, y: 89 }, cp2: { x: xMid, y: fxLpTop }, to: { x: x1, y: fxLpTop } },
+  ]
+  if (settings.effect === 'high-pass') {
+    fxCurve = [
+      { kind: 'M', to: { x: x0, y: fxHpTop } },
+      { kind: 'C', cp1: { x: xMid, y: fxHpTop }, cp2: { x: xMid, y: 84 }, to: { x: x1, y: 84 } },
+    ]
+  } else if (settings.effect === 'echo-wash') {
+    fxCurve = [
+      { kind: 'M', to: { x: x0, y: 88 } },
+      { kind: 'Q', cp: { x: xMid, y: fxArcY }, to: { x: x1, y: 88 } },
+    ]
+  } else if (settings.effect === 'none') {
+    fxCurve = []
+  }
+
+  return { volA, volB, eqA, eqB, fxCurve }
+}
+
+function sampleWaveBarsForWindow(
+  track: MixPreparedTrack | null,
+  deckPos: number,
+  deckDur: number,
+  isOutgoing: boolean,
+  winStartSec: number,
+  winSpanSec: number,
+  barCount: number,
+  timing: MixTiming,
+  volumeMode: VolumeCurveMode,
+): { present: boolean; val: number; alpha: number }[] {
+  const src = track?.peaks
+  const out: { present: boolean; val: number; alpha: number }[] = []
+  for (let i = 0; i < barCount; i++) {
+    const worldSec = winStartSec + ((i + 0.5) / barCount) * winSpanSec
+    if (!track || !src?.length || deckDur <= 0) {
+      out.push({ present: false, val: 0.14, alpha: 0.14 })
+      continue
+    }
+    if (worldSec < deckPos || worldSec > deckPos + deckDur) {
+      out.push({ present: false, val: 0.08, alpha: 0.07 })
+      continue
+    }
+    const frac = clamp((worldSec - deckPos) / deckDur, 0, 0.9999)
+    const peakIdx = clamp(Math.floor(frac * src.length), 0, src.length - 1)
+    const val = src[peakIdx] ?? 0.25
+
+    let env = 1
+    if (timing.hasTransition && timing.transSec > 0.1) {
+      const relTrans = (worldSec - timing.mixStart) / timing.transSec
+      if (isOutgoing) {
+        if (relTrans >= 1) env = 0.2
+        else if (relTrans > 0) {
+          if (volumeMode === 'overlap') env = relTrans > 0.68 ? 1 - 0.8 * ((relTrans - 0.68) / 0.32) : 1
+          else if (volumeMode === 'crossfade') env = 1 - 0.8 * relTrans
+          else if (volumeMode === 'cut') env = relTrans > 0.5 ? 0.2 : 1
+        }
+      } else {
+        if (relTrans <= 0) env = 0.2
+        else if (relTrans < 1) {
+          if (volumeMode === 'overlap') env = relTrans < 0.35 ? 0.2 + 0.8 * (relTrans / 0.35) : 1
+          else if (volumeMode === 'crossfade') env = 0.2 + 0.8 * relTrans
+          else if (volumeMode === 'cut') env = relTrans < 0.5 ? 0.2 : 1
+        }
+      }
+    }
+    out.push({ present: true, val, alpha: 0.16 + 0.78 * clamp(env, 0, 1) })
+  }
+  return out
 }
 
 function resolveUrl(url: string): string {
@@ -245,6 +531,7 @@ function scheduleMixGraph(
   mixPos: number,
   startAtRelSec: number,
   t0: number,
+  overrideWorldStartSec?: number,
 ): { totalTimelineSec: number; mixOrigin: number; stopSources: () => void } {
   const durA = bufA?.duration || 0
   const durB = bufB?.duration || 0
@@ -252,8 +539,15 @@ function scheduleMixGraph(
   const { mixOrigin, totalTimelineSec, rateB, hasTransition, mixStart, transSec, refBpm } = timing
 
   const relStart = clamp(startAtRelSec, 0, Math.max(0, totalTimelineSec - 0.1))
-  const worldPlayAt = mixOrigin + relStart
+  const worldPlayAt = overrideWorldStartSec !== undefined ? overrideWorldStartSec : mixOrigin + relStart
   const createdSources: AudioBufferSourceNode[] = []
+
+  const eqDepthDb = -Math.round(clamp(24 * (settings.eqHeight / 100), 2, 32))
+  const fxScale = clamp(settings.effectHeight / 100, 0.1, 1.35)
+  const lpTargetHz = Math.round(clamp(18500 - (18500 - 420) * Math.min(1.2, fxScale), 180, 16500))
+  const hpTargetHz = Math.round(clamp(24 + 1476 * fxScale, 60, 2800))
+  const echoWetPeak = clamp(0.45 * fxScale, 0.05, 0.72)
+  const volDropFloor = clamp(1.0 - settings.volumeHeight / 100, 0, 0.75)
 
   const buildDeck = (
     buf: AudioBuffer,
@@ -294,7 +588,7 @@ function scheduleMixGraph(
 
       if (role === 'outgoing') {
         if (worldPlayAt >= mixStart + transSec) {
-          gain.gain.setValueAtTime(0, t0)
+          gain.gain.setValueAtTime(volDropFloor, t0)
         } else {
           if (settings.volume === 'overlap') {
             const knee = trS + transSec * 0.68
@@ -303,23 +597,23 @@ function scheduleMixGraph(
               gain.gain.setValueAtTime(1.0, Math.max(t0, knee))
             } else {
               const frac = clamp((t0 - knee) / Math.max(0.1, trE - knee), 0, 1)
-              gain.gain.setValueAtTime(1.0 - frac, t0)
+              gain.gain.setValueAtTime(1.0 - (1.0 - volDropFloor) * frac, t0)
             }
-            gain.gain.linearRampToValueAtTime(0.0, clampedE)
+            gain.gain.linearRampToValueAtTime(volDropFloor, clampedE)
           } else if (settings.volume === 'cut') {
             const mid = trS + transSec * 0.5
             if (t0 < mid) {
               gain.gain.setValueAtTime(1.0, t0)
               gain.gain.setValueAtTime(1.0, Math.max(t0, mid - 0.03))
-              gain.gain.linearRampToValueAtTime(0.0, Math.max(t0 + 0.02, mid + 0.03))
+              gain.gain.linearRampToValueAtTime(volDropFloor, Math.max(t0 + 0.02, mid + 0.03))
             } else {
-              gain.gain.setValueAtTime(0.0, t0)
+              gain.gain.setValueAtTime(volDropFloor, t0)
             }
           } else {
             const frac = worldPlayAt > mixStart ? clamp((worldPlayAt - mixStart) / transSec, 0, 1) : 0
-            gain.gain.setValueAtTime(Math.cos(frac * Math.PI * 0.5), t0)
+            gain.gain.setValueAtTime(volDropFloor + (1 - volDropFloor) * Math.cos(frac * Math.PI * 0.5), t0)
             if (trS > t0) gain.gain.setValueAtTime(1.0, trS)
-            gain.gain.linearRampToValueAtTime(0.0, clampedE)
+            gain.gain.linearRampToValueAtTime(volDropFloor, clampedE)
           }
 
           if (settings.eq === 'end-bass-swap') {
@@ -327,30 +621,30 @@ function scheduleMixGraph(
             if (t0 < swap) {
               eq.gain.setValueAtTime(0, t0)
               eq.gain.setValueAtTime(0, Math.max(t0, swap))
-              eq.gain.linearRampToValueAtTime(-24, Math.min(clampedE, swap + transSec * 0.14))
+              eq.gain.linearRampToValueAtTime(eqDepthDb, Math.min(clampedE, swap + transSec * 0.14))
             } else {
-              eq.gain.setValueAtTime(-24, t0)
+              eq.gain.setValueAtTime(eqDepthDb, t0)
             }
           } else if (settings.eq === 'mid-swap') {
             const mid = trS + transSec * 0.5
             if (t0 < mid) {
               eq.gain.setValueAtTime(0, t0)
               eq.gain.setValueAtTime(0, Math.max(t0, mid - 0.1))
-              eq.gain.linearRampToValueAtTime(-24, mid + 0.14)
+              eq.gain.linearRampToValueAtTime(eqDepthDb, mid + 0.14)
             } else {
-              eq.gain.setValueAtTime(-24, t0)
+              eq.gain.setValueAtTime(eqDepthDb, t0)
             }
           } else if (settings.eq === 'smooth-eq') {
             eq.gain.setValueAtTime(0, clampedS)
-            eq.gain.linearRampToValueAtTime(-22, clampedE)
+            eq.gain.linearRampToValueAtTime(Math.round(eqDepthDb * 0.9), clampedE)
           }
 
           if (settings.effect === 'low-pass') {
             fx.frequency.setValueAtTime(18500, clampedS)
-            fx.frequency.exponentialRampToValueAtTime(420, clampedE)
+            fx.frequency.exponentialRampToValueAtTime(lpTargetHz, clampedE)
           } else if (settings.effect === 'high-pass') {
             fx.frequency.setValueAtTime(24, clampedS)
-            fx.frequency.exponentialRampToValueAtTime(1500, clampedE)
+            fx.frequency.exponentialRampToValueAtTime(hpTargetHz, clampedE)
           } else if (settings.effect === 'echo-wash') {
             const delay = ctx.createDelay(1.0)
             delay.delayTime.value = Math.max(0.12, 30 / Math.max(70, refBpm))
@@ -359,7 +653,7 @@ function scheduleMixGraph(
             const wet = ctx.createGain()
             wet.gain.setValueAtTime(0.0, t0)
             wet.gain.setValueAtTime(0.0, clampedS)
-            wet.gain.linearRampToValueAtTime(0.45, Math.max(clampedS + 0.05, trS + transSec * 0.6))
+            wet.gain.linearRampToValueAtTime(echoWetPeak, Math.max(clampedS + 0.05, trS + transSec * 0.6))
             wet.gain.linearRampToValueAtTime(0.0, clampedE)
             fx.connect(delay)
             delay.connect(fb)
@@ -370,8 +664,9 @@ function scheduleMixGraph(
         }
       } else {
         // Incoming (Bottom Track B)
+        const inPeak = clamp(settings.volumeHeight / 100, 0.25, 1.2)
         if (worldPlayAt >= mixStart + transSec) {
-          gain.gain.setValueAtTime(1.0, t0)
+          gain.gain.setValueAtTime(inPeak, t0)
           eq.gain.setValueAtTime(0, t0)
           fx.frequency.setValueAtTime(18500, t0)
         } else {
@@ -380,31 +675,31 @@ function scheduleMixGraph(
             if (t0 < riseEnd) {
               gain.gain.setValueAtTime(0.0, t0)
               gain.gain.setValueAtTime(0.0, clampedS)
-              gain.gain.linearRampToValueAtTime(1.0, Math.max(clampedS + 0.04, riseEnd))
+              gain.gain.linearRampToValueAtTime(inPeak, Math.max(clampedS + 0.04, riseEnd))
             } else {
-              gain.gain.setValueAtTime(1.0, t0)
+              gain.gain.setValueAtTime(inPeak, t0)
             }
           } else if (settings.volume === 'cut') {
             const mid = trS + transSec * 0.5
             if (t0 < mid) {
               gain.gain.setValueAtTime(0.0, t0)
               gain.gain.setValueAtTime(0.0, Math.max(t0, mid - 0.03))
-              gain.gain.linearRampToValueAtTime(1.0, Math.max(t0 + 0.02, mid + 0.03))
+              gain.gain.linearRampToValueAtTime(inPeak, Math.max(t0 + 0.02, mid + 0.03))
             } else {
-              gain.gain.setValueAtTime(1.0, t0)
+              gain.gain.setValueAtTime(inPeak, t0)
             }
           } else {
             const frac = worldPlayAt > mixStart ? clamp((worldPlayAt - mixStart) / transSec, 0, 1) : 0
-            gain.gain.setValueAtTime(Math.sin(frac * Math.PI * 0.5), t0)
-            gain.gain.setValueAtTime(Math.sin(frac * Math.PI * 0.5), clampedS)
-            gain.gain.linearRampToValueAtTime(1.0, clampedE)
+            gain.gain.setValueAtTime(inPeak * Math.sin(frac * Math.PI * 0.5), t0)
+            gain.gain.setValueAtTime(inPeak * Math.sin(frac * Math.PI * 0.5), clampedS)
+            gain.gain.linearRampToValueAtTime(inPeak, clampedE)
           }
 
           if (settings.eq === 'end-bass-swap') {
             const swap = trS + transSec * 0.72
             if (t0 < swap) {
-              eq.gain.setValueAtTime(-24, t0)
-              eq.gain.setValueAtTime(-24, Math.max(t0, swap))
+              eq.gain.setValueAtTime(eqDepthDb, t0)
+              eq.gain.setValueAtTime(eqDepthDb, Math.max(t0, swap))
               eq.gain.linearRampToValueAtTime(0, Math.min(clampedE, swap + transSec * 0.14))
             } else {
               eq.gain.setValueAtTime(0, t0)
@@ -412,26 +707,28 @@ function scheduleMixGraph(
           } else if (settings.eq === 'mid-swap') {
             const mid = trS + transSec * 0.5
             if (t0 < mid) {
-              eq.gain.setValueAtTime(-24, t0)
-              eq.gain.setValueAtTime(-24, Math.max(t0, mid - 0.1))
+              eq.gain.setValueAtTime(eqDepthDb, t0)
+              eq.gain.setValueAtTime(eqDepthDb, Math.max(t0, mid - 0.1))
               eq.gain.linearRampToValueAtTime(0, mid + 0.14)
             } else {
               eq.gain.setValueAtTime(0, t0)
             }
           } else if (settings.eq === 'smooth-eq') {
-            eq.gain.setValueAtTime(-20, t0)
-            eq.gain.setValueAtTime(-20, clampedS)
+            eq.gain.setValueAtTime(Math.round(eqDepthDb * 0.85), t0)
+            eq.gain.setValueAtTime(Math.round(eqDepthDb * 0.85), clampedS)
             eq.gain.linearRampToValueAtTime(0, clampedE)
           }
 
           if (settings.effect === 'low-pass') {
-            fx.frequency.setValueAtTime(650, t0)
-            fx.frequency.setValueAtTime(650, clampedS)
+            const lpStart = Math.round(clamp(18500 - (18500 - 650) * Math.min(1.15, fxScale), 400, 16500))
+            fx.frequency.setValueAtTime(lpStart, t0)
+            fx.frequency.setValueAtTime(lpStart, clampedS)
             fx.frequency.exponentialRampToValueAtTime(18500, clampedE)
           } else if (settings.effect === 'high-pass') {
+            const hpStart = Math.round(clamp(24 + 400 * fxScale, 40, 1400))
             fx.type = 'highpass'
-            fx.frequency.setValueAtTime(420, t0)
-            fx.frequency.setValueAtTime(420, clampedS)
+            fx.frequency.setValueAtTime(hpStart, t0)
+            fx.frequency.setValueAtTime(hpStart, clampedS)
             fx.frequency.exponentialRampToValueAtTime(24, clampedE)
           }
         }
@@ -501,6 +798,9 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
     preset: 'rise',
     ...PRESET_MAP.rise,
     bpmSync: true,
+    volumeHeight: 100,
+    eqHeight: 100,
+    effectHeight: 100,
   })
   const [openMenu, setOpenMenu] = useState<'bars' | 'volume' | 'eq' | 'effect' | null>(null)
 
@@ -515,6 +815,9 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
   const [playing, setPlaying] = useState(false)
   const [playRatio, setPlayRatio] = useState(0)
   const [exporting, setExporting] = useState(false)
+  const [tiktokExporting, setTiktokExporting] = useState(false)
+  const [tiktokRange, setTiktokRange] = useState<'screen' | 'transition'>('screen')
+  const [tiktokStatus, setTiktokStatus] = useState('')
   const [masterVolume, setMasterVolume] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('hq_music_mix_volume_v1')
@@ -538,6 +841,9 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
   const fileARef = useRef<HTMLInputElement | null>(null)
   const fileBRef = useRef<HTMLInputElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const volCardRef = useRef<HTMLDivElement | null>(null)
+  const eqCardRef = useRef<HTMLDivElement | null>(null)
+  const fxCardRef = useRef<HTMLDivElement | null>(null)
 
   const getAudioContext = (): AudioContext => {
     if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
@@ -867,7 +1173,45 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       playMix(playRatio)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.bars, settings.volume, settings.eq, settings.effect, settings.bpmSync])
+  }, [
+    settings.bars,
+    settings.volume,
+    settings.eq,
+    settings.effect,
+    settings.bpmSync,
+    settings.volumeHeight,
+    settings.eqHeight,
+    settings.effectHeight,
+  ])
+
+  useEffect(() => {
+    const attachWheel = (
+      el: HTMLDivElement | null,
+      key: 'volumeHeight' | 'eqHeight' | 'effectHeight',
+    ) => {
+      if (!el) return undefined
+      const onWheel = (ev: WheelEvent) => {
+        ev.preventDefault()
+        ev.stopPropagation()
+        const step = ev.deltaY < 0 ? 5 : -5
+        setSettings((prev) => ({
+          ...prev,
+          [key]: clamp(prev[key] + step, 10, 140),
+        }))
+      }
+      el.addEventListener('wheel', onWheel, { passive: false })
+      return () => el.removeEventListener('wheel', onWheel)
+    }
+
+    const c1 = attachWheel(volCardRef.current, 'volumeHeight')
+    const c2 = attachWheel(eqCardRef.current, 'eqHeight')
+    const c3 = attachWheel(fxCardRef.current, 'effectHeight')
+    return () => {
+      c1?.()
+      c2?.()
+      c3?.()
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -1066,6 +1410,252 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
     }
   }
 
+  const canvasToPngBlob = (canvas: HTMLCanvasElement): Promise<Blob> =>
+    new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob)
+        else reject(new Error('Не удалось сформировать PNG кадр'))
+      }, 'image/png')
+    })
+
+  /**
+   * Renders a clean 9:16 (1080x1920) TikTok MP4 clip containing ONLY the pure track lanes,
+   * waveforms, automation curves, and playhead — ZERO track titles or UI text.
+   */
+  const exportTikTokVideo = async () => {
+    const bufA = bufARef.current
+    const bufB = bufBRef.current
+    if ((!bufA && !bufB) || tiktokExporting) return
+
+    setTiktokExporting(true)
+    setTiktokStatus('Подготовка аудио и дорожек...')
+    sound.playClick()
+    try {
+      let clipStart = viewStartSec
+      let clipDur = clamp(viewSpanSec, 4, 60)
+      if (tiktokRange === 'transition') {
+        const transSpan = clamp(timing.transSec + 10, 8, 45)
+        clipStart = timing.mixStart - 5
+        clipDur = transSpan
+      } else if (viewSpanSec > 60) {
+        clipStart = viewStartSec + (viewSpanSec - 60) * 0.5
+        clipDur = 60
+      }
+
+      // 1. Offline Audio Render strictly for [clipStart .. clipStart + clipDur]
+      const sampleRate = 44100
+      const lengthFrames = Math.max(sampleRate, Math.ceil(clipDur * sampleRate))
+      const offline = new OfflineAudioContext(2, lengthFrames, sampleRate)
+      const comp = offline.createDynamicsCompressor()
+      comp.threshold.value = -8
+      comp.ratio.value = 3
+      const masterGain = offline.createGain()
+      masterGain.gain.value = masterMuted ? 0 : masterVolume / 100
+      comp.connect(masterGain)
+      masterGain.connect(offline.destination)
+
+      scheduleMixGraph(
+        offline,
+        comp,
+        bufA,
+        bufB,
+        trackA,
+        trackB,
+        settings,
+        posA,
+        posB,
+        mixPos,
+        0,
+        0,
+        clipStart,
+      )
+      const renderedAudio = await offline.startRendering()
+      const audioBlob = encodeWavFromAudioBuffer(renderedAudio)
+
+      // 2. Render clean 1080x1920 background + pure track stage PNGs (NO titles / NO text)
+      const W = 1080
+      const H = 1920
+      const stageX = 48
+      const stageW = 984
+      const stageH = 660
+      const stageY = Math.round((H - stageH) / 2)
+
+      const bgCanvas = document.createElement('canvas')
+      bgCanvas.width = W
+      bgCanvas.height = H
+      const bgCtx = bgCanvas.getContext('2d')!
+      bgCtx.fillStyle = '#09090B'
+      bgCtx.fillRect(0, 0, W, H)
+
+      // Subtle card border strictly around the pure track viewport
+      bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+      bgCtx.lineWidth = 3
+      bgCtx.beginPath()
+      bgCtx.roundRect(stageX - 4, stageY - 4, stageW + 8, stageH + 8, 28)
+      bgCtx.stroke()
+
+      const drawStageLayer = (isPlayed: boolean): HTMLCanvasElement => {
+        const c = document.createElement('canvas')
+        c.width = stageW
+        c.height = stageH
+        const ctx = c.getContext('2d')!
+
+        ctx.fillStyle = '#0B0B0E'
+        ctx.fillRect(0, 0, stageW, stageH)
+
+        // 8 subtle vertical beat grid dividers
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)'
+        ctx.lineWidth = 2
+        for (let g = 1; g < 8; g++) {
+          const gx = Math.round((g / 8) * stageW)
+          ctx.beginPath()
+          ctx.moveTo(gx, 0)
+          ctx.lineTo(gx, stageH)
+          ctx.stroke()
+        }
+
+        // Overlap / Transition tint zone (strictly visual, zero text)
+        const x0Pct = ((timing.mixStart - clipStart) / clipDur) * 100
+        const x1Pct = ((timing.mixStart + timing.transSec - clipStart) / clipDur) * 100
+        if (timing.hasTransition) {
+          const tx0 = (x0Pct / 100) * stageW
+          const tx1 = (x1Pct / 100) * stageW
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.032)'
+          ctx.fillRect(tx0, 0, Math.max(2, tx1 - tx0), stageH)
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)'
+          ctx.lineWidth = 2
+          ctx.beginPath()
+          ctx.moveTo(tx0, 0)
+          ctx.lineTo(tx0, stageH)
+          ctx.moveTo(tx1, 0)
+          ctx.lineTo(tx1, stageH)
+          ctx.stroke()
+        }
+
+        // Center subtle lane separator
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)'
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.moveTo(0, stageH * 0.5)
+        ctx.lineTo(stageW, stageH * 0.5)
+        ctx.stroke()
+
+        // Pure waveform bars (Top Track A + Bottom Track B)
+        const videoBars = 104
+        const barsA = sampleWaveBarsForWindow(trackA, posA, timing.durA, true, clipStart, clipDur, videoBars, timing, settings.volume)
+        const barsB = sampleWaveBarsForWindow(trackB, posB, timing.effectiveDurB, false, clipStart, clipDur, videoBars, timing, settings.volume)
+
+        const drawBars = (
+          bars: { present: boolean; val: number; alpha: number }[],
+          centerY: number,
+          maxBarH: number,
+          baseRgb: string,
+        ) => {
+          const step = stageW / videoBars
+          const barW = Math.max(3, step * 0.64)
+          for (let i = 0; i < bars.length; i++) {
+            const b = bars[i]
+            const hFrac = b.present ? clamp(b.val, 0.12, 0.96) : 0.045
+            const bh = Math.max(6, Math.round(hFrac * maxBarH))
+            const bx = i * step + (step - barW) * 0.5
+            const by = centerY - bh * 0.5
+            const alpha = b.present ? (isPlayed ? b.alpha : b.alpha * 0.45) : b.alpha
+            ctx.fillStyle = b.present
+              ? `rgba(${baseRgb}, ${alpha.toFixed(3)})`
+              : `rgba(82, 82, 91, ${b.alpha.toFixed(3)})`
+            ctx.beginPath()
+            ctx.roundRect(bx, by, barW, bh, barW * 0.5)
+            ctx.fill()
+          }
+        }
+
+        drawBars(barsA, stageH * 0.27, stageH * 0.37, '235, 235, 240')
+        drawBars(barsB, stageH * 0.73, stageH * 0.37, '228, 228, 232')
+
+        // Automation Curves (Volume blue, EQ amber, Effects purple) matching live heights
+        if (timing.hasTransition) {
+          const segs = computeCurveSegments(settings, x0Pct, x1Pct)
+          drawCurveOnCanvas(ctx, segs.volA, stageW, stageH, '#38BDF8', isPlayed ? 0.95 : 0.85, 5)
+          drawCurveOnCanvas(ctx, segs.volB, stageW, stageH, '#38BDF8', isPlayed ? 0.95 : 0.85, 5)
+          drawCurveOnCanvas(ctx, segs.eqA, stageW, stageH, '#FBBF24', isPlayed ? 0.9 : 0.8, 4.5)
+          drawCurveOnCanvas(ctx, segs.eqB, stageW, stageH, '#FBBF24', isPlayed ? 0.9 : 0.8, 4.5)
+          drawCurveOnCanvas(ctx, segs.fxCurve, stageW, stageH, '#C084FC', isPlayed ? 0.92 : 0.82, 5)
+        }
+
+        return c
+      }
+
+      const unplayedCanvas = drawStageLayer(false)
+      const playedCanvas = drawStageLayer(true)
+
+      // 3. Glowing white vertical playhead sprite (16 x stageH)
+      const phCanvas = document.createElement('canvas')
+      phCanvas.width = 16
+      phCanvas.height = stageH
+      const phCtx = phCanvas.getContext('2d')!
+      const grad = phCtx.createLinearGradient(0, 0, 16, 0)
+      grad.addColorStop(0, 'rgba(255,255,255,0)')
+      grad.addColorStop(0.35, 'rgba(255,255,255,0.45)')
+      grad.addColorStop(0.5, 'rgba(255,255,255,1)')
+      grad.addColorStop(0.65, 'rgba(255,255,255,0.45)')
+      grad.addColorStop(1, 'rgba(255,255,255,0)')
+      phCtx.fillStyle = grad
+      phCtx.fillRect(0, 0, 16, stageH)
+      phCtx.fillStyle = 'rgba(255,255,255,0.98)'
+      phCtx.fillRect(6.5, 0, 3, stageH)
+
+      setTiktokStatus('Рендер MP4 для TikTok...')
+      const [bgBlob, unplayedBlob, playedBlob, phBlob] = await Promise.all([
+        canvasToPngBlob(bgCanvas),
+        canvasToPngBlob(unplayedCanvas),
+        canvasToPngBlob(playedCanvas),
+        canvasToPngBlob(phCanvas),
+      ])
+
+      const form = new FormData()
+      form.append('bg_png', bgBlob, 'bg.png')
+      form.append('unplayed_png', unplayedBlob, 'unplayed.png')
+      form.append('played_png', playedBlob, 'played.png')
+      form.append('playhead_png', phBlob, 'playhead.png')
+      form.append('audio_wav', audioBlob, 'audio.wav')
+      form.append('duration', clipDur.toFixed(3))
+      form.append('stage_x', String(stageX))
+      form.append('stage_y', String(stageY))
+      form.append('stage_w', String(stageW))
+      form.append('stage_h', String(stageH))
+
+      const resp = await fetch(`${API_BASE}/api/music-mix/export-tiktok`, {
+        method: 'POST',
+        body: form,
+      })
+      if (!resp.ok) {
+        let msg = 'Не удалось собрать TikTok-видео'
+        try {
+          const j = await resp.json()
+          if (j?.detail) msg = String(j.detail)
+        } catch {
+          // ignore
+        }
+        throw new Error(msg)
+      }
+
+      const mp4Blob = await resp.blob()
+      const url = URL.createObjectURL(mp4Blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'obhod_mix_tiktok.mp4'
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      setTiktokStatus('Готово! Видео скачано')
+      setTimeout(() => setTiktokStatus(''), 3000)
+      sound.play('toggleOn')
+    } catch (err: any) {
+      setTiktokStatus(err?.message || 'Ошибка экспорта видео')
+    } finally {
+      setTiktokExporting(false)
+    }
+  }
+
   const applyPreset = (preset: MixPreset) => {
     sound.playClick()
     setOpenMenu(null)
@@ -1088,108 +1678,46 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
   // Independent Spotify-style SVG automation curves: Top (outgoing Track A) -> Bottom (incoming Track B)
   const curvePaths = useMemo(() => {
     if (!timing.hasTransition) return { volA: '', volB: '', eqA: '', eqB: '', fxCurve: '' }
-    const { xStart: x0, xEnd: x1, xMid, xSwap, w } = screenOverlap
-    const yOutTop = 10
-    const yOutEnd = 45
-    const yInStart = 92
-    const yInTop = 54
-
-    let volA = `M ${x0 - 40} ${yOutTop} L ${xSwap} ${yOutTop} C ${xSwap + w * 0.14} ${yOutTop}, ${x1 - w * 0.12} ${yOutEnd}, ${x1} ${yOutEnd} L ${x1 + 40} ${yOutEnd}`
-    let volB = `M ${x0 - 40} ${yInStart} L ${x0} ${yInStart} C ${x0 + w * 0.14} ${yInStart}, ${x0 + w * 0.28} ${yInTop}, ${x0 + w * 0.4} ${yInTop} L ${x1 + 40} ${yInTop}`
-    if (settings.volume === 'crossfade') {
-      volA = `M ${x0 - 40} ${yOutTop} L ${x0} ${yOutTop} C ${x0 + w * 0.4} ${yOutTop}, ${x0 + w * 0.65} ${yOutEnd}, ${x1} ${yOutEnd} L ${x1 + 40} ${yOutEnd}`
-      volB = `M ${x0 - 40} ${yInStart} L ${x0} ${yInStart} C ${x0 + w * 0.4} ${yInStart}, ${x0 + w * 0.65} ${yInTop}, ${x1} ${yInTop} L ${x1 + 40} ${yInTop}`
-    } else if (settings.volume === 'cut') {
-      volA = `M ${x0 - 40} ${yOutTop} L ${xMid - 0.8} ${yOutTop} L ${xMid + 0.8} ${yOutEnd} L ${x1 + 40} ${yOutEnd}`
-      volB = `M ${x0 - 40} ${yInStart} L ${xMid - 0.8} ${yInStart} L ${xMid + 0.8} ${yInTop} L ${x1 + 40} ${yInTop}`
+    const segs = computeCurveSegments(settings, screenOverlap.xStart, screenOverlap.xEnd)
+    return {
+      volA: curveToSvg(segs.volA),
+      volB: curveToSvg(segs.volB),
+      eqA: curveToSvg(segs.eqA),
+      eqB: curveToSvg(segs.eqB),
+      fxCurve: curveToSvg(segs.fxCurve),
     }
-
-    const eqYOut0 = 15
-    const eqYOut1 = 41
-    const eqYIn0 = 87
-    const eqYIn1 = 59
-
-    let eqA = `M ${x0 - 40} ${eqYOut0} L ${xSwap - 1} ${eqYOut0} C ${xSwap + 2} ${eqYOut0}, ${xSwap + 3} ${eqYOut1}, ${xSwap + 8} ${eqYOut1} L ${x1 + 40} ${eqYOut1}`
-    let eqB = `M ${x0 - 40} ${eqYIn0} L ${xSwap - 1} ${eqYIn0} C ${xSwap + 2} ${eqYIn0}, ${xSwap + 3} ${eqYIn1}, ${xSwap + 8} ${eqYIn1} L ${x1 + 40} ${eqYIn1}`
-    if (settings.eq === 'mid-swap') {
-      eqA = `M ${x0 - 40} ${eqYOut0} L ${xMid - 2} ${eqYOut0} L ${xMid + 2} ${eqYOut1} L ${x1 + 40} ${eqYOut1}`
-      eqB = `M ${x0 - 40} ${eqYIn0} L ${xMid - 2} ${eqYIn0} L ${xMid + 2} ${eqYIn1} L ${x1 + 40} ${eqYIn1}`
-    } else if (settings.eq === 'smooth-eq') {
-      eqA = `M ${x0 - 40} ${eqYOut0} L ${x0} ${eqYOut0} C ${x0 + w * 0.42} ${eqYOut0}, ${x0 + w * 0.62} ${eqYOut1}, ${x1} ${eqYOut1} L ${x1 + 40} ${eqYOut1}`
-      eqB = `M ${x0 - 40} ${eqYIn0} L ${x0} ${eqYIn0} C ${x0 + w * 0.42} ${eqYIn0}, ${x0 + w * 0.62} ${eqYIn1}, ${x1} ${eqYIn1} L ${x1 + 40} ${eqYIn1}`
-    } else if (settings.eq === 'flat') {
-      eqA = ''
-      eqB = ''
-    }
-
-    let fxCurve = `M ${x0} 89 C ${xMid} 89, ${xMid} 20, ${x1} 20`
-    if (settings.effect === 'high-pass') {
-      fxCurve = `M ${x0} 17 C ${xMid} 17, ${xMid} 84, ${x1} 84`
-    } else if (settings.effect === 'echo-wash') {
-      fxCurve = `M ${x0} 88 Q ${xMid} 22, ${x1} 88`
-    } else if (settings.effect === 'none') {
-      fxCurve = ''
-    }
-
-    return { volA, volB, eqA, eqB, fxCurve }
-  }, [timing.hasTransition, screenOverlap, settings.volume, settings.eq, settings.effect])
+  }, [timing.hasTransition, screenOverlap.xStart, screenOverlap.xEnd, settings])
 
   const BAR_COUNT = 96
-  const sampleLaneBars = (
-    track: MixPreparedTrack | null,
-    deckPos: number,
-    deckDur: number,
-    isOutgoing: boolean,
-  ): { present: boolean; val: number; alpha: number }[] => {
-    const src = track?.peaks
-    const out: { present: boolean; val: number; alpha: number }[] = []
-    for (let i = 0; i < BAR_COUNT; i++) {
-      const worldSec = viewStartSec + ((i + 0.5) / BAR_COUNT) * viewSpanSec
-      if (!track || !src?.length || deckDur <= 0) {
-        out.push({ present: false, val: 0.14, alpha: 0.14 })
-        continue
-      }
-      if (worldSec < deckPos || worldSec > deckPos + deckDur) {
-        out.push({ present: false, val: 0.08, alpha: 0.07 })
-        continue
-      }
-      const frac = clamp((worldSec - deckPos) / deckDur, 0, 0.9999)
-      const peakIdx = clamp(Math.floor(frac * src.length), 0, src.length - 1)
-      const val = src[peakIdx] ?? 0.25
-
-      let env = 1
-      if (timing.hasTransition && timing.transSec > 0.1) {
-        const relTrans = (worldSec - timing.mixStart) / timing.transSec
-        if (isOutgoing) {
-          if (relTrans >= 1) env = 0.2
-          else if (relTrans > 0) {
-            if (settings.volume === 'overlap') env = relTrans > 0.68 ? 1 - 0.8 * ((relTrans - 0.68) / 0.32) : 1
-            else if (settings.volume === 'crossfade') env = 1 - 0.8 * relTrans
-            else if (settings.volume === 'cut') env = relTrans > 0.5 ? 0.2 : 1
-          }
-        } else {
-          if (relTrans <= 0) env = 0.2
-          else if (relTrans < 1) {
-            if (settings.volume === 'overlap') env = relTrans < 0.35 ? 0.2 + 0.8 * (relTrans / 0.35) : 1
-            else if (settings.volume === 'crossfade') env = 0.2 + 0.8 * relTrans
-            else if (settings.volume === 'cut') env = relTrans < 0.5 ? 0.2 : 1
-          }
-        }
-      }
-      out.push({ present: true, val, alpha: 0.16 + 0.78 * clamp(env, 0, 1) })
-    }
-    return out
-  }
-
   const laneBarsA = useMemo(
-    () => sampleLaneBars(trackA, posA, timing.durA, true),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [trackA, posA, timing.durA, timing.hasTransition, timing.mixStart, timing.transSec, viewStartSec, viewSpanSec, settings.volume],
+    () =>
+      sampleWaveBarsForWindow(
+        trackA,
+        posA,
+        timing.durA,
+        true,
+        viewStartSec,
+        viewSpanSec,
+        BAR_COUNT,
+        timing,
+        settings.volume,
+      ),
+    [trackA, posA, timing, viewStartSec, viewSpanSec, settings.volume],
   )
   const laneBarsB = useMemo(
-    () => sampleLaneBars(trackB, posB, timing.effectiveDurB, false),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [trackB, posB, timing.effectiveDurB, timing.hasTransition, timing.mixStart, timing.transSec, viewStartSec, viewSpanSec, settings.volume],
+    () =>
+      sampleWaveBarsForWindow(
+        trackB,
+        posB,
+        timing.effectiveDurB,
+        false,
+        viewStartSec,
+        viewSpanSec,
+        BAR_COUNT,
+        timing,
+        settings.volume,
+      ),
+    [trackB, posB, timing, viewStartSec, viewSpanSec, settings.volume],
   )
 
   const playheadPct = useMemo(() => {
@@ -1853,9 +2381,17 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
         )}
       </div>
 
-      {/* 3-COLUMN MIX AUTOMATION CONTROLS (Volume / EQ / Effects Popovers) */}
+      {/* 3-COLUMN MIX AUTOMATION CONTROLS (Volume / EQ / Effects + Wheel Curve Height) */}
       <div className="relative rounded-xl bg-[#09090B] border border-white/[0.10] p-2 grid grid-cols-3 gap-1.5 text-center shrink-0">
-        <div className="relative">
+        <div
+          ref={volCardRef}
+          onDoubleClick={() => {
+            sound.playClick()
+            setSettings((p) => ({ ...p, volumeHeight: 100 }))
+          }}
+          title="Колёсико мыши — высота синей кривой Volume • Двойной клик — сброс 100%"
+          className="relative rounded-lg"
+        >
           <button
             type="button"
             onClick={(e) => {
@@ -1865,10 +2401,21 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
             }}
             className="w-full rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
           >
-            <div className="text-[9.5px] font-medium text-sky-400">Volume</div>
+            <div className="flex items-center justify-center gap-1 text-[9.5px] font-medium text-sky-400">
+              <span>Volume</span>
+              <span className="font-mono-num text-[8.5px] px-1 rounded bg-sky-400/10 text-sky-300">
+                {settings.volumeHeight}%
+              </span>
+            </div>
             <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
               <span className="truncate">{VOLUME_LABELS[settings.volume]}</span>
               <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
+            </div>
+            <div className="mt-1 mx-2 h-[2px] rounded-full bg-white/[0.06] overflow-hidden">
+              <div
+                className="h-full bg-sky-400/80 transition-all duration-75"
+                style={{ width: `${clamp((settings.volumeHeight / 140) * 100, 7, 100)}%` }}
+              />
             </div>
           </button>
           {openMenu === 'volume' && (
@@ -1896,7 +2443,15 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
           )}
         </div>
 
-        <div className="relative border-x border-white/[0.06]">
+        <div
+          ref={eqCardRef}
+          onDoubleClick={() => {
+            sound.playClick()
+            setSettings((p) => ({ ...p, eqHeight: 100 }))
+          }}
+          title="Колёсико мыши — высота жёлтой кривой EQ • Двойной клик — сброс 100%"
+          className="relative border-x border-white/[0.06]"
+        >
           <button
             type="button"
             onClick={(e) => {
@@ -1906,10 +2461,21 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
             }}
             className="w-full rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
           >
-            <div className="text-[9.5px] font-medium text-amber-400">EQ</div>
+            <div className="flex items-center justify-center gap-1 text-[9.5px] font-medium text-amber-400">
+              <span>EQ</span>
+              <span className="font-mono-num text-[8.5px] px-1 rounded bg-amber-400/10 text-amber-300">
+                {settings.eqHeight}%
+              </span>
+            </div>
             <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
               <span className="truncate">{EQ_LABELS[settings.eq]}</span>
               <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
+            </div>
+            <div className="mt-1 mx-2 h-[2px] rounded-full bg-white/[0.06] overflow-hidden">
+              <div
+                className="h-full bg-amber-400/80 transition-all duration-75"
+                style={{ width: `${clamp((settings.eqHeight / 140) * 100, 7, 100)}%` }}
+              />
             </div>
           </button>
           {openMenu === 'eq' && (
@@ -1937,7 +2503,15 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
           )}
         </div>
 
-        <div className="relative">
+        <div
+          ref={fxCardRef}
+          onDoubleClick={() => {
+            sound.playClick()
+            setSettings((p) => ({ ...p, effectHeight: 100 }))
+          }}
+          title="Колёсико мыши — высота фиолетовой кривой Effects • Двойной клик — сброс 100%"
+          className="relative rounded-lg"
+        >
           <button
             type="button"
             onClick={(e) => {
@@ -1947,10 +2521,21 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
             }}
             className="w-full rounded-lg hover:bg-white/[0.04] py-1 px-1 transition-colors"
           >
-            <div className="text-[9.5px] font-medium text-purple-400">Effects</div>
+            <div className="flex items-center justify-center gap-1 text-[9.5px] font-medium text-purple-400">
+              <span>Effects</span>
+              <span className="font-mono-num text-[8.5px] px-1 rounded bg-purple-400/10 text-purple-300">
+                {settings.effectHeight}%
+              </span>
+            </div>
             <div className="text-[10.5px] text-zinc-100 inline-flex items-center justify-center gap-0.5 mt-0.5">
               <span className="truncate">{EFFECT_LABELS[settings.effect]}</span>
               <ChevronDown className="w-2.5 h-2.5 opacity-60 shrink-0" />
+            </div>
+            <div className="mt-1 mx-2 h-[2px] rounded-full bg-white/[0.06] overflow-hidden">
+              <div
+                className="h-full bg-purple-400/80 transition-all duration-75"
+                style={{ width: `${clamp((settings.effectHeight / 140) * 100, 7, 100)}%` }}
+              />
             </div>
           </button>
           {openMenu === 'effect' && (
@@ -2051,9 +2636,9 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
         </span>
       </div>
 
-      {/* FOOTER BAR: BPM Sync + Export WAV + optional Delete */}
-      <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] shrink-0">
-        <div className="flex items-center gap-1.5">
+      {/* FOOTER BAR: BPM Sync + Export WAV + Clean TikTok Clip MP4 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px] shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -2078,18 +2663,63 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
             {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
             <span>Скачать WAV</span>
           </button>
-        </div>
 
-        {!embedded && onDelete && node && (
+          <div className="inline-flex items-center rounded-md bg-[#09090B] border border-white/10 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                sound.playClick()
+                setTiktokRange('screen')
+              }}
+              title="Клипнуть видимый участок дорожек на экране"
+              className={`px-1.5 py-0.5 rounded font-mono-num text-[9px] transition-colors ${
+                tiktokRange === 'screen' ? 'bg-white/15 text-white' : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              Экран
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sound.playClick()
+                setTiktokRange('transition')
+              }}
+              title="Клипнуть зону сведения и эквалайзера"
+              className={`px-1.5 py-0.5 rounded font-mono-num text-[9px] transition-colors ${
+                tiktokRange === 'transition' ? 'bg-white/15 text-white' : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              Переход
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={() => onDelete(node.id)}
-            className="inline-flex items-center gap-1 text-zinc-600 hover:text-rose-400"
+            disabled={!canPlay || tiktokExporting}
+            onClick={exportTikTokVideo}
+            title="Сохранить вертикальный 9:16 TikTok-клип (чисто дорожки без названий)"
+            className="px-2.5 py-1 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold inline-flex items-center gap-1 disabled:opacity-40 transition-colors"
           >
-            <Trash2 className="w-3 h-3" />
-            Удалить
+            {tiktokExporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Film className="w-3 h-3" />}
+            <span>{tiktokExporting ? 'Рендер...' : 'Клип TikTok (MP4)'}</span>
           </button>
-        )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {tiktokStatus && (
+            <span className="font-mono-num text-[9.5px] text-zinc-400">{tiktokStatus}</span>
+          )}
+          {!embedded && onDelete && node && (
+            <button
+              type="button"
+              onClick={() => onDelete(node.id)}
+              className="inline-flex items-center gap-1 text-zinc-600 hover:text-rose-400"
+            >
+              <Trash2 className="w-3 h-3" />
+              Удалить
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )
