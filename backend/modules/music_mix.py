@@ -614,11 +614,23 @@ async def api_mix_export_tiktok(
     audio_wav: UploadFile = File(...),
     duration: float = Form(...),
     stage_x: int = Form(48),
-    stage_y: int = Form(640),
+    stage_y: int = Form(610),
     stage_w: int = Form(984),
-    stage_h: int = Form(640),
+    stage_h: int = Form(620),
+    particles_png: Optional[UploadFile] = File(None),
+    prog_bg_png: Optional[UploadFile] = File(None),
+    prog_fg_png: Optional[UploadFile] = File(None),
+    prog_x: int = Form(48),
+    prog_y: int = Form(1264),
+    prog_w: int = Form(984),
+    prog_h: int = Form(8),
+    shimmer_png: Optional[UploadFile] = File(None),
+    promo_x: int = Form(160),
+    promo_y: int = Form(1322),
+    promo_w: int = Form(760),
+    promo_h: int = Form(104),
 ) -> Response:
-    """Renders a 1080x1920 9:16 H.264+AAC TikTok MP4 showing ONLY the clean track stage."""
+    """Renders a 1080x1920 9:16 Liquid Glass H.264+AAC TikTok MP4 with progress bar, particles, and @obhodpay shimmer."""
     dur = max(1.0, min(90.0, float(duration)))
     sx = max(0, min(1000, int(stage_x)))
     sy = max(0, min(1800, int(stage_y)))
@@ -633,6 +645,11 @@ async def api_mix_export_tiktok(
 
     if not unplayed_bytes or not played_bytes or not audio_bytes:
         raise HTTPException(status_code=400, detail="Отсутствуют данные дорожки или аудио для видео")
+
+    particles_bytes = await particles_png.read() if particles_png else b""
+    prog_bg_bytes = await prog_bg_png.read() if prog_bg_png else b""
+    prog_fg_bytes = await prog_fg_png.read() if prog_fg_png else b""
+    shimmer_bytes = await shimmer_png.read() if shimmer_png else b""
 
     with tempfile.TemporaryDirectory(prefix="mix_tiktok_") as tmp_dir:
         tmp = Path(tmp_dir)
@@ -650,13 +667,88 @@ async def api_mix_export_tiktok(
         audio_path.write_bytes(audio_bytes)
 
         dur_s = f"{dur:.3f}"
-        filter_complex = (
-            f"[1:v]format=yuv420p[u];"
-            f"[2:v]format=yuv420p[p];"
-            f"[u][p]xfade=transition=wiperight:duration={dur_s}:offset=0[st];"
-            f"[0:v][st]overlay=x={sx}:y={sy}:shortest=1[b1];"
-            f"[b1][3:v]overlay=x={sx}+{sw}*min(1\\,t/{dur_s})-8:y={sy}:format=auto:shortest=1,format=yuv420p[v]"
-        )
+        inputs: List[str] = [
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(bg_path),
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(unplayed_path),
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(played_path),
+            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(playhead_path),
+        ]
+        next_idx = 4
+        particles_idx: Optional[int] = None
+        prog_bg_idx: Optional[int] = None
+        prog_fg_idx: Optional[int] = None
+        shimmer_idx: Optional[int] = None
+
+        if particles_bytes:
+            pp = tmp / "particles.png"
+            pp.write_bytes(particles_bytes)
+            inputs += ["-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(pp)]
+            particles_idx = next_idx
+            next_idx += 1
+
+        if prog_bg_bytes and prog_fg_bytes:
+            pbg = tmp / "prog_bg.png"
+            pfg = tmp / "prog_fg.png"
+            pbg.write_bytes(prog_bg_bytes)
+            pfg.write_bytes(prog_fg_bytes)
+            inputs += ["-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(pbg)]
+            prog_bg_idx = next_idx
+            next_idx += 1
+            inputs += ["-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(pfg)]
+            prog_fg_idx = next_idx
+            next_idx += 1
+
+        if shimmer_bytes:
+            shp = tmp / "shimmer.png"
+            shp.write_bytes(shimmer_bytes)
+            inputs += ["-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(shp)]
+            shimmer_idx = next_idx
+            next_idx += 1
+
+        audio_idx = next_idx
+        inputs += ["-i", str(audio_path)]
+
+        # Base composition: drifting ambient particles -> wiped waveform stage -> glowing playhead -> progress bar -> @obhodpay shimmer
+        steps: List[str] = []
+        cur = "0:v"
+
+        if particles_idx is not None:
+            # Seamless subtle upward float using two stacked copies wrapping mod 1920
+            steps.append(f"[{particles_idx}:v]format=rgba[pt1]")
+            steps.append(f"[{cur}][pt1]overlay=x=0:y=-mod(t*22\\,1920):format=auto:shortest=1[bp1]")
+            steps.append(f"[{particles_idx}:v]format=rgba[pt2]")
+            steps.append(f"[bp1][pt2]overlay=x=0:y=1920-mod(t*22\\,1920):format=auto:shortest=1[bp2]")
+            cur = "bp2"
+
+        steps.append(f"[1:v]format=yuv420p[u]")
+        steps.append(f"[2:v]format=yuv420p[p]")
+        steps.append(f"[u][p]xfade=transition=wiperight:duration={dur_s}:offset=0[st]")
+        steps.append(f"[{cur}][st]overlay=x={sx}:y={sy}:shortest=1[b1]")
+        steps.append(f"[b1][3:v]overlay=x={sx}+{sw}*min(1\\,t/{dur_s})-10:y={sy}:format=auto:shortest=1[b2]")
+        cur = "b2"
+
+        if prog_bg_idx is not None and prog_fg_idx is not None:
+            px = max(0, min(1000, int(prog_x)))
+            py = max(0, min(1900, int(prog_y)))
+            steps.append(f"[{prog_bg_idx}:v]format=yuv420p[pr0]")
+            steps.append(f"[{prog_fg_idx}:v]format=yuv420p[pr1]")
+            steps.append(f"[pr0][pr1]xfade=transition=wiperight:duration={dur_s}:offset=0[prog]")
+            steps.append(f"[{cur}][prog]overlay=x={px}:y={py}:shortest=1[b3]")
+            cur = "b3"
+
+        if shimmer_idx is not None:
+            prx = max(0, min(1000, int(promo_x)))
+            pry = max(0, min(1860, int(promo_y)))
+            prw = max(180, min(1040, int(promo_w)))
+            # Periodic liquid glass glint sweeping smoothly inside @obhodpay capsule every 4.2s
+            steps.append(
+                f"[{cur}][{shimmer_idx}:v]overlay=x={prx}+({prw}-160)*mod(t\\,4.2)/1.15:y={pry}"
+                f":enable='lt(mod(t\\,4.2)\\,1.15)':format=auto:shortest=1[b4]"
+            )
+            cur = "b4"
+
+        steps.append(f"[{cur}]format=yuv420p[v]")
+        filter_complex = ";".join(steps)
 
         cmd = [
             FFMPEG_BIN,
@@ -664,14 +756,10 @@ async def api_mix_export_tiktok(
             "-nostdin",
             "-v",
             "error",
-            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(bg_path),
-            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(unplayed_path),
-            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(played_path),
-            "-loop", "1", "-framerate", "30", "-t", dur_s, "-i", str(playhead_path),
-            "-i", str(audio_path),
+            *inputs,
             "-filter_complex", filter_complex,
             "-map", "[v]",
-            "-map", "4:a",
+            "-map", f"{audio_idx}:a",
             "-t", dur_s,
             "-c:v", "libx264",
             "-preset", "veryfast",

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
   Film,
   GripVertical,
   Loader2,
@@ -19,6 +20,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
@@ -201,11 +203,15 @@ function computeCurveSegments(
   const xSwap = x0 + (x1 - x0) * 0.72
   const w = Math.max(1, x1 - x0)
 
+  // Scale symmetrically around each lane's center axis so curves never slide downward when reduced
   const vScale = clamp(settings.volumeHeight / 100, 0.1, 1.4)
-  const yOutEnd = 46
-  const yOutTop = clamp(yOutEnd - (yOutEnd - 10) * vScale, 3, 44)
-  const yInStart = 94
-  const yInTop = clamp(yInStart - (yInStart - 54) * vScale, 51, 91)
+  const yMidA = 28
+  const yOutTop = clamp(yMidA - 18 * vScale, 4, yMidA - 1.5)
+  const yOutEnd = clamp(yMidA + 18 * vScale, yMidA + 1.5, 47)
+
+  const yMidB = 74
+  const yInTop = clamp(yMidB - 20 * vScale, 52, yMidB - 1.5)
+  const yInStart = clamp(yMidB + 20 * vScale, yMidB + 1.5, 96)
 
   let volA: CurveSegment[] = [
     { kind: 'M', to: { x: x0 - 40, y: yOutTop } },
@@ -268,10 +274,13 @@ function computeCurveSegments(
   }
 
   const eqScale = clamp(settings.eqHeight / 100, 0.1, 1.4)
-  const eqYOut1 = 43
-  const eqYOut0 = clamp(eqYOut1 - (eqYOut1 - 15) * eqScale, 6, 41)
-  const eqYIn0 = 89
-  const eqYIn1 = clamp(eqYIn0 - (eqYIn0 - 59) * eqScale, 53, 87)
+  const eqMidA = 29
+  const eqYOut0 = clamp(eqMidA - 14 * eqScale, 7, eqMidA - 1.5)
+  const eqYOut1 = clamp(eqMidA + 14 * eqScale, eqMidA + 1.5, 45)
+
+  const eqMidB = 74
+  const eqYIn1 = clamp(eqMidB - 15 * eqScale, 54, eqMidB - 1.5)
+  const eqYIn0 = clamp(eqMidB + 15 * eqScale, eqMidB + 1.5, 93)
 
   let eqA: CurveSegment[] = [
     { kind: 'M', to: { x: x0 - 40, y: eqYOut0 } },
@@ -337,23 +346,28 @@ function computeCurveSegments(
   }
 
   const fxScale = clamp(settings.effectHeight / 100, 0.1, 1.4)
-  const fxLpTop = clamp(89 - (89 - 20) * fxScale, 4, 84)
-  const fxHpTop = clamp(84 - (84 - 17) * fxScale, 4, 79)
-  const fxArcY = clamp(88 - (88 - 22) * fxScale, 3, 82)
+  const fxMid = 54
+  const fxLpBot = clamp(fxMid + 34 * fxScale, fxMid + 3, 94)
+  const fxLpTop = clamp(fxMid - 34 * fxScale, 6, fxMid - 3)
+  const fxHpMid = 51
+  const fxHpTop = clamp(fxHpMid - 34 * fxScale, 6, fxHpMid - 3)
+  const fxHpBot = clamp(fxHpMid + 34 * fxScale, fxHpMid + 3, 92)
+  const fxArcBase = clamp(fxMid + 34 * fxScale, fxMid + 4, 94)
+  const fxArcCtrl = clamp(fxMid - 34 * fxScale, 4, fxMid - 4)
 
   let fxCurve: CurveSegment[] = [
-    { kind: 'M', to: { x: x0, y: 89 } },
-    { kind: 'C', cp1: { x: xMid, y: 89 }, cp2: { x: xMid, y: fxLpTop }, to: { x: x1, y: fxLpTop } },
+    { kind: 'M', to: { x: x0, y: fxLpBot } },
+    { kind: 'C', cp1: { x: xMid, y: fxLpBot }, cp2: { x: xMid, y: fxLpTop }, to: { x: x1, y: fxLpTop } },
   ]
   if (settings.effect === 'high-pass') {
     fxCurve = [
       { kind: 'M', to: { x: x0, y: fxHpTop } },
-      { kind: 'C', cp1: { x: xMid, y: fxHpTop }, cp2: { x: xMid, y: 84 }, to: { x: x1, y: 84 } },
+      { kind: 'C', cp1: { x: xMid, y: fxHpTop }, cp2: { x: xMid, y: fxHpBot }, to: { x: x1, y: fxHpBot } },
     ]
   } else if (settings.effect === 'echo-wash') {
     fxCurve = [
-      { kind: 'M', to: { x: x0, y: 88 } },
-      { kind: 'Q', cp: { x: xMid, y: fxArcY }, to: { x: x1, y: 88 } },
+      { kind: 'M', to: { x: x0, y: fxArcBase } },
+      { kind: 'Q', cp: { x: xMid, y: fxArcCtrl }, to: { x: x1, y: fxArcBase } },
     ]
   } else if (settings.effect === 'none') {
     fxCurve = []
@@ -818,6 +832,8 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
   const [tiktokExporting, setTiktokExporting] = useState(false)
   const [tiktokRange, setTiktokRange] = useState<'screen' | 'transition'>('screen')
   const [tiktokStatus, setTiktokStatus] = useState('')
+  const [tiktokPreviewUrl, setTiktokPreviewUrl] = useState<string | null>(null)
+  const [showSafeZone, setShowSafeZone] = useState(false)
   const [masterVolume, setMasterVolume] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('hq_music_mix_volume_v1')
@@ -1418,9 +1434,554 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       }, 'image/png')
     })
 
+  const buildTikTokVisuals = (clipStart: number, clipDur: number) => {
+    const W = 1080
+    const H = 1920
+    const stageX = 48
+    const stageW = 984
+    const stageH = 620
+    const stageY = 610
+    const progX = stageX
+    const progY = stageY + stageH + 38
+    const progW = stageW
+    const progH = 8
+    const promoW = 840
+    const promoH = 104
+    const promoX = Math.round((W - promoW) / 2)
+    const promoY = 1326
+
+    // 1. Multi-layer Apple Liquid Glass Dark Background (1080x1920)
+    const bgCanvas = document.createElement('canvas')
+    bgCanvas.width = W
+    bgCanvas.height = H
+    const bgCtx = bgCanvas.getContext('2d')!
+
+    const baseGrad = bgCtx.createLinearGradient(0, 0, 0, H)
+    baseGrad.addColorStop(0, '#050609')
+    baseGrad.addColorStop(0.45, '#0B0D14')
+    baseGrad.addColorStop(0.75, '#08090E')
+    baseGrad.addColorStop(1, '#050507')
+    bgCtx.fillStyle = baseGrad
+    bgCtx.fillRect(0, 0, W, H)
+
+    // Soft ambient mesh glow blobs (OBHOD Space silver / sky / violet / whisper of amber)
+    const drawBlob = (cx: number, cy: number, r: number, color: string) => {
+      const g = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, r)
+      g.addColorStop(0, color)
+      g.addColorStop(1, 'rgba(0,0,0,0)')
+      bgCtx.fillStyle = g
+      bgCtx.fillRect(cx - r, cy - r, r * 2, r * 2)
+    }
+    drawBlob(220, 460, 520, 'rgba(56, 189, 248, 0.14)')
+    drawBlob(880, 960, 560, 'rgba(139, 92, 246, 0.12)')
+    drawBlob(540, 1280, 460, 'rgba(251, 191, 36, 0.055)')
+    drawBlob(540, 920, 620, 'rgba(228, 228, 231, 0.045)')
+
+    // Subtle micro-grid faded softly away from the center stage
+    bgCtx.save()
+    bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.026)'
+    bgCtx.lineWidth = 1.5
+    const gridStep = 54
+    for (let x = 0; x <= W; x += gridStep) {
+      bgCtx.beginPath()
+      bgCtx.moveTo(x, 0)
+      bgCtx.lineTo(x, H)
+      bgCtx.stroke()
+    }
+    for (let y = 0; y <= H; y += gridStep) {
+      bgCtx.beginPath()
+      bgCtx.moveTo(0, y)
+      bgCtx.lineTo(W, y)
+      bgCtx.stroke()
+    }
+    // Mask grid gently at outer edges
+    const gridMask = bgCtx.createRadialGradient(W * 0.5, H * 0.49, 240, W * 0.5, H * 0.49, 860)
+    gridMask.addColorStop(0, 'rgba(0,0,0,0)')
+    gridMask.addColorStop(1, 'rgba(6,7,10,0.88)')
+    bgCtx.fillStyle = gridMask
+    bgCtx.fillRect(0, 0, W, H)
+    bgCtx.restore()
+
+    // Subtle film grain texture (deterministic PRNG to avoid banding on OLED)
+    let seed = 133791
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 4294967296
+    }
+    for (let i = 0; i < 4200; i++) {
+      const gx = rand() * W
+      const gy = rand() * H
+      const a = 0.015 + rand() * 0.026
+      bgCtx.fillStyle = rand() > 0.5 ? `rgba(255,255,255,${a.toFixed(3)})` : `rgba(148,163,184,${a.toFixed(3)})`
+      bgCtx.fillRect(gx, gy, 2, 2)
+    }
+
+    // Minimalist hairline accents framing the center safe zone
+    const drawHairline = (y: number, alpha: number) => {
+      const hg = bgCtx.createLinearGradient(80, y, W - 80, y)
+      hg.addColorStop(0, 'rgba(255,255,255,0)')
+      hg.addColorStop(0.5, `rgba(255,255,255,${alpha})`)
+      hg.addColorStop(1, 'rgba(255,255,255,0)')
+      bgCtx.strokeStyle = hg
+      bgCtx.lineWidth = 1.5
+      bgCtx.beginPath()
+      bgCtx.moveTo(80, y)
+      bgCtx.lineTo(W - 80, y)
+      bgCtx.stroke()
+    }
+    drawHairline(560, 0.12)
+    drawHairline(1292, 0.09)
+
+    // Upper Safe Zone Brand Watermark (OBHOD STUDIO) & Clean Format Pill (zero track names!)
+    bgCtx.save()
+    // Left watermark pill
+    bgCtx.fillStyle = 'rgba(18, 20, 28, 0.55)'
+    bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.10)'
+    bgCtx.lineWidth = 1.5
+    bgCtx.beginPath()
+    bgCtx.roundRect(64, 248, 244, 46, 23)
+    bgCtx.fill()
+    bgCtx.stroke()
+    // Tiny diamond mark
+    bgCtx.fillStyle = 'rgba(228, 228, 231, 0.65)'
+    bgCtx.beginPath()
+    bgCtx.moveTo(92, 263)
+    bgCtx.lineTo(100, 271)
+    bgCtx.lineTo(92, 279)
+    bgCtx.lineTo(84, 271)
+    bgCtx.closePath()
+    bgCtx.fill()
+    bgCtx.font = '600 18px "JetBrains Mono", "Inter", system-ui, sans-serif'
+    bgCtx.fillStyle = 'rgba(228, 228, 231, 0.52)'
+    bgCtx.textBaseline = 'middle'
+    bgCtx.fillText('OBHOD STUDIO', 114, 271.5)
+
+    // Right status pill inside safe zone
+    bgCtx.fillStyle = 'rgba(18, 20, 28, 0.55)'
+    bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.10)'
+    bgCtx.beginPath()
+    bgCtx.roundRect(W - 64 - 196, 248, 196, 46, 23)
+    bgCtx.fill()
+    bgCtx.stroke()
+    bgCtx.fillStyle = '#38BDF8'
+    bgCtx.beginPath()
+    bgCtx.arc(W - 64 - 170, 271, 5, 0, Math.PI * 2)
+    bgCtx.fill()
+    bgCtx.font = '500 17px "JetBrains Mono", "Inter", system-ui, sans-serif'
+    bgCtx.fillStyle = 'rgba(228, 228, 231, 0.58)'
+    bgCtx.fillText('AUDIO MIX', W - 64 - 152, 271.5)
+    bgCtx.restore()
+
+    // Frosted Apple Liquid Glass outer card frame around pure track stage
+    bgCtx.save()
+    bgCtx.shadowColor = 'rgba(0, 0, 0, 0.85)'
+    bgCtx.shadowBlur = 64
+    bgCtx.shadowOffsetY = 24
+    bgCtx.fillStyle = 'rgba(14, 15, 21, 0.78)'
+    bgCtx.beginPath()
+    bgCtx.roundRect(stageX - 10, stageY - 10, stageW + 20, stageH + 20, 32)
+    bgCtx.fill()
+    bgCtx.restore()
+
+    const rimGrad = bgCtx.createLinearGradient(stageX, stageY - 10, stageX + stageW, stageY + stageH + 10)
+    rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.22)')
+    rimGrad.addColorStop(0.35, 'rgba(56, 189, 248, 0.18)')
+    rimGrad.addColorStop(0.68, 'rgba(192, 132, 252, 0.16)')
+    rimGrad.addColorStop(1, 'rgba(255, 255, 255, 0.10)')
+    bgCtx.strokeStyle = rimGrad
+    bgCtx.lineWidth = 2
+    bgCtx.beginPath()
+    bgCtx.roundRect(stageX - 10, stageY - 10, stageW + 20, stageH + 20, 32)
+    bgCtx.stroke()
+
+    // Top inner specular highlight on the glass card
+    const specGrad = bgCtx.createLinearGradient(stageX + 40, stageY - 9, stageX + stageW - 40, stageY - 9)
+    specGrad.addColorStop(0, 'rgba(255,255,255,0)')
+    specGrad.addColorStop(0.5, 'rgba(255,255,255,0.28)')
+    specGrad.addColorStop(1, 'rgba(255,255,255,0)')
+    bgCtx.strokeStyle = specGrad
+    bgCtx.lineWidth = 2
+    bgCtx.beginPath()
+    bgCtx.moveTo(stageX + 40, stageY - 9)
+    bgCtx.lineTo(stageX + stageW - 40, stageY - 9)
+    bgCtx.stroke()
+
+    // Native Liquid Glass @obhodpay Promo Capsule in TikTok Safe Zone (above y=1480)
+    bgCtx.save()
+    bgCtx.shadowColor = 'rgba(0, 0, 0, 0.72)'
+    bgCtx.shadowBlur = 34
+    bgCtx.shadowOffsetY = 12
+    const promoFill = bgCtx.createLinearGradient(promoX, promoY, promoX + promoW, promoY + promoH)
+    promoFill.addColorStop(0, 'rgba(20, 24, 34, 0.86)')
+    promoFill.addColorStop(0.5, 'rgba(14, 17, 25, 0.82)')
+    promoFill.addColorStop(1, 'rgba(16, 22, 34, 0.88)')
+    bgCtx.fillStyle = promoFill
+    bgCtx.beginPath()
+    bgCtx.roundRect(promoX, promoY, promoW, promoH, 52)
+    bgCtx.fill()
+    bgCtx.restore()
+
+    const promoBorder = bgCtx.createLinearGradient(promoX, promoY, promoX + promoW, promoY + promoH)
+    promoBorder.addColorStop(0, 'rgba(56, 189, 248, 0.52)')
+    promoBorder.addColorStop(0.5, 'rgba(255, 255, 255, 0.16)')
+    promoBorder.addColorStop(1, 'rgba(56, 189, 248, 0.36)')
+    bgCtx.strokeStyle = promoBorder
+    bgCtx.lineWidth = 2
+    bgCtx.beginPath()
+    bgCtx.roundRect(promoX, promoY, promoW, promoH, 52)
+    bgCtx.stroke()
+
+    // Inner specular highlight across capsule top edge
+    const pSpec = bgCtx.createLinearGradient(promoX + 60, promoY + 1, promoX + promoW - 60, promoY + 1)
+    pSpec.addColorStop(0, 'rgba(255,255,255,0)')
+    pSpec.addColorStop(0.5, 'rgba(255,255,255,0.28)')
+    pSpec.addColorStop(1, 'rgba(255,255,255,0)')
+    bgCtx.strokeStyle = pSpec
+    bgCtx.lineWidth = 1.5
+    bgCtx.beginPath()
+    bgCtx.moveTo(promoX + 60, promoY + 1.5)
+    bgCtx.lineTo(promoX + promoW - 60, promoY + 1.5)
+    bgCtx.stroke()
+
+    // Circular Telegram Icon Badge + Paper Plane SVG path
+    const icX = promoX + 54
+    const icY = promoY + promoH * 0.5
+    const icGrad = bgCtx.createLinearGradient(icX - 30, icY - 30, icX + 30, icY + 30)
+    icGrad.addColorStop(0, '#38BDF8')
+    icGrad.addColorStop(1, '#0284C7')
+    bgCtx.save()
+    bgCtx.shadowColor = 'rgba(56, 189, 248, 0.45)'
+    bgCtx.shadowBlur = 18
+    bgCtx.fillStyle = icGrad
+    bgCtx.beginPath()
+    bgCtx.arc(icX, icY, 31, 0, Math.PI * 2)
+    bgCtx.fill()
+    bgCtx.restore()
+
+    // Crisp vector Telegram paper plane
+    bgCtx.save()
+    bgCtx.translate(icX - 15, icY - 14)
+    bgCtx.scale(1.22, 1.22)
+    bgCtx.fillStyle = '#FFFFFF'
+    bgCtx.beginPath()
+    bgCtx.moveTo(22.2, 3.2)
+    bgCtx.lineTo(1.8, 11.1)
+    bgCtx.lineTo(8.3, 13.7)
+    bgCtx.lineTo(18.6, 6.8)
+    bgCtx.lineTo(10.8, 14.9)
+    bgCtx.lineTo(11.1, 21.0)
+    bgCtx.lineTo(14.5, 17.6)
+    bgCtx.lineTo(19.2, 21.1)
+    bgCtx.closePath()
+    bgCtx.fill()
+    bgCtx.restore()
+
+    // High-contrast promo typography
+    bgCtx.save()
+    bgCtx.textBaseline = 'middle'
+    bgCtx.font = '500 23px "Inter", "Segoe UI", system-ui, sans-serif'
+    bgCtx.fillStyle = 'rgba(228, 228, 231, 0.84)'
+    bgCtx.fillText('Подписки и пополнение выгоднее', promoX + 106, promoY + 37)
+
+    bgCtx.shadowColor = 'rgba(56, 189, 248, 0.45)'
+    bgCtx.shadowBlur = 14
+    bgCtx.font = '700 30px "Inter", "Segoe UI", system-ui, sans-serif'
+    bgCtx.fillStyle = '#FFFFFF'
+    bgCtx.fillText('@obhodpay', promoX + 106, promoY + 71)
+    bgCtx.shadowBlur = 0
+
+    const handleW = bgCtx.measureText('@obhodpay').width
+    bgCtx.font = '500 21px "JetBrains Mono", "Inter", system-ui, sans-serif'
+    bgCtx.fillStyle = 'rgba(148, 163, 184, 0.86)'
+    bgCtx.fillText('·  t.me/obhodpay', promoX + 118 + handleW, promoY + 72)
+
+    // Subtle right arrow pill inside capsule
+    const arrowX = promoX + promoW - 54
+    const arrowY = promoY + promoH * 0.5
+    bgCtx.fillStyle = 'rgba(255, 255, 255, 0.08)'
+    bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+    bgCtx.lineWidth = 1.5
+    bgCtx.beginPath()
+    bgCtx.arc(arrowX, arrowY, 22, 0, Math.PI * 2)
+    bgCtx.fill()
+    bgCtx.stroke()
+    bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.88)'
+    bgCtx.lineWidth = 2.5
+    bgCtx.lineCap = 'round'
+    bgCtx.lineJoin = 'round'
+    bgCtx.beginPath()
+    bgCtx.moveTo(arrowX - 6, arrowY)
+    bgCtx.lineTo(arrowX + 6, arrowY)
+    bgCtx.moveTo(arrowX + 1, arrowY - 5)
+    bgCtx.lineTo(arrowX + 6, arrowY)
+    bgCtx.lineTo(arrowX + 1, arrowY + 5)
+    bgCtx.stroke()
+    bgCtx.restore()
+
+    // Soft cinematic edge vignette focusing tightly on the center
+    const vig = bgCtx.createRadialGradient(W * 0.5, H * 0.48, 360, W * 0.5, H * 0.5, 1180)
+    vig.addColorStop(0, 'rgba(0,0,0,0)')
+    vig.addColorStop(1, 'rgba(0,0,0,0.52)')
+    bgCtx.fillStyle = vig
+    bgCtx.fillRect(0, 0, W, H)
+
+    // 2. Seamless Ambient Particles Overlay (1080x1920 RGBA)
+    const particlesCanvas = document.createElement('canvas')
+    particlesCanvas.width = W
+    particlesCanvas.height = H
+    const ptCtx = particlesCanvas.getContext('2d')!
+    for (let i = 0; i < 46; i++) {
+      const px = rand() * W
+      const py = rand() * H
+      // Keep main particles softly framing edges/top/bottom outside center waveform
+      if (py > stageY - 20 && py < stageY + stageH + 20 && px > stageX && px < stageX + stageW) continue
+      const pr = 1.4 + rand() * 3.2
+      const alpha = 0.08 + rand() * 0.22
+      const col = i % 3 === 0 ? `rgba(56,189,248,${alpha.toFixed(3)})` : `rgba(228,228,231,${alpha.toFixed(3)})`
+      const pg = ptCtx.createRadialGradient(px, py, 0, px, py, pr * 2.4)
+      pg.addColorStop(0, col)
+      pg.addColorStop(1, 'rgba(0,0,0,0)')
+      ptCtx.fillStyle = pg
+      ptCtx.beginPath()
+      ptCtx.arc(px, py, pr * 2.4, 0, Math.PI * 2)
+      ptCtx.fill()
+    }
+
+    // 3. Pure Track Stage Layers (unplayed vs played — strictly ZERO track titles/names!)
+    const drawStageLayer = (isPlayed: boolean): HTMLCanvasElement => {
+      const c = document.createElement('canvas')
+      c.width = stageW
+      c.height = stageH
+      const ctx = c.getContext('2d')!
+
+      const stBg = ctx.createLinearGradient(0, 0, 0, stageH)
+      stBg.addColorStop(0, '#0C0E14')
+      stBg.addColorStop(0.5, '#090A0F')
+      stBg.addColorStop(1, '#0C0D12')
+      ctx.fillStyle = stBg
+      ctx.fillRect(0, 0, stageW, stageH)
+
+      // 8 subtle vertical beat grid dividers
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)'
+      ctx.lineWidth = 2
+      for (let g = 1; g < 8; g++) {
+        const gx = Math.round((g / 8) * stageW)
+        ctx.beginPath()
+        ctx.moveTo(gx, 0)
+        ctx.lineTo(gx, stageH)
+        ctx.stroke()
+      }
+
+      // Overlap / Transition tint zone (strictly visual, zero text)
+      const x0Pct = ((timing.mixStart - clipStart) / clipDur) * 100
+      const x1Pct = ((timing.mixStart + timing.transSec - clipStart) / clipDur) * 100
+      if (timing.hasTransition) {
+        const tx0 = (x0Pct / 100) * stageW
+        const tx1 = (x1Pct / 100) * stageW
+        const tg = ctx.createLinearGradient(tx0, 0, tx1, 0)
+        tg.addColorStop(0, 'rgba(56, 189, 248, 0.04)')
+        tg.addColorStop(0.5, 'rgba(255, 255, 255, 0.055)')
+        tg.addColorStop(1, 'rgba(192, 132, 252, 0.045)')
+        ctx.fillStyle = tg
+        ctx.fillRect(tx0, 0, Math.max(2, tx1 - tx0), stageH)
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.11)'
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.moveTo(tx0, 0)
+        ctx.lineTo(tx0, stageH)
+        ctx.moveTo(tx1, 0)
+        ctx.lineTo(tx1, stageH)
+        ctx.stroke()
+      }
+
+      // Center subtle lane separator
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(0, stageH * 0.5)
+      ctx.lineTo(stageW, stageH * 0.5)
+      ctx.stroke()
+
+      // Pure waveform bars (Top Track A + Bottom Track B)
+      const videoBars = 104
+      const barsA = sampleWaveBarsForWindow(trackA, posA, timing.durA, true, clipStart, clipDur, videoBars, timing, settings.volume)
+      const barsB = sampleWaveBarsForWindow(trackB, posB, timing.effectiveDurB, false, clipStart, clipDur, videoBars, timing, settings.volume)
+
+      const drawBars = (
+        bars: { present: boolean; val: number; alpha: number }[],
+        centerY: number,
+        maxBarH: number,
+        baseRgb: string,
+      ) => {
+        const step = stageW / videoBars
+        const barW = Math.max(3, step * 0.64)
+        for (let i = 0; i < bars.length; i++) {
+          const b = bars[i]
+          const hFrac = b.present ? clamp(b.val, 0.12, 0.96) : 0.045
+          const bh = Math.max(6, Math.round(hFrac * maxBarH))
+          const bx = i * step + (step - barW) * 0.5
+          const by = centerY - bh * 0.5
+          const alpha = b.present ? (isPlayed ? b.alpha : b.alpha * 0.42) : b.alpha
+          ctx.fillStyle = b.present
+            ? `rgba(${baseRgb}, ${alpha.toFixed(3)})`
+            : `rgba(82, 82, 91, ${b.alpha.toFixed(3)})`
+          ctx.beginPath()
+          ctx.roundRect(bx, by, barW, bh, barW * 0.5)
+          ctx.fill()
+        }
+      }
+
+      drawBars(barsA, stageH * 0.27, stageH * 0.37, '235, 235, 240')
+      drawBars(barsB, stageH * 0.73, stageH * 0.37, '228, 228, 232')
+
+      // Automation Curves with subtle ambient glow + crisp core matching symmetric wheel heights
+      if (timing.hasTransition) {
+        const segs = computeCurveSegments(settings, x0Pct, x1Pct)
+        const strokeGlowing = (s: CurveSegment[], color: string, coreAlpha: number, coreW: number) => {
+          drawCurveOnCanvas(ctx, s, stageW, stageH, color, isPlayed ? 0.24 : 0.14, coreW * 2.8)
+          drawCurveOnCanvas(ctx, s, stageW, stageH, color, coreAlpha, coreW)
+        }
+        strokeGlowing(segs.volA, '#38BDF8', isPlayed ? 0.96 : 0.84, 4.8)
+        strokeGlowing(segs.volB, '#38BDF8', isPlayed ? 0.96 : 0.84, 4.8)
+        strokeGlowing(segs.eqA, '#FBBF24', isPlayed ? 0.92 : 0.78, 4.2)
+        strokeGlowing(segs.eqB, '#FBBF24', isPlayed ? 0.92 : 0.78, 4.2)
+        strokeGlowing(segs.fxCurve, '#C084FC', isPlayed ? 0.94 : 0.8, 4.8)
+      }
+
+      return c
+    }
+
+    const unplayedCanvas = drawStageLayer(false)
+    const playedCanvas = drawStageLayer(true)
+
+    // 4. Glowing white vertical playhead sprite (20 x stageH)
+    const phCanvas = document.createElement('canvas')
+    phCanvas.width = 20
+    phCanvas.height = stageH
+    const phCtx = phCanvas.getContext('2d')!
+    const grad = phCtx.createLinearGradient(0, 0, 20, 0)
+    grad.addColorStop(0, 'rgba(255,255,255,0)')
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.42)')
+    grad.addColorStop(0.5, 'rgba(255,255,255,1)')
+    grad.addColorStop(0.65, 'rgba(255,255,255,0.42)')
+    grad.addColorStop(1, 'rgba(255,255,255,0)')
+    phCtx.fillStyle = grad
+    phCtx.fillRect(0, 0, 20, stageH)
+    phCtx.fillStyle = 'rgba(255,255,255,0.98)'
+    phCtx.fillRect(8.5, 0, 3, stageH)
+
+    // 5. Sleek Progress Bar (rail + luminous silver-sky fill)
+    const progBgCanvas = document.createElement('canvas')
+    progBgCanvas.width = progW
+    progBgCanvas.height = progH
+    const pbgCtx = progBgCanvas.getContext('2d')!
+    pbgCtx.fillStyle = '#07080C'
+    pbgCtx.fillRect(0, 0, progW, progH)
+    pbgCtx.fillStyle = 'rgba(255, 255, 255, 0.11)'
+    pbgCtx.beginPath()
+    pbgCtx.roundRect(0, 0, progW, progH, progH * 0.5)
+    pbgCtx.fill()
+
+    const progFgCanvas = document.createElement('canvas')
+    progFgCanvas.width = progW
+    progFgCanvas.height = progH
+    const pfgCtx = progFgCanvas.getContext('2d')!
+    pfgCtx.fillStyle = '#07080C'
+    pfgCtx.fillRect(0, 0, progW, progH)
+    const pfgGrad = pfgCtx.createLinearGradient(0, 0, progW, 0)
+    pfgGrad.addColorStop(0, '#E4E4E7')
+    pfgGrad.addColorStop(0.6, '#38BDF8')
+    pfgGrad.addColorStop(1, '#C084FC')
+    pfgCtx.fillStyle = pfgGrad
+    pfgCtx.beginPath()
+    pfgCtx.roundRect(0, 0, progW, progH, progH * 0.5)
+    pfgCtx.fill()
+
+    // 6. Soft diagonal Liquid Glass shimmer glint for @obhodpay capsule (160 x 104 RGBA)
+    const shimmerCanvas = document.createElement('canvas')
+    shimmerCanvas.width = 160
+    shimmerCanvas.height = promoH
+    const shCtx = shimmerCanvas.getContext('2d')!
+    const shGrad = shCtx.createLinearGradient(0, 0, 160, promoH * 0.35)
+    shGrad.addColorStop(0, 'rgba(255,255,255,0)')
+    shGrad.addColorStop(0.45, 'rgba(255,255,255,0.16)')
+    shGrad.addColorStop(0.55, 'rgba(255,255,255,0.22)')
+    shGrad.addColorStop(1, 'rgba(255,255,255,0)')
+    shCtx.fillStyle = shGrad
+    shCtx.fillRect(0, 6, 160, promoH - 12)
+    // Fade top & bottom edges smoothly so glint stays strictly inside rounded capsule
+    shCtx.globalCompositeOperation = 'destination-in'
+    const vFade = shCtx.createLinearGradient(0, 0, 0, promoH)
+    vFade.addColorStop(0, 'rgba(0,0,0,0)')
+    vFade.addColorStop(0.18, 'rgba(0,0,0,1)')
+    vFade.addColorStop(0.82, 'rgba(0,0,0,1)')
+    vFade.addColorStop(1, 'rgba(0,0,0,0)')
+    shCtx.fillStyle = vFade
+    shCtx.fillRect(0, 0, 160, promoH)
+    shCtx.globalCompositeOperation = 'source-over'
+
+    return {
+      bgCanvas,
+      particlesCanvas,
+      unplayedCanvas,
+      playedCanvas,
+      phCanvas,
+      progBgCanvas,
+      progFgCanvas,
+      shimmerCanvas,
+      stageX,
+      stageY,
+      stageW,
+      stageH,
+      progX,
+      progY,
+      progW,
+      progH,
+      promoX,
+      promoY,
+      promoW,
+      promoH,
+    }
+  }
+
+  const getClipWindow = () => {
+    let clipStart = viewStartSec
+    let clipDur = clamp(viewSpanSec, 4, 60)
+    if (tiktokRange === 'transition') {
+      clipDur = clamp(timing.transSec + 10, 8, 45)
+      clipStart = timing.mixStart - 5
+    } else if (viewSpanSec > 60) {
+      clipStart = viewStartSec + (viewSpanSec - 60) * 0.5
+      clipDur = 60
+    }
+    return { clipStart, clipDur }
+  }
+
+  const openTikTokPreview = () => {
+    sound.playClick()
+    const { clipStart, clipDur } = getClipWindow()
+    const v = buildTikTokVisuals(clipStart, clipDur)
+    // Composite single crisp snapshot frame (playhead at 55% so both played & unplayed show)
+    const snap = document.createElement('canvas')
+    snap.width = 1080
+    snap.height = 1920
+    const ctx = snap.getContext('2d')!
+    ctx.drawImage(v.bgCanvas, 0, 0)
+    ctx.drawImage(v.particlesCanvas, 0, 0)
+    ctx.drawImage(v.unplayedCanvas, v.stageX, v.stageY)
+    const splitW = Math.round(v.stageW * 0.55)
+    ctx.drawImage(v.playedCanvas, 0, 0, splitW, v.stageH, v.stageX, v.stageY, splitW, v.stageH)
+    ctx.drawImage(v.phCanvas, v.stageX + splitW - 10, v.stageY)
+    ctx.drawImage(v.progBgCanvas, v.progX, v.progY)
+    const progSplit = Math.round(v.progW * 0.55)
+    ctx.drawImage(v.progFgCanvas, 0, 0, progSplit, v.progH, v.progX, v.progY, progSplit, v.progH)
+    ctx.drawImage(v.shimmerCanvas, v.promoX + 260, v.promoY)
+    setTiktokPreviewUrl(snap.toDataURL('image/png'))
+  }
+
   /**
-   * Renders a clean 9:16 (1080x1920) TikTok MP4 clip containing ONLY the pure track lanes,
-   * waveforms, automation curves, and playhead — ZERO track titles or UI text.
+   * Renders a rich 9:16 (1080x1920) Liquid Glass Dark TikTok MP4 clip containing ONLY the pure
+   * track lanes + ambient depth + progress bar + @obhodpay capsule with periodic shimmer.
    */
   const exportTikTokVideo = async () => {
     const bufA = bufARef.current
@@ -1431,16 +1992,7 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
     setTiktokStatus('Подготовка аудио и дорожек...')
     sound.playClick()
     try {
-      let clipStart = viewStartSec
-      let clipDur = clamp(viewSpanSec, 4, 60)
-      if (tiktokRange === 'transition') {
-        const transSpan = clamp(timing.transSec + 10, 8, 45)
-        clipStart = timing.mixStart - 5
-        clipDur = transSpan
-      } else if (viewSpanSec > 60) {
-        clipStart = viewStartSec + (viewSpanSec - 60) * 0.5
-        clipDur = 60
-      }
+      const { clipStart, clipDur } = getClipWindow()
 
       // 1. Offline Audio Render strictly for [clipStart .. clipStart + clipDur]
       const sampleRate = 44100
@@ -1472,157 +2024,45 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
       const renderedAudio = await offline.startRendering()
       const audioBlob = encodeWavFromAudioBuffer(renderedAudio)
 
-      // 2. Render clean 1080x1920 background + pure track stage PNGs (NO titles / NO text)
-      const W = 1080
-      const H = 1920
-      const stageX = 48
-      const stageW = 984
-      const stageH = 660
-      const stageY = Math.round((H - stageH) / 2)
+      // 2. Render rich Liquid Glass Dark assets
+      const v = buildTikTokVisuals(clipStart, clipDur)
 
-      const bgCanvas = document.createElement('canvas')
-      bgCanvas.width = W
-      bgCanvas.height = H
-      const bgCtx = bgCanvas.getContext('2d')!
-      bgCtx.fillStyle = '#09090B'
-      bgCtx.fillRect(0, 0, W, H)
-
-      // Subtle card border strictly around the pure track viewport
-      bgCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
-      bgCtx.lineWidth = 3
-      bgCtx.beginPath()
-      bgCtx.roundRect(stageX - 4, stageY - 4, stageW + 8, stageH + 8, 28)
-      bgCtx.stroke()
-
-      const drawStageLayer = (isPlayed: boolean): HTMLCanvasElement => {
-        const c = document.createElement('canvas')
-        c.width = stageW
-        c.height = stageH
-        const ctx = c.getContext('2d')!
-
-        ctx.fillStyle = '#0B0B0E'
-        ctx.fillRect(0, 0, stageW, stageH)
-
-        // 8 subtle vertical beat grid dividers
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)'
-        ctx.lineWidth = 2
-        for (let g = 1; g < 8; g++) {
-          const gx = Math.round((g / 8) * stageW)
-          ctx.beginPath()
-          ctx.moveTo(gx, 0)
-          ctx.lineTo(gx, stageH)
-          ctx.stroke()
-        }
-
-        // Overlap / Transition tint zone (strictly visual, zero text)
-        const x0Pct = ((timing.mixStart - clipStart) / clipDur) * 100
-        const x1Pct = ((timing.mixStart + timing.transSec - clipStart) / clipDur) * 100
-        if (timing.hasTransition) {
-          const tx0 = (x0Pct / 100) * stageW
-          const tx1 = (x1Pct / 100) * stageW
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.032)'
-          ctx.fillRect(tx0, 0, Math.max(2, tx1 - tx0), stageH)
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)'
-          ctx.lineWidth = 2
-          ctx.beginPath()
-          ctx.moveTo(tx0, 0)
-          ctx.lineTo(tx0, stageH)
-          ctx.moveTo(tx1, 0)
-          ctx.lineTo(tx1, stageH)
-          ctx.stroke()
-        }
-
-        // Center subtle lane separator
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)'
-        ctx.lineWidth = 2
-        ctx.beginPath()
-        ctx.moveTo(0, stageH * 0.5)
-        ctx.lineTo(stageW, stageH * 0.5)
-        ctx.stroke()
-
-        // Pure waveform bars (Top Track A + Bottom Track B)
-        const videoBars = 104
-        const barsA = sampleWaveBarsForWindow(trackA, posA, timing.durA, true, clipStart, clipDur, videoBars, timing, settings.volume)
-        const barsB = sampleWaveBarsForWindow(trackB, posB, timing.effectiveDurB, false, clipStart, clipDur, videoBars, timing, settings.volume)
-
-        const drawBars = (
-          bars: { present: boolean; val: number; alpha: number }[],
-          centerY: number,
-          maxBarH: number,
-          baseRgb: string,
-        ) => {
-          const step = stageW / videoBars
-          const barW = Math.max(3, step * 0.64)
-          for (let i = 0; i < bars.length; i++) {
-            const b = bars[i]
-            const hFrac = b.present ? clamp(b.val, 0.12, 0.96) : 0.045
-            const bh = Math.max(6, Math.round(hFrac * maxBarH))
-            const bx = i * step + (step - barW) * 0.5
-            const by = centerY - bh * 0.5
-            const alpha = b.present ? (isPlayed ? b.alpha : b.alpha * 0.45) : b.alpha
-            ctx.fillStyle = b.present
-              ? `rgba(${baseRgb}, ${alpha.toFixed(3)})`
-              : `rgba(82, 82, 91, ${b.alpha.toFixed(3)})`
-            ctx.beginPath()
-            ctx.roundRect(bx, by, barW, bh, barW * 0.5)
-            ctx.fill()
-          }
-        }
-
-        drawBars(barsA, stageH * 0.27, stageH * 0.37, '235, 235, 240')
-        drawBars(barsB, stageH * 0.73, stageH * 0.37, '228, 228, 232')
-
-        // Automation Curves (Volume blue, EQ amber, Effects purple) matching live heights
-        if (timing.hasTransition) {
-          const segs = computeCurveSegments(settings, x0Pct, x1Pct)
-          drawCurveOnCanvas(ctx, segs.volA, stageW, stageH, '#38BDF8', isPlayed ? 0.95 : 0.85, 5)
-          drawCurveOnCanvas(ctx, segs.volB, stageW, stageH, '#38BDF8', isPlayed ? 0.95 : 0.85, 5)
-          drawCurveOnCanvas(ctx, segs.eqA, stageW, stageH, '#FBBF24', isPlayed ? 0.9 : 0.8, 4.5)
-          drawCurveOnCanvas(ctx, segs.eqB, stageW, stageH, '#FBBF24', isPlayed ? 0.9 : 0.8, 4.5)
-          drawCurveOnCanvas(ctx, segs.fxCurve, stageW, stageH, '#C084FC', isPlayed ? 0.92 : 0.82, 5)
-        }
-
-        return c
-      }
-
-      const unplayedCanvas = drawStageLayer(false)
-      const playedCanvas = drawStageLayer(true)
-
-      // 3. Glowing white vertical playhead sprite (16 x stageH)
-      const phCanvas = document.createElement('canvas')
-      phCanvas.width = 16
-      phCanvas.height = stageH
-      const phCtx = phCanvas.getContext('2d')!
-      const grad = phCtx.createLinearGradient(0, 0, 16, 0)
-      grad.addColorStop(0, 'rgba(255,255,255,0)')
-      grad.addColorStop(0.35, 'rgba(255,255,255,0.45)')
-      grad.addColorStop(0.5, 'rgba(255,255,255,1)')
-      grad.addColorStop(0.65, 'rgba(255,255,255,0.45)')
-      grad.addColorStop(1, 'rgba(255,255,255,0)')
-      phCtx.fillStyle = grad
-      phCtx.fillRect(0, 0, 16, stageH)
-      phCtx.fillStyle = 'rgba(255,255,255,0.98)'
-      phCtx.fillRect(6.5, 0, 3, stageH)
-
-      setTiktokStatus('Рендер MP4 для TikTok...')
-      const [bgBlob, unplayedBlob, playedBlob, phBlob] = await Promise.all([
-        canvasToPngBlob(bgCanvas),
-        canvasToPngBlob(unplayedCanvas),
-        canvasToPngBlob(playedCanvas),
-        canvasToPngBlob(phCanvas),
-      ])
+      setTiktokStatus('Рендер Liquid Glass MP4...')
+      const [bgBlob, particlesBlob, unplayedBlob, playedBlob, phBlob, progBgBlob, progFgBlob, shimmerBlob] =
+        await Promise.all([
+          canvasToPngBlob(v.bgCanvas),
+          canvasToPngBlob(v.particlesCanvas),
+          canvasToPngBlob(v.unplayedCanvas),
+          canvasToPngBlob(v.playedCanvas),
+          canvasToPngBlob(v.phCanvas),
+          canvasToPngBlob(v.progBgCanvas),
+          canvasToPngBlob(v.progFgCanvas),
+          canvasToPngBlob(v.shimmerCanvas),
+        ])
 
       const form = new FormData()
       form.append('bg_png', bgBlob, 'bg.png')
+      form.append('particles_png', particlesBlob, 'particles.png')
       form.append('unplayed_png', unplayedBlob, 'unplayed.png')
       form.append('played_png', playedBlob, 'played.png')
       form.append('playhead_png', phBlob, 'playhead.png')
+      form.append('prog_bg_png', progBgBlob, 'prog_bg.png')
+      form.append('prog_fg_png', progFgBlob, 'prog_fg.png')
+      form.append('shimmer_png', shimmerBlob, 'shimmer.png')
       form.append('audio_wav', audioBlob, 'audio.wav')
       form.append('duration', clipDur.toFixed(3))
-      form.append('stage_x', String(stageX))
-      form.append('stage_y', String(stageY))
-      form.append('stage_w', String(stageW))
-      form.append('stage_h', String(stageH))
+      form.append('stage_x', String(v.stageX))
+      form.append('stage_y', String(v.stageY))
+      form.append('stage_w', String(v.stageW))
+      form.append('stage_h', String(v.stageH))
+      form.append('prog_x', String(v.progX))
+      form.append('prog_y', String(v.progY))
+      form.append('prog_w', String(v.progW))
+      form.append('prog_h', String(v.progH))
+      form.append('promo_x', String(v.promoX))
+      form.append('promo_y', String(v.promoY))
+      form.append('promo_w', String(v.promoW))
+      form.append('promo_h', String(v.promoH))
 
       const resp = await fetch(`${API_BASE}/api/music-mix/export-tiktok`, {
         method: 'POST',
@@ -2695,9 +3135,20 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
 
           <button
             type="button"
+            disabled={!canPlay}
+            onClick={openTikTokPreview}
+            title="Посмотреть кадр TikTok 9:16 (Liquid Glass + @obhodpay)"
+            className="px-2 py-1 rounded-md bg-[#18181B] hover:bg-zinc-800 border border-white/10 text-zinc-200 inline-flex items-center gap-1 disabled:opacity-40 transition-colors"
+          >
+            <Eye className="w-3 h-3" />
+            <span>Превью</span>
+          </button>
+
+          <button
+            type="button"
             disabled={!canPlay || tiktokExporting}
             onClick={exportTikTokVideo}
-            title="Сохранить вертикальный 9:16 TikTok-клип (чисто дорожки без названий)"
+            title="Сохранить вертикальный 9:16 Liquid Glass TikTok-клип с @obhodpay (без названий треков)"
             className="px-2.5 py-1 rounded-md bg-zinc-100 hover:bg-white text-zinc-950 font-semibold inline-flex items-center gap-1 disabled:opacity-40 transition-colors"
           >
             {tiktokExporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Film className="w-3 h-3" />}
@@ -2721,6 +3172,85 @@ export const MusicMixNodeCard: React.FC<MusicMixNodeCardProps> = ({
           )}
         </div>
       </div>
+
+      {/* Liquid Glass 9:16 TikTok Preview Modal */}
+      {tiktokPreviewUrl && (
+        <div
+          className="fixed inset-0 z-[100001] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setTiktokPreviewUrl(null)}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div
+            className="relative rounded-2xl bg-[#101218]/95 border border-white/15 shadow-2xl p-3 flex flex-col items-center gap-2.5 max-h-[92vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-between gap-4 px-1">
+              <div className="text-[11px] font-medium text-zinc-200 flex items-center gap-2">
+                <span>Превью TikTok · 9:16</span>
+                <button
+                  type="button"
+                  onClick={() => setShowSafeZone((s) => !s)}
+                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-mono-num border transition-colors ${
+                    showSafeZone
+                      ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
+                      : 'bg-white/[0.05] text-zinc-400 border-white/10 hover:text-zinc-200'
+                  }`}
+                >
+                  Safe Zone {showSafeZone ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTiktokPreviewUrl(null)}
+                className="p-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300"
+                title="Закрыть превью"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="relative aspect-[9/16] h-[min(72vh,640px)] rounded-xl overflow-hidden border border-white/15 shadow-xl bg-[#050609]">
+              <img src={tiktokPreviewUrl} alt="TikTok 9:16 Preview" className="w-full h-full object-contain" />
+              {showSafeZone && (
+                <div className="pointer-events-none absolute inset-0">
+                  {/* Top TikTok UI unsafe zone (~11.5%) */}
+                  <div className="absolute top-0 inset-x-0 h-[11.5%] bg-rose-500/15 border-b border-dashed border-rose-400/50 flex items-end justify-center pb-1">
+                    <span className="font-mono-num text-[8px] text-rose-200/90">Верхний UI TikTok</span>
+                  </div>
+                  {/* Right icons unsafe zone (~17%) */}
+                  <div className="absolute right-0 top-[39%] bottom-[23%] w-[17%] bg-rose-500/15 border-l border-dashed border-rose-400/50" />
+                  {/* Bottom caption unsafe zone (~23%) */}
+                  <div className="absolute bottom-0 inset-x-0 h-[23%] bg-rose-500/15 border-t border-dashed border-rose-400/50 flex items-start justify-center pt-1">
+                    <span className="font-mono-num text-[8px] text-rose-200/90">Нижний UI и описание TikTok</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="w-full flex items-center justify-end gap-2 px-1">
+              <button
+                type="button"
+                onClick={() => setTiktokPreviewUrl(null)}
+                className="px-3 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[10.5px] text-zinc-300"
+              >
+                Закрыть
+              </button>
+              <button
+                type="button"
+                disabled={tiktokExporting}
+                onClick={() => {
+                  setTiktokPreviewUrl(null)
+                  exportTikTokVideo()
+                }}
+                className="px-3 py-1 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold text-[10.5px] inline-flex items-center gap-1 disabled:opacity-40"
+              >
+                <Film className="w-3 h-3" />
+                Скачать MP4
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
